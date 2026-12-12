@@ -1,7 +1,7 @@
 # Static File Opened-Handle Containment
 
-Status: implemented in the working tree for owner review. It is not committed,
-tagged or released. Windows only; native Linux is unchanged and unverified.
+Status: Windows since 0.5; Linux since 12/12/2026 (see Linux below). Other Unix
+targets keep the pathname model.
 
 ## Problem
 
@@ -121,12 +121,28 @@ at least one of them.
 
 Performance: see `benchmarks/results/static_containment_20260921.md`.
 
-## Non-Windows
+## Linux
 
-Non-Windows targets keep the pathname model: canonicalize, check, then open by
-pathname. They do not have the opened-handle guarantee and are not qualified
-against concurrent namespace changes. The code compiles for
-`x86_64-unknown-linux-gnu`; that is a compile check, not native verification.
+The candidate is opened once with `O_NONBLOCK` (a FIFO or device node cannot
+park a blocking-pool thread; it is refused afterwards as not a regular file).
+A directory selects its `index.html`, which is opened and validated on its own
+descriptor. The final location is `readlink("/proc/self/fd/N")`, compared
+component-wise with the canonical root, and the same descriptor supplies the
+metadata and the body; a small GET is read in that same blocking task. A file
+unlinked after the open reads back with a ` (deleted)` suffix, which still lies
+beneath its directory. Without `/proc` the request fails closed with 500.
+
+Verified natively on Linux: `static_files::linux_containment` (an escaping link
+swapped in after validation does not change the served bytes; a prefix sibling
+`public-other` is outside) and `tests/static_files.rs`
+(`unix_links_are_decided_on_where_they_resolve`,
+`unix_special_files_and_file_prefixes_are_not_found_without_blocking`).
+
+## Other Unix targets
+
+macOS and the BSDs canonicalize the opened name for the containment check, the
+pathname model. They serve the opened descriptor but are not qualified against
+concurrent namespace changes.
 
 ## Not established
 

@@ -42,6 +42,14 @@ Khác với `doc/FRANKENPHP_BENCHMARK.md` ở hai điểm:
    - Đây là cái giá của mô hình cách ly tiến trình. Một worker Hamster crash chỉ làm request đó trả 502,
      rồi slot được tạo lại; các worker khác không bị ảnh hưởng.
 
+
+> **Cập nhật 12/12/2026.** Lượt đo mới trên một máy khác (4 vCPU Xeon @ 2,30 GHz) với FrankenPHP
+> 1.14.1 bản static chính thức, sau khi đường file static trên Linux được sửa (một lần vào thread
+> pool, kiểm tra trên handle đã mở). Static C1: Hamster 11.587 / FrankenPHP 8.483 RPS (1,37);
+> static C32: 50.420 / 56.592 (0,89, p99 1,47 / 6,36 ms); worker 1,5–2,0 lần; classic 1,56–2,60 lần.
+> Phía Hamster dùng PHP 8.3.6 của máy, FrankenPHP nhúng PHP 8.6.0, nên các ô PHP không cùng bản
+> PHP. Laravel chưa đo lại. Số liệu đầy đủ: `doc/BENCHMARKS.md`, mục *Hamster vs FrankenPHP 1.14.1*.
+> Phần dưới giữ nguyên số liệu ngày 18/10.
 ---
 
 ## 1. Môi trường

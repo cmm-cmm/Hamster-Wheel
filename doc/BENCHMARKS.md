@@ -2641,3 +2641,54 @@ recycle counts. Preserve historical RPS as observed configurations; do not
 interpret them as an isolated adapter comparison at equal generation lifetime.
 Pin/record the cap for future controls. Zero is not OFF in that script's loop.
 Probe statuses/counters are lifecycle evidence, not an additional benchmark.
+
+### 2026-12-12 — Linux static: one blocking task and opened-descriptor containment
+
+Raw: [`linux_static_ab_20261212.jsonl`](../benchmarks/results/linux_static_ab_20261212.jsonl).
+Host: cloud container, 4 vCPU Intel Xeon @ 2.30 GHz, 15 GiB RAM, Linux,
+rustc 1.97.0, oha 1.17.0 on the same host. `benchmarks/linux_http.py --runs 3
+--bin base --bin candidate static`: A B B A A B per cell, fresh server per run,
+warm-up 1,000, file `public/index.html` (22 B). Base is `dev` at `58a2943`;
+candidate is the same tree with the non-Windows `resolve_file` change. Both
+release builds. Every response 200, no transport errors.
+
+| Cell | Binary | RPS min / median / max | p50 / p99 ms | Hamster CPU µs/req | RSS MiB |
+|---|---|---|---|---:|---:|
+| static 22 B C1 | base | 4,287 / **4,410** / 4,759 | 0.214 / 0.373 | 227 | 7.3 |
+| | candidate | 10,115 / **10,834** / 11,625 | 0.085 / 0.178 | 88 | 6.5 |
+| static 22 B C32 | base | 14,044 / **14,909** / 15,789 | 2.096 / 4.253 | 154 | 11.2 |
+| | candidate | 60,374 / **61,490** / 63,805 | 0.490 / 1.240 | 41 | 9.0 |
+
+The same A/B on the FastCGI cells (`fcgi`, php-cgi 8.3.6, 4 children) moved
+within noise (C1 9,052 / 9,494; C4 22,021 / 21,773; C16 28,123 / 30,184 RPS
+median, base / candidate), as expected: FastCGI resolution already ran in one
+blocking task.
+
+### 2026-12-12 — Hamster vs FrankenPHP 1.14.1, Linux, same host
+
+Raw: [`frankenphp_linux_20261212.jsonl`](../benchmarks/results/frankenphp_linux_20261212.jsonl).
+`benchmarks/frankenphp_linux.py` unchanged: H F F H H F per cell, fresh
+server per run, same host as above. Hamster is the candidate build above.
+FrankenPHP is the official static release binary `frankenphp-linux-x86_64`
+v1.14.1 (Caddy 2.11.9, embedded PHP 8.6.0 ZTS), SHA-256 `b1684408…61428ad`.
+**Not like for like on PHP:** Hamster's workers and php-cgi are the host's
+PHP 8.3.6 NTS, FrankenPHP embeds PHP 8.6.0. Static cells involve no PHP.
+Median RPS of three runs; p99 and resources from the median run.
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | p99 ms H / F | CPU µs/req H / F | RSS MiB H / F |
+|---|---:|---:|---:|---|---|---|
+| static 22 B C1 | 11,587 | 8,483 | 1.37 | 0.18 / 0.28 | 83 / 147 | 7 / 73 |
+| static 22 B C32 | 50,420 | 56,592 | 0.89 | 1.47 / 6.36 | 50 / 50 | 9 / 73 |
+| worker hello W1 C1 | 9,807 | 5,336 | 1.84 | 0.18 / 0.40 | 100 / 232 | 38 / 102 |
+| worker json W1 C1 | 9,217 | 6,105 | 1.51 | 0.19 / 0.40 | 105 / 201 | 38 / 103 |
+| worker echo 12 B W1 C1 | 8,511 | 4,283 | 1.99 | 0.19 / 0.57 | 133 / 262 | 38 / 103 |
+| worker hello W4 C4 | 26,039 | 17,124 | 1.52 | 0.33 / 0.71 | 76 / 140 | 132 / 110 |
+| worker hello W4 C32 | 37,552 | 20,112 | 1.87 | 2.49 / 4.92 | 60 / 126 | 132 / 111 |
+| classic hello C1 | 11,117 | 4,280 | 2.60 | 0.15 / 0.48 | 70 / 280 | 77 / 103 |
+| classic json C16 | 31,792 | 20,376 | 1.56 | 0.85 / 2.57 | 65 / 124 | 93 / 106 |
+
+Static C32 still trails in throughput with a much lower tail. The classic
+cells turned from 0.76 (18/10, PHP 8.5.11 on both sides, FrankenPHP glibc
+build) to 1.56 here; FastCGI connection reuse (`3c438fe`) and the different
+PHP builds both changed since, so this run does not attribute the swing.
+Laravel was not measured in this run: the host has no prepared application.

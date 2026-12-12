@@ -98,12 +98,16 @@ script resolution alike. `doc/STATIC_CONTAINMENT.md` is the full contract;
 `tests/static_files.rs` and the FastCGI suites hold the tests, including
 `rejects_path_traversal`.
 
-**Off Windows the model is weaker and this is the review's standing item.**
-The file is opened by its canonical pathname after the check, so a namespace
-change between the two is not excluded. `doc/LINUX_VERIFICATION.md` and
-`doc/ROADMAP_0_5_TO_1_0.md` both carry it. Closing it needs an
-`openat`-style resolution or a post-open verification of the opened inode, and
-neither is written.
+**Linux now uses the opened-descriptor model too (12/12/2026).** The candidate
+is opened once (non-blocking, so a FIFO cannot hold a thread), its final
+location is read back from `/proc/self/fd/N`, and that is compared against the
+canonical root; the same descriptor supplies the metadata and the body. A
+rename or link swap after the open therefore cannot substitute a different
+object, and `static_files::linux_containment` swaps the name for an escaping
+link after validation to show the validated bytes are what is served. If
+`/proc` is unavailable the request fails closed with 500. Other Unix targets
+(macOS, BSD) still canonicalize the opened name, the pathname model, which
+remains this review's standing item for those targets only.
 
 Not covered: no test runs a concurrent namespace change against either path.
 The Windows property is argued from the API contract, not from a race

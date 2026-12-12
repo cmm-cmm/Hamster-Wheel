@@ -114,29 +114,32 @@ comparable with the Windows rows in `doc/BENCHMARKS.md`.
 
 ## Known gaps on Linux
 
-- **SIGTERM is not handled.**
-  - Only SIGINT starts the graceful drain, and SIGHUP reloads certificates.
-    SIGTERM, which `systemctl stop` and `docker stop` send, ends the process
-    through the default action, without draining.
-  - PHP workers then see EOF on stdin and exit. No orphan was observed, but
-    requests in flight are cut.
-  - This is the roadmap's "Linux systemd signals, process groups and
-    shutdown" item (`doc/ROADMAP_0_5_TO_1_0.md`).
+- **SIGTERM: closed (handler `96aa0b1`, verified on Linux 12/12/2026).**
+  - SIGINT and SIGTERM both start the graceful drain, the lifecycle log
+    records `draining` with `trigger` `sigterm`, and the process exits 0.
+    SIGUSR1 publishes an edited configuration; SIGHUP reloads certificates.
+  - `tests/unix_signals.rs` runs the built binary and sends the signals with
+    `kill`. Its ignored PHP case holds a 1.5 s `/delay` request across
+    SIGTERM and gets the full 200 before the process exits.
+  - Still not verified: a systemd unit, process groups and a non-root service
+    user (roadmap 0.8 "Linux systemd operation").
 - **No equivalent of the Windows Job Object.** If Hamster is killed, its
   workers do not die with it; they exit when they next read EOF on stdin.
   By inference, not tested: a worker in the middle of a long request outlives
   the server until that request ends.
-- **Static files are CPU-heavy.**
-  - They cost 268 µs of Hamster CPU per request at C1, against 26 µs for
-    `not_found`.
-  - The non-Windows `resolve_file` makes four `tokio::fs` calls (metadata,
-    canonicalize, open, metadata), each a blocking-pool round trip, before the
-    body is read. The Windows path resolves in one blocking task.
-  - This is an observation for a later change; it was not profiled.
-- **Static containment uses the pathname model.** Off Windows, the file is
-  opened by its canonical pathname after the containment check. This is not
-  qualified against concurrent namespace changes, as the code itself states
-  (`src/static_files.rs`).
+- **Static files: closed on Linux (12/12/2026).**
+  - They cost 268 µs of Hamster CPU per request at C1 when this page was
+    written, because `resolve_file` made four `tokio::fs` round trips
+    (metadata, canonicalize, open, metadata) and then streamed the body
+    through a fifth.
+  - Linux now resolves, validates and reads a small file in one blocking
+    task, as Windows does. Interleaved A/B on one host (`doc/BENCHMARKS.md`,
+    *Linux static — one blocking task*): C1 4,410 to 10,834 RPS and 227 to
+    88 µs per request; C32 14,909 to 61,490 RPS and 154 to 41 µs.
+- **Static containment: opened descriptor on Linux (12/12/2026).** The final
+  location of the opened descriptor (`/proc/self/fd/N`) is what is checked, and
+  that descriptor is served. Other Unix targets still use the pathname model
+  (`src/static_files.rs`, `doc/SECURITY_REVIEW_0_9.md`).
 - **The control endpoint is Windows-only.** `server.control` is a named pipe
   and is refused off Windows by design.
 - **The checked-in `hamster.toml` names `php.exe`.** On Linux, run a local

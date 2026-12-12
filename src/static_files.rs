@@ -38,14 +38,13 @@ enum FileError {
     NotFound,
     /// The opened handle's final location could not be determined, so its
     /// containment is unknown and it must not be served.
-    #[cfg(windows)]
     FinalPath(io::Error),
     Io(io::Error),
 }
 
 struct ResolvedFile {
-    /// Location of the served object. On Windows this is the final resolved
-    /// location of the opened handle, which is also what containment checked.
+    /// Location of the served object: the final resolved location of the
+    /// opened handle, which is also what containment checked.
     path: PathBuf,
     content: FileContent,
     length: u64,
@@ -53,7 +52,6 @@ struct ResolvedFile {
 
 enum FileContent {
     /// The whole file, read through the validated handle.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Read(Bytes),
     /// The validated handle, to stream.
     Open(tokio::fs::File),
@@ -114,17 +112,23 @@ fn relative_request_path(uri_path: &str) -> Result<PathBuf, FileError> {
     })
 }
 
-/// Windows opened-handle containment.
+/// Opened-handle containment, resolved in one blocking task.
 ///
 /// The candidate is opened once. Containment is decided from the final
 /// resolved location of that handle, and the same handle supplies the metadata
 /// and the response body. Nothing reopens a pathname after validation, so a
 /// namespace change after the open cannot substitute a different object.
 ///
-/// The document root comes from `fs::canonicalize`, which on Windows is itself
-/// `GetFinalPathNameByHandleW(VOLUME_NAME_DOS)`; both sides of the comparison
-/// therefore share one representation and the filesystem's stored name casing.
-#[cfg(windows)]
+/// The document root comes from `fs::canonicalize`. On Windows that is itself
+/// `GetFinalPathNameByHandleW(VOLUME_NAME_DOS)`, and on Linux it is the same
+/// resolution the kernel reports for an open descriptor, so both sides of the
+/// comparison share one representation. `open_contained` documents each
+/// platform's way of finding the final location.
+///
+/// Opening, validating and (for a small GET) reading happen in that one task:
+/// one blocking-pool round trip per request. The earlier non-Windows path made
+/// four (metadata, canonicalize, open, metadata) and opened the file again by
+/// pathname after the containment check.
 async fn resolve_file(
     document_root: &Path,
     uri_path: &str,
@@ -155,7 +159,6 @@ async fn resolve_file(
 /// Reads at most `length` bytes, the size the validated handle reported. A
 /// file that shrank since is served as what was read, with that length; one
 /// that grew is cut at the reported size, as the streamed path does.
-#[cfg(windows)]
 fn read_whole(mut file: std::fs::File, length: u64) -> io::Result<(Bytes, u64)> {
     use std::io::Read;
     let mut buffer = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
@@ -278,46 +281,101 @@ fn final_path_of(file: &std::fs::File) -> io::Result<PathBuf> {
     }
 }
 
-/// Non-Windows targets keep the pathname model: containment is checked on the
-/// canonical pathname, and the file is opened afterwards by that pathname.
-/// This does not provide the opened-handle guarantee of the Windows path and
-/// is not qualified against concurrent namespace changes.
+/// Opened-handle containment on non-Windows targets.
+///
+/// The candidate is opened once, following symbolic links as `canonicalize`
+/// followed them before, and containment is then decided on where the opened
+/// descriptor really is. On Linux that is the
+/// kernel's own answer for the descriptor (`/proc/self/fd`), so a rename or
+/// link swap after the open cannot substitute a different object, and the
+/// served bytes come from the descriptor that was checked. Other Unix targets
+/// have no portable equivalent and fall back to canonicalizing the opened
+/// name, the pathname model, which is not qualified against concurrent
+/// namespace changes; the served bytes still come from the opened descriptor.
+///
+/// The open is non-blocking so that a FIFO or device node in the document
+/// root cannot park a blocking-pool thread waiting for a writer; such an
+/// object is refused after the open because it is not a regular file. The
+/// flag does not change reads from a regular file.
 #[cfg(not(windows))]
-async fn resolve_file(
+fn open_contained(
     document_root: &Path,
-    uri_path: &str,
-    _read_small: bool,
-) -> Result<ResolvedFile, FileError> {
-    let relative = relative_request_path(uri_path)?;
+    relative: PathBuf,
+) -> Result<(PathBuf, std::fs::File, u64), FileError> {
     let mut candidate = document_root.join(relative);
-
-    let metadata = tokio::fs::metadata(&candidate)
-        .await
-        .map_err(map_io_error)?;
+    let mut file = open_for_reading(&candidate).map_err(map_io_error)?;
+    let mut metadata = file.metadata().map_err(map_io_error)?;
     if metadata.is_dir() {
+        // Index selection only; the index is validated on its own handle.
         candidate.push(INDEX_FILE);
+        file = open_for_reading(&candidate).map_err(map_io_error)?;
+        metadata = file.metadata().map_err(map_io_error)?;
     }
 
-    let canonical = tokio::fs::canonicalize(candidate)
-        .await
-        .map_err(map_io_error)?;
-    if !canonical.starts_with(document_root) {
+    let final_location = final_path_of(&file, &candidate).map_err(FileError::FinalPath)?;
+    // Component-wise: `/srv/www` does not contain `/srv/www-other`.
+    if !final_location.starts_with(document_root) {
         return Err(FileError::Forbidden);
     }
-
-    let file = tokio::fs::File::open(&canonical)
-        .await
-        .map_err(map_io_error)?;
-    let metadata = file.metadata().await.map_err(map_io_error)?;
     if !metadata.is_file() {
         return Err(FileError::NotFound);
     }
+    Ok((final_location, file, metadata.len()))
+}
 
-    Ok(ResolvedFile {
-        path: canonical,
-        content: FileContent::Open(file),
-        length: metadata.len(),
-    })
+#[cfg(not(windows))]
+fn open_for_reading(candidate: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblocking_open_flag())
+        .open(candidate)
+}
+
+/// `O_NONBLOCK` where its value is known for the target, otherwise no flag:
+/// std exposes no portable constant and this crate does not depend on libc.
+#[cfg(not(windows))]
+const fn nonblocking_open_flag() -> i32 {
+    if cfg!(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv64",
+            target_arch = "loongarch64",
+            target_arch = "s390x",
+            target_arch = "powerpc64"
+        )
+    )) {
+        0o4000
+    } else if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )) {
+        0x0004
+    } else {
+        0
+    }
+}
+
+/// Where the opened descriptor really is. On Linux, `/proc/self/fd/N` names
+/// the object the descriptor refers to; a file unlinked after the open is
+/// reported with a ` (deleted)` suffix, which still lies under its directory.
+#[cfg(target_os = "linux")]
+fn final_path_of(file: &std::fs::File, _candidate: &Path) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+fn final_path_of(_file: &std::fs::File, candidate: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(candidate)
 }
 
 pub(crate) fn normalize_path(uri_path: &str) -> Result<PathBuf, PathError> {
@@ -409,25 +467,25 @@ pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result
     })
 }
 
-/// Pathname model, as `resolve_file` on these targets; not qualified against
-/// concurrent namespace changes.
+/// Decided on the opened descriptor, as `open_contained` decides it.
 #[cfg(not(windows))]
 pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result<Lookup> {
     let candidate = document_root.join(relative);
-    let metadata = match std::fs::metadata(&candidate) {
-        Ok(metadata) => metadata,
+    let file = match open_for_reading(&candidate) {
+        Ok(file) => file,
         Err(error) if is_missing(&error) => return Ok(Lookup::Missing),
         Err(error) => return Err(error),
     };
+    let metadata = file.metadata()?;
+    // As on Windows, a directory is reported before containment: its index
+    // is looked up, and validated, on its own.
     if metadata.is_dir() {
         return Ok(Lookup::Directory);
     }
-    let path = std::fs::canonicalize(&candidate)?;
+    let path = final_path_of(&file, &candidate)?;
     if !path.starts_with(document_root) {
         return Ok(Lookup::Outside);
     }
-    let file = std::fs::File::open(&path)?;
-    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(Lookup::Missing);
     }
@@ -501,7 +559,6 @@ fn error_response(error: FileError) -> Response<ResponseBody> {
         FileError::BadRequest => text_response(StatusCode::BAD_REQUEST, "Bad Request"),
         FileError::Forbidden => text_response(StatusCode::FORBIDDEN, "Forbidden"),
         FileError::NotFound => text_response(StatusCode::NOT_FOUND, "Not Found"),
-        #[cfg(windows)]
         FileError::FinalPath(error) => {
             errln!("cannot determine the final location of an opened static file: {error}");
             text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
@@ -515,7 +572,9 @@ fn error_response(error: FileError) -> Response<ResponseBody> {
 
 fn map_io_error(error: io::Error) -> FileError {
     match error.kind() {
-        io::ErrorKind::NotFound => FileError::NotFound,
+        // A request path that runs through a regular file, such as
+        // `/style.css/x`, names nothing; it is not a server fault.
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FileError::NotFound,
         io::ErrorKind::PermissionDenied => FileError::Forbidden,
         _ => FileError::Io(error),
     }
@@ -709,6 +768,73 @@ mod tests {
             mime_type(Path::new("data.unknown")),
             "application/octet-stream"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_containment {
+    use super::*;
+    use std::{fs, io::Read};
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "hamster-wheel-linux-containment-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("public")).expect("scratch root should be created");
+        path
+    }
+
+    #[test]
+    fn replacing_the_file_after_validation_serves_the_validated_object() {
+        let parent = scratch("replace");
+        let root = fs::canonicalize(parent.join("public")).expect("root canonicalizes");
+        fs::write(root.join("page.txt"), b"validated").expect("fixture written");
+        fs::write(parent.join("outside.txt"), b"outside").expect("outside written");
+
+        let (path, mut file, length) =
+            open_contained(&root, PathBuf::from("page.txt")).expect("inside file opens");
+        assert_eq!(path, root.join("page.txt"));
+        // Swap the name for a link that leaves the root, after validation.
+        fs::remove_file(root.join("page.txt")).expect("fixture removed");
+        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("page.txt"))
+            .expect("link created");
+
+        let mut served = Vec::new();
+        file.read_to_end(&mut served)
+            .expect("validated handle reads");
+        assert_eq!(served, b"validated");
+        assert_eq!(length, 9);
+        fs::remove_dir_all(&parent).expect("scratch removed");
+    }
+
+    #[test]
+    fn a_link_leaving_the_root_is_refused_on_the_opened_descriptor() {
+        let parent = scratch("escape");
+        let root = fs::canonicalize(parent.join("public")).expect("root canonicalizes");
+        fs::write(parent.join("outside.txt"), b"outside").expect("outside written");
+        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("link.txt"))
+            .expect("link created");
+        // A sibling whose name shares the root's prefix is still outside.
+        fs::create_dir_all(parent.join("public-other")).expect("sibling created");
+        fs::write(parent.join("public-other/x.txt"), b"x").expect("sibling file");
+        std::os::unix::fs::symlink(parent.join("public-other/x.txt"), root.join("prefix.txt"))
+            .expect("prefix link created");
+
+        assert!(matches!(
+            open_contained(&root, PathBuf::from("link.txt")),
+            Err(FileError::Forbidden)
+        ));
+        assert!(matches!(
+            open_contained(&root, PathBuf::from("prefix.txt")),
+            Err(FileError::Forbidden)
+        ));
+        assert!(matches!(
+            lookup_within(&root, Path::new("link.txt")),
+            Ok(Lookup::Outside)
+        ));
+        fs::remove_dir_all(&parent).expect("scratch removed");
     }
 }
 
