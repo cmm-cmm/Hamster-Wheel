@@ -1,0 +1,23 @@
+# Configuration baked into the container image. Mount your own over
+# /etc/hamster-wheel/hamster.toml; doc/CONFIGURATION.md lists every key.
+
+[server]
+listen = "0.0.0.0:8080"
+max_connections = 1024
+header_read_timeout = 30
+body_read_timeout = 30
+
+# /health, /ready and /metrics. Inside the container namespace this is only
+# reachable from the host if the port is published (-p 9090:9090), and the
+# endpoints are unauthenticated, so publish it only to a trusted network.
+[server.admin]
+listen = "0.0.0.0:9090"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/usr/share/hamster-wheel/public"

@@ -1,6 +1,28 @@
 # AI Handoff
 
-## Current: HTTP/2 over TLS (2026-12-12, phase 3b, part 2)
+## Current: Linux packaging and systemd (2026-12-12, phase 4)
+
+Branch `claude/phase4-linux-ops` from `dev` c39da54. Full record:
+`doc/LINUX_PACKAGING.md`.
+
+FACT: `packaging/` holds the systemd unit (`KillMode=mixed`, SIGUSR1 reload,
+non-root `hamster-wheel` user, hardening), the packaged and Docker
+`hamster.toml`, `build-tarball.sh` and `build-deb.sh` (shared `stage.sh`,
+reproducible archives) and `docker/Dockerfile` (bookworm build and runtime,
+uid 10001). `php-worker-files.txt` lists the shipped PHP library; staging
+fails if a listed file requires an unlisted sibling. `build.rs` takes
+`HAMSTER_BUILD_STAMP` when there is no `.git`. Product fixes: PHP workers get
+`PR_SET_PDEATHSIG` = SIGKILL on Linux (`php_worker::parent_death`); SIGHUP
+without TLS is now handled instead of killing the process. The `.deb` was
+installed and exercised under systemd 255 in an Ubuntu 24.04 container; the
+image and a PHP 8.4 image built on it were run. Nothing was published: a
+license, a maintainer and a registry have to be decided first.
+
+Next: phase 5, fuzzing (HTTP/1, HTTP/2, worker protocol), soak, Linux
+security review, dev-to-main criteria. Early Hints is deferred (hyper has no
+server 1xx API, `doc/HTTP2.md`).
+
+## Previous: HTTP/2 over TLS (2026-12-12, phase 3b, part 2)
 
 Branch `claude/phase3c-http2` from `dev` 11bb945. Full design and limits:
 `doc/HTTP2.md`.
@@ -17,7 +39,7 @@ Host with 400, then set Host. Worker protocol: HTTP version code 3 =
 `SERVER_PROTOCOL=HTTP/2.0`. Tests: 3 TLS integration, 1 unit, config, PHP
 protocol check. 313 tests pass. New driver `benchmarks/tls_linux.py`.
 
-Next: Early Hints 103 (needs a way for PHP to send interim headers; check
+Next (then): Early Hints 103 (needs a way for PHP to send interim headers; check
 hyper's server support first); on-the-fly compression (codec crate decision).
 
 ## Previous: precompressed sidecars (2026-12-12, phase 3b, part 1)

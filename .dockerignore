@@ -1,0 +1,12 @@
+# Keep the Docker build context to the sources packaging/docker/Dockerfile
+# needs: no build output, local PHP or test applications, or secrets.
+target/
+php/
+www/
+ssl/
+.git/
+.claude/
+.env
+.env.*
+**/__pycache__/
+benchmarks/results/

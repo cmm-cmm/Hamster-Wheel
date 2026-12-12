@@ -288,7 +288,9 @@ Scope:
   be publicly exposed by default.
 - Qualify Windows Service start/stop/recovery and child containment. Qualify
   Linux systemd signals, process groups and shutdown. Exact OS mechanisms need
-  platform-specific design and fault injection.
+  platform-specific design and fault injection. *(Linux: unit, service user,
+  `KillMode=mixed` and worker parent-death signal verified 12/12/2026 in a
+  systemd container; `doc/LINUX_PACKAGING.md`.)*
 - Define CLI operations for validate, serve, status, reload and stop. A GUI is
   not required.
 
