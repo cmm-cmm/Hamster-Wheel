@@ -618,6 +618,7 @@ pub(crate) enum Target {
         path: PathBuf,
         file: std::fs::File,
         length: u64,
+        modified: Option<std::time::SystemTime>,
     },
     NotFound,
     Forbidden,
@@ -658,22 +659,42 @@ pub(crate) fn resolve(document_root: &Path, index: &str, uri_path: &str) -> io::
 
     let relative: PathBuf = segments.iter().collect();
     match static_files::lookup_within(document_root, &relative)? {
-        Lookup::File { path, file, length } => {
+        Lookup::File {
+            path,
+            file,
+            length,
+            modified,
+        } => {
             return Ok(if is_php_path(&path) {
                 script(document_root, path, &[])
             } else {
-                Target::Static { path, file, length }
+                Target::Static {
+                    path,
+                    file,
+                    length,
+                    modified,
+                }
             });
         }
         Lookup::Outside => return Ok(Target::Forbidden),
         Lookup::Directory => {
             for name in [index, "index.html"] {
                 match static_files::lookup_within(document_root, &relative.join(name))? {
-                    Lookup::File { path, file, length } => {
+                    Lookup::File {
+                        path,
+                        file,
+                        length,
+                        modified,
+                    } => {
                         return Ok(if is_php_path(&path) {
                             script(document_root, path, &[])
                         } else {
-                            Target::Static { path, file, length }
+                            Target::Static {
+                                path,
+                                file,
+                                length,
+                                modified,
+                            }
                         });
                     }
                     Lookup::Outside => return Ok(Target::Forbidden),
@@ -941,7 +962,12 @@ async fn serve_target(
         Target::BadRequest => simple_response(StatusCode::BAD_REQUEST, "Bad Request"),
         Target::Forbidden => simple_response(StatusCode::FORBIDDEN, "Forbidden"),
         Target::NotFound => simple_response(StatusCode::NOT_FOUND, "Not Found"),
-        Target::Static { path, file, length } => {
+        Target::Static {
+            path,
+            file,
+            length,
+            modified,
+        } => {
             if access.denies_final_path(&backend.config.document_root, &path)
                 || is_php_source(&path)
             {
@@ -951,7 +977,16 @@ async fn serve_target(
                 .counters
                 .static_files
                 .fetch_add(1, Ordering::Relaxed);
-            serve_static(request.method(), &path, file, length)
+            serve_static(
+                request.method(),
+                request.headers(),
+                static_files::ResolvedFile {
+                    path,
+                    content: static_files::FileContent::Open(file),
+                    length,
+                    modified,
+                },
+            )
         }
         Target::Script {
             filename,
@@ -975,22 +1010,19 @@ async fn serve_target(
     }
 }
 
-fn serve_static(method: &Method, path: &Path, file: std::fs::File, length: u64) -> HandlerResponse {
-    if method == Method::HEAD {
-        return static_files::file_response(path, ResponseBody::buffered(Bytes::new()), length);
-    }
-    if method != Method::GET {
+fn serve_static(
+    method: &Method,
+    headers: &hyper::HeaderMap,
+    file: static_files::ResolvedFile,
+) -> HandlerResponse {
+    if method != Method::GET && method != Method::HEAD {
         let mut response = simple_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
         response
             .headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return response;
     }
-    static_files::file_response(
-        path,
-        ResponseBody::file(tokio::fs::File::from_std(file), length),
-        length,
-    )
+    static_files::opened_response(method, headers, file)
 }
 
 /// CGI/1.1 meta-variables (RFC 3875) plus what PHP's CGI SAPI expects.

@@ -1,6 +1,42 @@
 # AI Handoff
 
-## Current: static_io, Laravel on Linux, same-PHP FrankenPHP run (2026-12-12, phase 2)
+## Current: static validators, conditional requests and ranges (2026-12-12, phase 3a)
+
+Branch `claude/phase3-conditional-range` from `dev` 728da48.
+
+FACT: new `src/conditional.rs` (validators, RFC 9110 precondition order, one
+`bytes` range, IMF-fixdate format and parse of all three date forms; no new
+dependency). `static_files::opened_response` is the one place a validated,
+opened file becomes a response; the static handler and FastCGI's non-PHP
+files both use it. `open_contained` now returns the handle's `Metadata`
+(both platforms). `Lookup::File` carries `modified`. Only a plain GET (no conditional or Range header) takes the
+small-file read; anything else gets the handle, which a range seeks with std
+before Tokio streams it. Tests: 6 unit, 1 integration over both `static_io`
+modes, FastCGI static 304/206. 303 tests pass.
+
+FACT: header building measured 120-170 ns per response after hand-writing the
+hex and date (format! cost 290 ns). A/B: C1 unchanged; C32 a tie to -11% in
+noisy pairs. vs FrankenPHP 1.14.1, both sending the same validators: static
+C1 1.92x, C32 1.89x.
+
+FACT: phase 2 (dev 728da48) broke the Windows unit-test build: the Windows
+containment tests still called `respond` with four arguments. 805ec95 was
+clean. Fixed here, and `IO_MODES` is no longer Unix-only.
+
+Windows type-check from Linux (no Windows SDK needed; scratch copy only, never
+commit it): copy the tree, switch `tokio-rustls` and `rcgen` from `aws_lc_rs`
+to `ring` in Cargo.toml and `aws_lc_rs::default_provider` to
+`ring::default_provider` in src/tests, link `clang-cl` to clang, give ring stub
+`assert.h`, `string.h` (mem*/strlen) and `stdlib.h` (`_byteswap_*`, `abort`),
+then `CC_x86_64_pc_windows_msvc=clang-cl AR_x86_64_pc_windows_msvc=llvm-lib
+CFLAGS_x86_64_pc_windows_msvc=/I<stubs> cargo clippy --target
+x86_64-pc-windows-msvc --all-targets --all-features -- -D warnings`. This
+checks types and lints only; it runs nothing on Windows. This branch passes it.
+
+Next: compression (precompressed files, then gzip/br), HTTP/2 over TLS,
+Early Hints; owner answer on Laravel early commit still open.
+
+## Previous: static_io, Laravel on Linux, same-PHP FrankenPHP run (2026-12-12, phase 2)
 
 Branch `claude/phase2-static-io-laravel` from `dev` 805ec95.
 

@@ -335,7 +335,6 @@ async fn unix_links_are_decided_on_where_they_resolve() {
 }
 
 /// Both ways of running the file work must reach the same decisions.
-#[cfg(unix)]
 const IO_MODES: [&str; 2] = ["inline", "blocking_pool"];
 
 #[cfg(unix)]
@@ -585,6 +584,177 @@ async fn both_io_modes_serve_small_streamed_and_index_files_alike() {
             missing.starts_with("HTTP/1.1 404 Not Found\r\n"),
             "{io}: {missing}"
         );
+        server.stop().await;
+    }
+}
+
+/// Sends one request and splits the raw response into its header block
+/// and its body bytes.
+async fn exchange(server: &TestServer, request: String) -> (String, Vec<u8>) {
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response has a header block")
+        + 4;
+    // Status line and header names lower-cased; header values kept as sent.
+    let head = String::from_utf8_lossy(&response[..split])
+        .split("\r\n")
+        .enumerate()
+        .map(|(index, line)| match line.split_once(':') {
+            Some((name, value)) if index > 0 => format!("{}:{value}", name.to_ascii_lowercase()),
+            _ => line.to_ascii_lowercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    (head, response[split..].to_vec())
+}
+
+fn get(method: &str, path: &str, extra: &str) -> String {
+    format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Connection: close\r\n\r\n")
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+}
+
+#[tokio::test]
+async fn validators_conditionals_and_ranges_in_both_io_modes() {
+    let root = TestRoot::new();
+    let large: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(root.path.join("small.txt"), b"small body").unwrap();
+    std::fs::write(root.path.join("large.bin"), &large).unwrap();
+    for io in IO_MODES {
+        let server = TestServer::start_with_io(root.path.clone(), io).await;
+
+        let (head, body) = exchange(&server, get("GET", "/small.txt", "")).await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(body, b"small body", "{io}");
+        assert_eq!(header(&head, "accept-ranges"), Some("bytes"), "{io}");
+        let etag = header(&head, "etag").expect("etag").to_owned();
+        let modified = header(&head, "last-modified")
+            .expect("last-modified")
+            .to_owned();
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "{io}: {etag}");
+        assert!(modified.ends_with(" GMT"), "{io}: {modified}");
+
+        // Revalidation answers 304 without a body, with the validators.
+        for condition in [
+            format!("If-None-Match: {etag}\r\n"),
+            format!("If-None-Match: W/{etag}\r\n"),
+            format!("If-Modified-Since: {modified}\r\n"),
+        ] {
+            for method in ["GET", "HEAD"] {
+                let (head, body) = exchange(&server, get(method, "/small.txt", &condition)).await;
+                assert!(
+                    head.starts_with("http/1.1 304 not modified\r\n"),
+                    "{io} {method} {condition}: {head}"
+                );
+                assert!(body.is_empty(), "{io}: a 304 carried a body");
+                assert_eq!(header(&head, "etag"), Some(etag.as_str()), "{io}");
+            }
+        }
+        let (head, body) = exchange(
+            &server,
+            get("GET", "/small.txt", "If-None-Match: \"stale\"\r\n"),
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(body, b"small body", "{io}");
+        let (head, _) =
+            exchange(&server, get("GET", "/small.txt", "If-Match: \"stale\"\r\n")).await;
+        assert!(
+            head.starts_with("http/1.1 412 precondition failed\r\n"),
+            "{io}: {head}"
+        );
+        let (head, body) = exchange(
+            &server,
+            get("GET", "/small.txt", &format!("If-Match: {etag}\r\n")),
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(body, b"small body", "{io}");
+
+        // One range, from a small file and from a streamed one.
+        let (head, body) =
+            exchange(&server, get("GET", "/small.txt", "Range: bytes=2-5\r\n")).await;
+        assert!(
+            head.starts_with("http/1.1 206 partial content\r\n"),
+            "{io}: {head}"
+        );
+        assert_eq!(header(&head, "content-range"), Some("bytes 2-5/10"), "{io}");
+        assert_eq!(header(&head, "content-length"), Some("4"), "{io}");
+        assert_eq!(body, b"all ", "{io}");
+        for (range, first, last) in [
+            ("bytes=100000-100009", 100_000, 100_009),
+            ("bytes=-5", 199_995, 199_999),
+            ("bytes=199990-", 199_990, 199_999),
+            ("bytes=0-0", 0, 0),
+        ] {
+            let (head, body) = exchange(
+                &server,
+                get("GET", "/large.bin", &format!("Range: {range}\r\n")),
+            )
+            .await;
+            assert!(
+                head.starts_with("http/1.1 206 partial content\r\n"),
+                "{io} {range}: {head}"
+            );
+            let expected = format!("bytes {first}-{last}/200000");
+            assert_eq!(header(&head, "content-range"), Some(expected.as_str()));
+            assert_eq!(body.as_slice(), &large[first..=last], "{io} {range}");
+        }
+
+        // A range past the end, and ranges this server answers in full.
+        let (head, _) = exchange(&server, get("GET", "/small.txt", "Range: bytes=10-\r\n")).await;
+        assert!(
+            head.starts_with("http/1.1 416 range not satisfiable\r\n"),
+            "{io}: {head}"
+        );
+        assert_eq!(header(&head, "content-range"), Some("bytes */10"), "{io}");
+        for extra in [
+            "Range: bytes=0-1,4-5\r\n".to_owned(),
+            "Range: items=0-1\r\n".to_owned(),
+            "Range: bytes=0-1\r\nIf-Range: \"stale\"\r\n".to_owned(),
+        ] {
+            let (head, body) = exchange(&server, get("GET", "/small.txt", &extra)).await;
+            assert!(
+                head.starts_with("http/1.1 200 ok\r\n"),
+                "{io} {extra}: {head}"
+            );
+            assert_eq!(body, b"small body", "{io} {extra}");
+        }
+        let (head, body) = exchange(
+            &server,
+            get(
+                "GET",
+                "/small.txt",
+                &format!("Range: bytes=0-1\r\nIf-Range: {etag}\r\n"),
+            ),
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 206 "), "{io}: {head}");
+        assert_eq!(body, b"sm", "{io}");
+        let (head, body) =
+            exchange(&server, get("HEAD", "/large.bin", "Range: bytes=0-9\r\n")).await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(header(&head, "content-length"), Some("200000"), "{io}");
+        assert!(body.is_empty(), "{io}: HEAD carried a body");
+
+        // A changed file gets a new entity tag.
+        std::fs::write(root.path.join("small.txt"), b"other body!").unwrap();
+        let (head, body) = exchange(
+            &server,
+            get("GET", "/small.txt", &format!("If-None-Match: {etag}\r\n")),
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(body, b"other body!", "{io}");
+        std::fs::write(root.path.join("small.txt"), b"small body").unwrap();
         server.stop().await;
     }
 }

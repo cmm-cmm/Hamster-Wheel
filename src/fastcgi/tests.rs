@@ -1175,6 +1175,22 @@ async fn static_files_are_served_without_the_backend() {
     assert_eq!(answer.status, 200);
     assert_eq!(answer.body, b"body { color: red }");
     assert!(answer.all("content-type")[0].starts_with("text/css"));
+    // The same validators and ranges as the static handler.
+    let etag = answer.all("etag")[0].to_owned();
+    let request = format!(
+        "GET /style.css HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {etag}\r\nConnection: close\r\n\r\n"
+    );
+    let revalidated = exchange(server.address, request.as_bytes()).await;
+    assert_eq!(revalidated.status, 304);
+    assert!(revalidated.body.is_empty());
+    let ranged = exchange(
+        server.address,
+        b"GET /style.css HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(ranged.status, 206);
+    assert_eq!(ranged.body, b"body");
+    assert_eq!(ranged.all("content-range"), ["bytes 0-3/19"]);
     let refused = exchange(
         server.address,
         b"POST /style.css HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1182,7 +1198,7 @@ async fn static_files_are_served_without_the_backend() {
     .await;
     assert_eq!(refused.status, 405);
     let snapshot = server.backend.snapshot();
-    assert_eq!((snapshot.static_files, snapshot.scripts), (2, 0));
+    assert_eq!((snapshot.static_files, snapshot.scripts), (4, 0));
     assert_eq!(
         snapshot.connect_failures, 0,
         "the backend was never contacted"

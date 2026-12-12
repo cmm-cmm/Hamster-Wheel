@@ -43,6 +43,11 @@ Khác với `doc/FRANKENPHP_BENCHMARK.md` ở hai điểm:
      rồi slot được tạo lại; các worker khác không bị ảnh hưởng.
 
 
+> **Cập nhật 12/12/2026, giai đoạn 3a.** Hamster nay gửi `ETag`, `Last-Modified`, `Accept-Ranges` như
+> file server của Caddy, trả 304 cho request có điều kiện và 206 cho một khoảng byte. Với cùng các
+> header đó ở hai bên, static C1 19.334 / 10.074 RPS (1,92 lần), C32 120.019 / 63.586 (1,89 lần, p99
+> 0,90 / 4,72 ms) so với FrankenPHP 1.14.1.
+>
 > **Cập nhật 12/12/2026, giai đoạn 2.** Sau khi thêm `static_io` (đọc file ngay trên luồng kết nối khi
 > thư mục gốc nằm trên ổ local Linux), static C1 20.764 / 12.120 RPS (1,71 lần), C32 111.167 / 58.874
 > (1,89 lần, p99 0,97 / 5,21 ms) so với FrankenPHP 1.14.1. Laravel được đo với FrankenPHP 1.12.0 (PHP 8.5.3)
