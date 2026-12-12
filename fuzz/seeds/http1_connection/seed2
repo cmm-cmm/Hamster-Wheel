@@ -1,0 +1,5 @@
+GET /app.js HTTP/1.1
+Host: example.test
+Accept-Encoding: br;q=0.9, gzip
+If-None-Match: "x"
+

@@ -52,10 +52,22 @@ pub(crate) fn builder(limits: &HttpLimits) -> http2::Builder<TokioExecutor> {
 /// without asking for anything. A stream counts as active from the moment its
 /// request arrives until its response body is dropped, which is after the
 /// last byte was handed to the connection.
+///
+/// It also tracks whether the client lets responses move. HTTP/2 flow
+/// control lets a client grant no window, so the server never writes and the
+/// socket write deadline (`WriteProgressTimeout`) never arms, while the
+/// stream, its response body and the connection's admission slot stay held.
+/// A body that has handed hyper a frame, or has not yet been asked for one,
+/// waits on the client; one whose source is pending waits on the server side,
+/// which has its own deadlines.
 #[derive(Default)]
 pub(crate) struct Activity {
     active: AtomicUsize,
     begun: AtomicU64,
+    /// Bodies waiting for hyper to ask for their next frame.
+    awaiting_client: AtomicUsize,
+    /// Bumped whenever hyper asks any body for a frame, and when one starts.
+    progress: AtomicU64,
 }
 
 impl Activity {
@@ -81,6 +93,25 @@ impl Activity {
     }
 }
 
+impl Activity {
+    /// Completes once some response has waited on the client for at least
+    /// `period` (and at most twice `period`) while hyper asked no response
+    /// body for anything: the client is granting no flow-control window or
+    /// not reading. This is the HTTP/2 counterpart of the socket write
+    /// deadline: it bounds zero progress, not a slow client that moves.
+    pub(crate) async fn stalled(&self, period: Duration) {
+        let mut seen = self.progress.load(Ordering::Acquire);
+        loop {
+            tokio::time::sleep(period).await;
+            let progress = self.progress.load(Ordering::Acquire);
+            if progress == seen && self.awaiting_client.load(Ordering::Acquire) > 0 {
+                return;
+            }
+            seen = progress;
+        }
+    }
+}
+
 pub(crate) struct ActiveGuard(Arc<Activity>);
 
 impl Drop for ActiveGuard {
@@ -92,14 +123,39 @@ impl Drop for ActiveGuard {
 /// A response body that keeps its stream counted as active until dropped.
 pub(crate) struct ActiveBody<B> {
     inner: B,
-    _guard: ActiveGuard,
+    guard: ActiveGuard,
+    awaiting_client: bool,
 }
 
 impl<B> ActiveBody<B> {
-    pub(crate) const fn new(inner: B, guard: ActiveGuard) -> Self {
+    pub(crate) fn new(inner: B, guard: ActiveGuard) -> Self {
+        // Until hyper first asks for a frame the body waits on the client:
+        // with no window granted it never will.
+        guard.0.awaiting_client.fetch_add(1, Ordering::AcqRel);
+        guard.0.progress.fetch_add(1, Ordering::AcqRel);
         Self {
             inner,
-            _guard: guard,
+            guard,
+            awaiting_client: true,
+        }
+    }
+
+    fn set_awaiting_client(&mut self, awaiting: bool) {
+        if self.awaiting_client != awaiting {
+            self.awaiting_client = awaiting;
+            if awaiting {
+                self.guard.0.awaiting_client.fetch_add(1, Ordering::AcqRel);
+            } else {
+                self.guard.0.awaiting_client.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
+impl<B> Drop for ActiveBody<B> {
+    fn drop(&mut self) {
+        if self.awaiting_client {
+            self.guard.0.awaiting_client.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -115,7 +171,13 @@ where
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        Pin::new(&mut self.inner).poll_frame(cx)
+        self.guard.0.progress.fetch_add(1, Ordering::AcqRel);
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        // A frame handed over waits for hyper to send it and come back; a
+        // pending source, an error or the end does not wait on the client.
+        let handed_over = matches!(polled, Poll::Ready(Some(Ok(_))));
+        self.set_awaiting_client(handed_over);
+        polled
     }
 
     fn is_end_stream(&self) -> bool {
@@ -159,5 +221,80 @@ mod tests {
         waiting.await.expect("idle task");
         let elapsed = started.elapsed();
         assert!(elapsed >= period * 2 && elapsed < period * 3, "{elapsed:?}");
+    }
+
+    /// A body whose source never has anything: it waits on the server side.
+    struct Pending;
+
+    impl Body for Pending {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Pending
+        }
+    }
+
+    /// A body that always has another frame ready.
+    struct Endless;
+
+    impl Body for Endless {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(Some(Ok(Frame::data(bytes::Bytes::from_static(b"x")))))
+        }
+    }
+
+    fn poll_once<B: Body + Unpin>(body: &mut ActiveBody<B>) {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let _ = Pin::new(body).poll_frame(&mut cx);
+    }
+
+    #[tokio::test]
+    async fn stalled_fires_only_while_a_response_waits_on_the_client() {
+        let activity = Arc::new(Activity::default());
+        let period = Duration::from_millis(100);
+
+        // Nothing in flight never counts as stalled.
+        assert!(timeout(period * 4, activity.stalled(period)).await.is_err());
+
+        // A body hyper never asks for (no window granted) is stalled within
+        // one to two periods, and so is one whose frame hyper took and never
+        // came back for.
+        let mut body = ActiveBody::new(Endless, activity.begin());
+        let started = Instant::now();
+        activity.stalled(period).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= period && elapsed < period * 3, "{elapsed:?}");
+        poll_once(&mut body);
+        let started = Instant::now();
+        activity.stalled(period).await;
+        assert!(started.elapsed() < period * 3, "{:?}", started.elapsed());
+
+        // A client that keeps taking frames is not stalled, however slowly.
+        let polling = tokio::spawn(async move {
+            loop {
+                poll_once(&mut body);
+                sleep(period / 2).await;
+            }
+        });
+        assert!(timeout(period * 6, activity.stalled(period)).await.is_err());
+        polling.abort();
+        let _ = polling.await;
+
+        // A source with nothing yet waits on the server side, not the client.
+        let mut waiting = ActiveBody::new(Pending, activity.begin());
+        poll_once(&mut waiting);
+        assert!(timeout(period * 6, activity.stalled(period)).await.is_err());
+        drop(waiting);
+        assert_eq!(activity.awaiting_client.load(Ordering::Acquire), 0);
     }
 }

@@ -1511,7 +1511,7 @@ async fn read_head(
     }
 }
 
-fn head_end(head: &[u8]) -> Option<usize> {
+pub(crate) fn head_end(head: &[u8]) -> Option<usize> {
     let crlf = head
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
@@ -1534,7 +1534,7 @@ fn log_stderr(label: &str, content: &[u8]) {
 }
 
 /// Turns a CGI header block into a response (RFC 3875 6.2-6.3).
-fn parse_head(head: &[u8]) -> Result<HandlerResponse, String> {
+pub(crate) fn parse_head(head: &[u8]) -> Result<HandlerResponse, String> {
     let text = std::str::from_utf8(head).map_err(|_| "response head is not UTF-8".to_owned())?;
     let mut response = Response::new(ResponseBody::buffered(Bytes::new()));
     let mut status = None;

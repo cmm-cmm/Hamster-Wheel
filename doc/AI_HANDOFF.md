@@ -1,6 +1,27 @@
 # AI Handoff
 
-## Current: Linux packaging and systemd (2026-12-12, phase 4)
+## Current: fuzzing, soak, Linux security review, release criteria (2026-12-12, phase 5)
+
+Branch `claude/phase5-fuzz-soak` from `dev` 8d69ce1. Records:
+`doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md` (section
+*Linux, HTTP/2 and fuzzing*), `doc/RELEASE_CRITERIA.md`.
+
+FACT: `fuzz/` is a cargo-fuzz crate with its own workspace and five targets;
+`src/fuzz.rs` (feature `fuzzing`, which also enables `tokio/test-util`) holds
+the entry points and a fixture served through `server::serve_fuzz_connection`.
+The harness never half-closes (hyper drops a request whose peer does) and
+pauses time. Fixes from it: an HTTP/2 response that waits on the client with
+no progress for `write_progress_timeout` drops the connection
+(`http2::Activity::stalled`); peer-caused `h2` errors are no longer logged
+(`h2` named in `Cargo.toml` for its error type, same version). The `.deb`
+now installs the configuration `root:hamster-wheel` 0640.
+`benchmarks/soak_linux.py` runs one server under mixed load with reloads.
+
+Next: owner decisions in `doc/RELEASE_CRITERIA.md` section C, and a Windows
+run of the gates. Open upstream: an `h2` `debug_assert!` when a connection is
+dropped mid-stream (debug builds only).
+
+## Previous: Linux packaging and systemd (2026-12-12, phase 4)
 
 Branch `claude/phase4-linux-ops` from `dev` c39da54. Full record:
 `doc/LINUX_PACKAGING.md`.

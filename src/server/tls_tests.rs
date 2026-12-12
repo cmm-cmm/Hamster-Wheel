@@ -1391,6 +1391,66 @@ async fn an_idle_http2_connection_is_closed_and_shutdown_sends_goaway() {
     );
 }
 
+#[tokio::test]
+async fn an_http2_client_that_grants_no_window_is_dropped_and_frees_its_slot() {
+    let pki = Pki::new("h2-window");
+    let leaf = pki.leaf("localhost", &["localhost"]);
+    let deadline = Duration::from_millis(300);
+    let server = Server::start(
+        router(vec![("localhost", Handler::simple(StatusCode::OK, "ok"))]),
+        HttpLimits::for_test(1, GUARD, Duration::from_secs(5), 64 * 1_024)
+            .with_write_progress_timeout(deadline),
+        false,
+        |address| {
+            crate::tls::test_support::listener_with_http2(
+                address,
+                Duration::from_secs(5),
+                vec![source(&leaf, &["localhost"], false)],
+                true,
+            )
+        },
+    )
+    .await;
+
+    // Found by fuzzing: a stream window of zero lets the response headers
+    // through but never a body byte. Nothing is written, so the socket write
+    // deadline never arms, and the stream held the only connection slot.
+    let stream = connect(&pki.client(&[b"h2"]), server.tls_address, "localhost")
+        .await
+        .expect("h2 handshake");
+    let (mut stalled, connection): (H2Sender, _) =
+        hyper::client::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+            .initial_stream_window_size(0)
+            .handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .expect("h2 connection preface");
+    tokio::spawn(connection);
+    let request = hyper::Request::get("https://localhost/")
+        .body(http_body_util::Empty::new())
+        .expect("valid request");
+    let response = timeout(GUARD, stalled.send_request(request))
+        .await
+        .expect("headers within the guard")
+        .expect("h2 response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let started = Instant::now();
+    wait_until("the stalled connection is dropped", || stalled.is_closed()).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < deadline * 2 + Duration::from_secs(1),
+        "dropped after {elapsed:?}"
+    );
+    drop(response);
+
+    // The single slot is free again.
+    let mut next = h2_client(&pki, server.tls_address, "localhost").await;
+    let (status, _, body) = h2_get(&mut next, "https://localhost/", None).await;
+    assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"ok"[..]));
+    drop(next);
+    server.stop().await;
+}
+
 async fn futures_join_all<F: std::future::Future + Send + 'static>(
     futures: impl Iterator<Item = F>,
 ) -> Vec<F::Output>

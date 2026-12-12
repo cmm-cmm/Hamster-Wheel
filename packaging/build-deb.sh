@@ -37,7 +37,9 @@ stage_common "$binary" "$root/usr/bin" "$root/usr/share/hamster-wheel/php-worker
     "$root/usr/share/doc/hamster-wheel"
 install -D -m 0644 "$repo_root/packaging/linux/public/index.html" \
     "$root/usr/share/hamster-wheel/public/index.html"
-install -D -m 0644 "$repo_root/packaging/linux/hamster.toml" "$root/etc/hamster-wheel/hamster.toml"
+# 0640: the configuration is where a PHP pool's `env` (database passwords, app
+# keys) is written. postinst gives the service's group read access.
+install -D -m 0640 "$repo_root/packaging/linux/hamster.toml" "$root/etc/hamster-wheel/hamster.toml"
 install -D -m 0644 "$repo_root/packaging/linux/hamster-wheel.service" \
     "$root/usr/lib/systemd/system/hamster-wheel.service"
 
@@ -75,6 +77,13 @@ if [ "$1" = configure ]; then
     if ! getent passwd hamster-wheel >/dev/null; then
         useradd --system --gid hamster-wheel --home-dir /nonexistent --no-create-home \
             --shell /usr/sbin/nologin --comment "Hamster Wheel" hamster-wheel
+    fi
+    # dpkg installs the configuration root:root 0640, on first install and
+    # when an upgrade replaces an unmodified copy. Only that exact state is
+    # changed, so an administrator's own ownership or mode is left alone.
+    config=/etc/hamster-wheel/hamster.toml
+    if [ -f "$config" ] && [ "$(stat -c %U:%G:%a "$config")" = root:root:640 ]; then
+        chgrp hamster-wheel "$config"
     fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true

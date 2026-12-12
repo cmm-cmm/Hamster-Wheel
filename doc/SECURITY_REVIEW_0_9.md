@@ -59,8 +59,8 @@ Two policies worth stating because they are easy to get wrong:
   path. The counters still move, so the traffic is visible without being a
   lever.
 
-Not covered: HTTP/2 (opt-in since 2026-12-12, `doc/HTTP2.md`) has not been
-reviewed; its limits are stated there. No fuzzing of the request line, headers or chunked framing has been run.
+Not covered when this section was written: HTTP/2 and fuzzing. Both were
+done on 2026-12-12; see *Linux, HTTP/2 and fuzzing* below.
 
 ## Forwarding trust
 
@@ -186,12 +186,10 @@ reused only after a clean END_REQUEST with nothing buffered after it and the
 whole request body sent, checked with a non-blocking peek before reuse, so
 reuse cannot splice two exchanges.
 
-Not covered: Linux has **no equivalent of the Job Object**
-(`doc/LINUX_VERIFICATION.md`): if Hamster is killed, its workers exit when
-they next read EOF on stdin, and a worker inside a long request outlives the
-server until that request ends — stated there by inference, not tested. No
-privilege separation: Hamster and its workers run as the same account, and
-nothing drops privileges.
+Not covered: no privilege separation: Hamster and its workers run as the
+same account, and nothing drops privileges. On Linux each worker now dies with
+the server (`PR_SET_PDEATHSIG`, below); a worker's own children do not,
+outside systemd.
 
 ## Dependency advisories (audited 2026-10-31)
 
@@ -366,13 +364,110 @@ PHP against php.net's release archive, and WinSW against its releases page and
 issue tracker. `doc/PACKAGING_UPGRADE_ROLLBACK.md` lists what a deployment
 contains; this is the part of that list that updates on someone else's clock.
 
+## Linux, HTTP/2 and fuzzing (2026-12-12)
+
+The sections above were written for Windows. This one reviews what differs on
+Linux, the HTTP/2 support that became opt-in on 2026-12-12, and the first
+fuzzing pass (`doc/FUZZING.md`). Measured on Ubuntu 24.04 (systemd 255 in a
+privileged container for the service checks).
+
+### Three findings, fixed
+
+1. **An HTTP/2 client could hold a connection slot forever by granting no
+   flow-control window.** Found by fuzzing. Response headers go out, no body
+   byte can, nothing is written, so the socket write deadline never arms and
+   the stream keeps the connection busy. A response that waits on the client
+   with no progress for `write_progress_timeout` now drops the connection, as
+   HTTP/1.1's write deadline does. Test:
+   `an_http2_client_that_grants_no_window_is_dropped_and_frees_its_slot`.
+2. **Every malformed HTTP/2 connection was logged to stderr**, the
+   backpressure path *HTTP parsing policy* says the filter exists to close.
+   Found by fuzzing (about 28,000 lines in one run). Peer-caused `h2` errors
+   are now counted, not logged. Test:
+   `a_peers_http2_protocol_error_is_not_logged`.
+3. **The `.deb` installed the configuration world-readable** (0644), and the
+   configuration is where a PHP pool's `env` holds database passwords and app
+   keys. It is now `root:hamster-wheel` 0640; `postinst` sets the group only
+   when the file is exactly as dpkg installed it. Checked by installing the
+   package (`doc/LINUX_PACKAGING.md`).
+
+A fourth fuzzing result is an upstream `debug_assert!` in `h2` 0.4.21 that a
+release build does not compile; `doc/FUZZING.md` has the input and the
+reasoning.
+
+### Process supervision
+
+Linux has no Job Object. What replaces it, and what it does not cover:
+
+- Each PHP worker is started with `PR_SET_PDEATHSIG` = SIGKILL, armed in the
+  child before `exec`, with a check that the parent did not exit in between.
+  SIGKILL of the server takes a busy worker with it (test
+  `sigkill_takes_a_busy_php_worker_with_the_server`; in the systemd container
+  the workers were gone within 0.3 s).
+- A process a worker forks is not covered by that signal. Under the packaged
+  unit, `KillMode=mixed` stops the whole cgroup after the main process exits,
+  so such a grandchild is reaped there; run by hand, it can outlive the
+  server.
+- SIGHUP without a TLS listener used to end the server (the default action);
+  it is now ignored with a message, and SIGUSR1 reloads the configuration
+  (`sighup_without_tls_leaves_the_server_running`).
+
+### Privilege and the service unit
+
+The server never asks for or drops privileges itself: it runs as whoever
+starts it, root included, and nothing warns about root. The packaged unit
+runs it as the system user `hamster-wheel` with only
+`CAP_NET_BIND_SERVICE` (ambient and bounding), `NoNewPrivileges`,
+`ProtectSystem=strict`, private `/tmp` and devices, and address families
+limited to IPv4, IPv6 and Unix sockets. `systemd-analyze security` scores it
+3.2 ("OK"). `MemoryDenyWriteExecute` is left off because PHP's JIT needs
+writable executable memory. The container image runs as uid 10001.
+
+### Filesystem containment
+
+Unchanged from the section above: Linux decides on the opened descriptor via
+`/proc/self/fd`, fails closed without `/proc`, and opens non-blocking so a
+FIFO cannot hold a thread. The two connection fuzz targets also check that no
+response ever contains a marker file placed outside the root (reachable only
+by `..` or a symlink) or the source of a `.php` file in the root; 4.6 million
+connections produced neither.
+
+### Admin exposure on Linux
+
+There is no control pipe on Linux; control is by signal, so whoever can
+signal the process (its user, or root) controls it. The admin listener is
+the same as on Windows: loopback in the packaged configuration. The container
+image binds it to `0.0.0.0:9090` inside the container's network namespace,
+which is reachable from the host only if the operator publishes the port; the
+image's configuration says so, and the startup warning for a non-loopback
+bind still fires.
+
+### HTTP/2
+
+What was reviewed: the limits in `doc/HTTP2.md` (128 streams, header list
+bound, idle close, GOAWAY on shutdown, hyper's reset-flood bounds), the new
+zero-progress rule, and the authority rules (`:authority` against `Host`,
+certificate scope). The fuzz target reached 8,155 code edges in HTTP/2 and
+the server code above it.
+
+Not covered: a slow but moving client is not bounded, on either protocol
+(`doc/RESPONSE_LIVENESS_0_6_2.md` explains why); HPACK and frame parsing are
+`h2`'s, fuzzed here only through Hamster; no test runs many abusive HTTP/2
+clients at once.
+
+### Dependency audit, again
+
+`cargo audit --deny warnings` on 2026-12-12: 1,641 advisories, 125 crates in
+`Cargo.lock`, no findings. The one addition since the October audit's crate
+count is the HTTP/2 stack, and `h2` now named directly (same version).
+
 ## What this review did not do
 
-- No fuzzing, no race harness, no penetration test and no third-party review.
+- No race harness, no penetration test and no third-party review. Fuzzing
+  is one first pass of twenty minutes per target (`doc/FUZZING.md`).
 - The dependency audit covers the Rust tree only, and only as pinned in
   `Cargo.lock`. Nothing checks PHP, the WinSW wrapper or the operator's own
   application dependencies.
-- Nothing on Linux beyond reading the code paths that differ. The same three
-  updates apply there, and `doc/LINUX_VERIFICATION.md` predates them.
-- No review of HTTP/2, which does not exist, or of TLS client authentication,
-  which is not implemented.
+- On Linux: no SELinux or AppArmor profile, no seccomp filter beyond what
+  the unit sets, and no review of distributions other than Ubuntu 24.04.
+- No review of TLS client authentication, which is not implemented.

@@ -338,10 +338,13 @@ Required for an edge-capable 1.0:
   `doc/SECURITY_REVIEW_0_9.md` is that review for Windows: it found and fixed
   one leak (configuration parse errors echoed the offending source line, where
   a worker's `env` holds an application's database password) and records what
-  each surface enforces, which test proves it, and what is not covered. Still
-  open from it: no fuzzing, no race harness against the containment property,
-  no dependency audit, no third-party review, and nothing on Linux beyond
-  reading the paths that differ.
+  each surface enforces, which test proves it, and what is not covered. On
+  12/12/2026 it gained a Linux, HTTP/2 and fuzzing section (three findings
+  fixed: an HTTP/2 zero-window hold, HTTP/2 error logging, a world-readable
+  packaged configuration), a dependency audit, a first fuzzing pass
+  (`doc/FUZZING.md`) and a 60-minute soak (`doc/SOAK.md`). Still open: no race
+  harness against the containment property and no third-party review. The
+  dev-to-main bar is `doc/RELEASE_CRITERIA.md`.
   Filesystem containment: Windows and (since 12/12/2026) Linux decide on the
   opened handle's final location and serve that handle. Other Unix targets
   still open by canonical pathname after the check and are not qualified
