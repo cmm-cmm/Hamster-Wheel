@@ -1169,6 +1169,13 @@ struct PoolShared {
     config: PhpWorkerPoolConfig,
     worker_configs: Vec<PhpWorkerConfig>,
     jobs_tx: OnceLock<mpsc::Sender<PhpJob>>,
+    /// Jobs sent to `jobs_tx` that the dispatcher has not received yet.
+    /// While any wait there, a new request queues behind them instead of
+    /// taking an idle worker itself.
+    queued: AtomicUsize,
+    /// Idle capabilities, shared by the dispatcher and request tasks; see
+    /// [`IdleStash`].
+    idle: StdMutex<IdleStash>,
     accepting: AtomicBool,
     lifecycle: Mutex<PoolLifecycle>,
     spawn_gate: SpawnGate,
@@ -1256,6 +1263,23 @@ impl IdleWorker {
     }
 }
 
+/// Idle capabilities, kept where a request task can take one itself.
+///
+/// A request that finds no job queued ahead of it sends its job straight to
+/// an idle generation's mailbox ([`PoolShared::dispatch_direct`]). Going
+/// through the dispatcher task instead costs a wake-up of that task on top of
+/// the generation's, often on another thread, on every request.
+///
+/// Generations publish here ([`PoolShared::publish_idle`]) unless the
+/// dispatcher holds a job and found the stash empty: then `dispatcher_waiting`
+/// is set and the next capability goes to it over the idle channel, so a
+/// queued job is never passed over for a later one.
+#[derive(Default)]
+struct IdleStash {
+    workers: VecDeque<IdleWorker>,
+    dispatcher_waiting: bool,
+}
+
 enum GenerationOutcome {
     Failed(String),
     /// The generation was killed because the application exceeded its
@@ -1334,6 +1358,8 @@ impl PhpWorkerPool {
                 config,
                 worker_configs,
                 jobs_tx: OnceLock::new(),
+                queued: AtomicUsize::new(0),
+                idle: StdMutex::new(IdleStash::default()),
                 accepting: AtomicBool::new(false),
                 lifecycle: Mutex::new(PoolLifecycle::New),
                 spawn_gate: SpawnGate::new(),
@@ -1371,6 +1397,8 @@ impl PhpWorkerPool {
                 config,
                 worker_configs,
                 jobs_tx: OnceLock::new(),
+                queued: AtomicUsize::new(0),
+                idle: StdMutex::new(IdleStash::default()),
                 accepting: AtomicBool::new(false),
                 lifecycle: Mutex::new(PoolLifecycle::New),
                 spawn_gate: SpawnGate::new(),
@@ -1714,7 +1742,11 @@ impl PhpWorkerPool {
             response_tx,
             redispatches: 0,
         };
-        match jobs_tx.try_send(job) {
+        let queued = match self.shared.dispatch_direct(job) {
+            None => Ok(()),
+            Some(job) => self.shared.enqueue(jobs_tx, job),
+        };
+        match queued {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
                 return Err(PoolExecuteError::QueueFull);
@@ -1751,6 +1783,90 @@ fn initial_worker_snapshot(slot: usize) -> WorkerSnapshot {
 }
 
 impl PoolShared {
+    fn idle_stash(&self) -> std::sync::MutexGuard<'_, IdleStash> {
+        self.idle.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Hands `job` to an idle generation without the dispatcher, or returns
+    /// it when a job is queued ahead of it or no generation is idle.
+    fn dispatch_direct(&self, mut job: PhpJob) -> Option<PhpJob> {
+        if self.queued.load(Ordering::SeqCst) != 0 {
+            return Some(job);
+        }
+        loop {
+            let Some(idle_worker) = take_idle(&mut self.idle_stash().workers) else {
+                return Some(job);
+            };
+            match idle_worker.mailbox.try_send(WorkerCommand::Job(job)) {
+                Ok(()) => return None,
+                Err(mpsc::error::TrySendError::Closed(WorkerCommand::Job(returned))) => {
+                    job = returned;
+                }
+                Err(mpsc::error::TrySendError::Full(WorkerCommand::Job(returned))) => {
+                    errln!(
+                        "PHP worker pool {} slot {} generation {} published an invalid full idle mailbox",
+                        self.config.label,
+                        idle_worker.slot,
+                        idle_worker.generation
+                    );
+                    return Some(returned);
+                }
+            }
+        }
+    }
+
+    /// Queues `job` for the dispatcher, counting it in `queued` until the
+    /// dispatcher receives it.
+    ///
+    /// Returns the channel's own error, which hands the job back by value
+    /// exactly as the `try_send` it replaces did.
+    #[allow(clippy::result_large_err)]
+    fn enqueue(
+        &self,
+        jobs_tx: &mpsc::Sender<PhpJob>,
+        job: PhpJob,
+    ) -> Result<(), mpsc::error::TrySendError<PhpJob>> {
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        jobs_tx.try_send(job).inspect_err(|_| self.dequeued())
+    }
+
+    /// Counts one job off `queued`; never below zero, so a job that reached
+    /// the channel some other way cannot wrap the count.
+    fn dequeued(&self) {
+        let _ = self
+            .queued
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
+                Some(queued.saturating_sub(1))
+            });
+    }
+
+    /// Offers a generation for the next job. Fails once the dispatcher is
+    /// gone, which is when the generation should stop.
+    fn publish_idle(
+        &self,
+        idle_tx: &mpsc::Sender<IdleWorker>,
+        idle_worker: IdleWorker,
+    ) -> Result<(), ()> {
+        if idle_tx.is_closed() {
+            return Err(());
+        }
+        let mut stash = self.idle_stash();
+        let idle_worker = if stash.dispatcher_waiting {
+            stash.dispatcher_waiting = false;
+            match idle_tx.try_send(idle_worker) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
+                // Capabilities are already on their way to the dispatcher,
+                // so it wakes up anyway and finds this one in the stash.
+                Err(mpsc::error::TrySendError::Full(idle_worker)) => idle_worker,
+            }
+        } else {
+            idle_worker
+        };
+        stash_idle(&mut stash.workers, idle_worker, self.config.workers);
+        Ok(())
+    }
+
     fn update_slot(&self, slot: usize, update: impl FnOnce(&mut WorkerSnapshot)) {
         let mut snapshot = self.slots[slot]
             .write()
@@ -2026,25 +2142,15 @@ fn spawn_initial_generation(tasks: &mut JoinSet<GenerationExit>, spec: InitialGe
 /// Owns one generation exclusively: its process, pipes, protocol state and
 /// capacity-1 mailbox.
 ///
-/// # Publishing a capability is a blocking send, and shutdown depends on it
+/// # Publishing a capability
 ///
-/// `idle_tx.send(...).await` below blocks when the idle channel is full. That
-/// is deliberate — it is what stops a pool with no traffic from filling the
-/// idle channel with stale capabilities — but it creates an ordering
-/// dependency that shutdown must respect:
-///
-/// * The dispatcher drains idle capabilities continuously, not only while it
-///   holds a job. If it ever became lazy again, a worker could block here
-///   forever and its generation task would never join, hanging shutdown.
-/// * `supervisor_task` signals `worker_shutdown_tx` only *after* the
-///   dispatcher has converged, and keeps joining generations while it waits.
-///   Reversing that order would close the idle mailboxes while the dispatcher
-///   still holds an accepted job, leaving it waiting for capacity that can
-///   never be published.
-///
-/// Both halves are required. Changing either one — making the drain
-/// conditional, or signalling workers before the dispatcher converges — can
-/// deadlock lifecycle shutdown rather than fail visibly.
+/// A capability goes to the shared idle stash, or straight to the dispatcher
+/// when it holds a job and found the stash empty (see [`IdleStash`]). Neither
+/// waits, so a generation never blocks on publishing. Publishing fails once
+/// the dispatcher has gone, which is what ends an idle generation at
+/// shutdown; `supervisor_task` still signals `worker_shutdown_tx` only after
+/// the dispatcher has converged, so a job the dispatcher holds always has a
+/// generation left to take it.
 async fn run_worker_generation(
     slot: usize,
     generation: u64,
@@ -2077,7 +2183,7 @@ async fn run_worker_generation(
         mailbox: worker_tx.clone(),
         cleaning: Arc::clone(&cleaning),
     };
-    if idle_tx.send(idle()).await.is_err() {
+    if shared.publish_idle(&idle_tx, idle()).is_err() {
         let result = worker.shutdown().await;
         return GenerationExit {
             slot,
@@ -2165,7 +2271,7 @@ async fn run_worker_generation(
             (job, None)
         };
         if sent.is_none() && job.response_tx.is_closed() {
-            if idle_tx.send(idle()).await.is_err() {
+            if shared.publish_idle(&idle_tx, idle()).is_err() {
                 break;
             }
             continue;
@@ -2191,7 +2297,7 @@ async fn run_worker_generation(
                     cleaning.store(true, Ordering::Relaxed);
                     let offered = recycle_reason.is_none()
                         && !*shutdown_rx.borrow()
-                        && idle_tx.try_send(idle()).is_ok();
+                        && shared.publish_idle(&idle_tx, idle()).is_ok();
                     if !offered {
                         cleaning.store(false, Ordering::Relaxed);
                         if let Err(error) = worker.finish_cleanup(pending).await {
@@ -2209,7 +2315,7 @@ async fn run_worker_generation(
                                     {
                                         // That used the capability;
                                         // offer the generation again.
-                                        if idle_tx.send(idle()).await.is_err() {
+                                        if shared.publish_idle(&idle_tx, idle()).is_err() {
                                             return None;
                                         }
                                     }
@@ -2299,7 +2405,7 @@ async fn run_worker_generation(
                     next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
                 }
                 shared.mark_ready_after_job(slot, generation);
-                if idle_tx.send(idle()).await.is_err() {
+                if shared.publish_idle(&idle_tx, idle()).is_err() {
                     break;
                 }
             }
@@ -2387,7 +2493,7 @@ fn requeue_job(shared: &PoolShared, job: PhpJob) {
         return;
     }
     let returned = match shared.jobs_tx.get() {
-        Some(jobs_tx) => match jobs_tx.try_send(job) {
+        Some(jobs_tx) => match shared.enqueue(jobs_tx, job) {
             Ok(()) => return,
             Err(mpsc::error::TrySendError::Full(job) | mpsc::error::TrySendError::Closed(job)) => {
                 job
@@ -2466,7 +2572,7 @@ fn redispatch_not_started(
         return Some(job);
     };
     job.redispatches += 1;
-    match jobs_tx.try_send(job) {
+    match shared.enqueue(jobs_tx, job) {
         Ok(()) => None,
         Err(mpsc::error::TrySendError::Full(returned)) => Some(returned),
         Err(mpsc::error::TrySendError::Closed(returned)) => Some(returned),
@@ -3017,13 +3123,18 @@ async fn dispatcher_task(
     let _availability_guard = DispatcherAvailabilityGuard {
         shared: Arc::clone(&shared),
     };
-    // Idle capabilities are drained continuously, not only while a job is
-    // held. A pool with no traffic would otherwise fill the idle channel with
-    // stale capabilities and block the next generation inside its publish
-    // before it can arm its own age deadline, which stalled max_worker_age.
-    let mut idle = VecDeque::with_capacity(shared.config.workers);
+    // Capabilities that reach the idle channel are moved to the shared stash
+    // continuously, not only while a job is held, so a generation's publish
+    // never waits on a full channel.
     let mut idle_closed = false;
     let mut draining = false;
+    let stash = |idle_worker: IdleWorker| {
+        stash_idle(
+            &mut shared.idle_stash().workers,
+            idle_worker,
+            shared.config.workers,
+        );
+    };
     loop {
         let job = loop {
             if draining {
@@ -3031,9 +3142,7 @@ async fn dispatcher_task(
                     biased;
                     job = jobs_rx.recv() => break job,
                     published = idle_rx.recv(), if !idle_closed => match published {
-                        Some(idle_worker) => {
-                            stash_idle(&mut idle, idle_worker, shared.config.workers);
-                        }
+                        Some(idle_worker) => stash(idle_worker),
                         None => idle_closed = true,
                     },
                 }
@@ -3047,9 +3156,7 @@ async fn dispatcher_task(
                     }
                     job = jobs_rx.recv() => break job,
                     published = idle_rx.recv(), if !idle_closed => match published {
-                        Some(idle_worker) => {
-                            stash_idle(&mut idle, idle_worker, shared.config.workers);
-                        }
+                        Some(idle_worker) => stash(idle_worker),
                         None => idle_closed = true,
                     },
                 }
@@ -3058,12 +3165,19 @@ async fn dispatcher_task(
         let Some(mut job) = job else {
             break;
         };
+        shared.dequeued();
         if job.response_tx.is_closed() {
             continue;
         }
 
         loop {
-            let idle_worker = match take_idle(&mut idle) {
+            let taken = {
+                let mut stash = shared.idle_stash();
+                let taken = take_idle(&mut stash.workers);
+                stash.dispatcher_waiting = taken.is_none() && !idle_closed;
+                taken
+            };
+            let idle_worker = match taken {
                 Some(idle_worker) => idle_worker,
                 None => {
                     let published = if idle_closed {
@@ -3071,6 +3185,7 @@ async fn dispatcher_task(
                     } else {
                         idle_rx.recv().await
                     };
+                    shared.idle_stash().dispatcher_waiting = false;
                     match published {
                         Some(idle_worker) => idle_worker,
                         None => {
@@ -3078,6 +3193,7 @@ async fn dispatcher_task(
                             jobs_rx.close();
                             let _ = job.response_tx.send(Err(PoolJobError::Unavailable));
                             while let Some(queued) = jobs_rx.recv().await {
+                                shared.dequeued();
                                 let _ = queued.response_tx.send(Err(PoolJobError::Unavailable));
                             }
                             return;
@@ -3620,6 +3736,89 @@ mod tests {
             response_rx.await.unwrap(),
             Err(PoolJobError::Unavailable)
         ));
+    }
+
+    fn idle_worker(slot: usize) -> (IdleWorker, mpsc::Receiver<WorkerCommand>) {
+        let (mailbox, worker_rx) = mpsc::channel(1);
+        let idle = IdleWorker {
+            slot,
+            generation: 1,
+            mailbox,
+            cleaning: Arc::default(),
+        };
+        (idle, worker_rx)
+    }
+
+    fn hello_job() -> (
+        PhpJob,
+        oneshot::Receiver<Result<WorkerResponse, PoolJobError>>,
+    ) {
+        let (response_tx, response_rx) = oneshot::channel();
+        let job = PhpJob {
+            request: request("GET", "/hello", "", Vec::new()),
+            _body: BodyReservation::none(),
+            response_tx,
+            redispatches: 0,
+        };
+        (job, response_rx)
+    }
+
+    #[tokio::test]
+    async fn a_request_takes_an_idle_worker_itself_only_when_nothing_is_queued() {
+        let pool = PhpWorkerPool::new(PhpWorkerPoolConfig {
+            worker: PhpWorkerConfig {
+                executable: PathBuf::from("unused-php"),
+                script: PathBuf::from("unused-worker.php"),
+                ..Default::default()
+            },
+            workers: 2,
+            queue_capacity: 4,
+            label: Arc::from("test"),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            startup_timeout: DEFAULT_STARTUP_TIMEOUT,
+            max_requests: None,
+            max_worker_age: None,
+            body_budget: BodyBudget::disabled(),
+        });
+        let shared = &pool.shared;
+        let (idle_tx, mut idle_rx) = mpsc::channel(4);
+        let (first, mut first_rx) = idle_worker(0);
+        shared.publish_idle(&idle_tx, first).unwrap();
+
+        // Nothing queued: the job goes straight to the idle generation.
+        let (job, _response) = hello_job();
+        assert!(shared.dispatch_direct(job).is_none());
+        assert!(matches!(first_rx.try_recv(), Ok(WorkerCommand::Job(_))));
+        assert!(shared.idle_stash().workers.is_empty());
+
+        // A job is waiting for the dispatcher: a new one queues behind it.
+        let (second, mut second_rx) = idle_worker(1);
+        shared.publish_idle(&idle_tx, second).unwrap();
+        shared.queued.store(1, Ordering::SeqCst);
+        let (job, _response) = hello_job();
+        assert!(shared.dispatch_direct(job).is_some());
+        assert!(second_rx.try_recv().is_err());
+        assert_eq!(shared.idle_stash().workers.len(), 1);
+
+        // The dispatcher holds a job and found nothing idle: the next
+        // capability goes to it, not to the stash.
+        shared.idle_stash().workers.clear();
+        shared.idle_stash().dispatcher_waiting = true;
+        let (third, _third_rx) = idle_worker(1);
+        shared.publish_idle(&idle_tx, third).unwrap();
+        assert!(shared.idle_stash().workers.is_empty());
+        assert!(!shared.idle_stash().dispatcher_waiting);
+        assert_eq!(idle_rx.try_recv().unwrap().slot, 1);
+
+        // A closed dispatcher ends the generation that tries to publish.
+        drop(idle_rx);
+        let (fourth, _fourth_rx) = idle_worker(0);
+        assert!(shared.publish_idle(&idle_tx, fourth).is_err());
+
+        // The count never wraps below zero.
+        shared.queued.store(0, Ordering::SeqCst);
+        shared.dequeued();
+        assert_eq!(shared.queued.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

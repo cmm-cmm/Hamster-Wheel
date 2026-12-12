@@ -3046,3 +3046,75 @@ FACT: the single baseline run on this host had Hamster behind on the welcome
 page at C1 (0.87). On the 2.30 GHz host 18 paired rounds put it ahead (1.04,
 per-run 0.99-1.23). One run of three rounds does not settle which holds on
 this host; it is to be measured again before any claim about it.
+
+### 2026-12-13 — Fewer server threads beside PHP workers, direct dispatch (Linux)
+
+Raw: [`frankenphp_linux_threads_fp1141_20261213.jsonl`](../benchmarks/results/frankenphp_linux_threads_fp1141_20261213.jsonl),
+[`frankenphp_linux_threads_fp1120_20261213.jsonl`](../benchmarks/results/frankenphp_linux_threads_fp1120_20261213.jsonl).
+Same host as the runtime-compression entry above (4 vCPU Xeon @ 2.10 GHz).
+
+Two changes on branch `claude/worker-throughput`:
+
+- **Thread count.** Without `server.threads` the server now runs on the CPUs
+  that the PHP workers leave over, at least 2: on this host with 4 workers,
+  2 threads instead of 4. Configurations without PHP workers keep one thread
+  per CPU.
+- **Direct dispatch.** A request that finds no job queued ahead of it hands
+  its job to an idle worker itself instead of waking the dispatcher task.
+
+**Cause, measured before the change** (dev `93e4635`, `php_w4` from
+`benchmarks/linux_http.py`, oha on the same host, `/proc/<pid>/stat` around
+one 40,000-request run): at 4 connections the server spent 29.5 µs user and
+33.0 µs system CPU per request, the four PHP workers 26.2 and 6.2 µs. The
+server, which only moves bytes, cost more than PHP. With
+`TOKIO_WORKER_THREADS` set, the same binary served 24.9k req/s on 1 thread,
+23.4k on 2 and 21.1k on 4, and spent 18.0 / 25.0 / 26.0 µs user per request.
+
+**A/B, same host, binaries interleaved** (5 runs each, median req/s; `dev` is
+`93e4635`, `direct` adds direct dispatch, `both` adds the thread default):
+
+| Cell | dev | direct | both | both / dev |
+|---|---:|---:|---:|---:|
+| worker hello W1 C1 | 7,171 | 8,718 | 8,473 | 1.18 |
+| worker hello W4 C4 | 19,826 | 20,339 | 22,555 | 1.14 |
+| worker hello W4 C32 | 29,986 | 28,138 | 35,068 | 1.17 |
+
+**Against FrankenPHP after the change** (`benchmarks/frankenphp_linux.py`,
+3 rounds per server, median; p99 in µs; CPU µs per request, server and PHP):
+
+FrankenPHP 1.14.1 (PHP 8.6 embedded; Hamster runs PHP 8.5.3 from FrankenPHP 1.12.0's binary):
+
+| Cell | Hamster | FrankenPHP | H/F | before | p99 µs H / F | CPU µs H / F |
+|---|---:|---:|---:|---:|---|---|
+| static 22 B C1 | 12,649 | 5,650 | 2.24 | 1.97 | 424 / 593 | 43 / 212 |
+| static 22 B C32 | 71,555 | 33,054 | 2.16 | 1.94 | 1,655 / 8,779 | 33 / 86 |
+| worker hello W1 C1 | 6,067 | 3,475 | 1.75 | 1.71 | 784 / 931 | 107 / 348 |
+| worker json W1 C1 | 6,110 | 3,457 | 1.77 | 1.61 | 783 / 881 | 106 / 352 |
+| worker echo 12 B W1 C1 | 6,837 | 3,356 | 2.04 | 1.70 | 374 / 839 | 136 / 344 |
+| worker hello W4 C4 | 19,336 | 13,139 | 1.47 | 1.40 | 567 / 1,041 | 103 / 183 |
+| worker hello W4 C32 | 37,099 | 16,275 | 2.28 | 1.73 | 1,411 / 6,087 | 72 / 153 |
+| classic hello 4 C1 | 6,974 | 2,728 | 2.56 | 2.24 | 567 / 858 | 102 / 444 |
+| classic json 4 C16 | 21,677 | 14,256 | 1.52 | 1.66 | 2,003 / 3,708 | 103 / 175 |
+
+FrankenPHP 1.12.0 (both sides PHP 8.5.3):
+
+| Cell | Hamster | FrankenPHP | H/F | before | p99 µs H / F | CPU µs H / F |
+|---|---:|---:|---:|---:|---|---|
+| worker hello W1 C1 | 8,187 | 4,232 | 1.93 | 1.61 | 407 / 710 | 87 / 288 |
+| worker json W1 C1 | 7,213 | 4,221 | 1.71 | 1.57 | 552 / 752 | 96 / 289 |
+| worker echo 12 B W1 C1 | 7,364 | 4,385 | 1.68 | 1.56 | 359 / 575 | 124 / 270 |
+| worker hello W4 C4 | 21,063 | 15,055 | 1.40 | 1.32 | 489 / 931 | 94 / 158 |
+| worker hello W4 C32 | 38,523 | 19,650 | 1.96 | 1.65 | 1,449 / 5,258 | 67 / 125 |
+
+"before" is the ratio of the same cell measured on this host with dev
+`93e4635` earlier the same day (`base` runs, not committed as separate files;
+the table above them in this entry has the A/B).
+
+FACT: worker hello at 4 workers and 32 connections went from 1.65-1.73x to
+1.96-2.28x FrankenPHP. FACT: at 4 workers and 4 connections it is 1.40-1.47x,
+still under the 1.5x target. FACT: absolute numbers for both servers moved
+by up to 30% between runs on this host (static C1 FrankenPHP 8,017 then
+5,650), so only ratios taken in the same run are compared.
+INFERENCE: what remains at 4 connections is wake-up latency between the
+server, the worker processes and oha on 4 shared CPUs, not CPU: Hamster used
+103 µs of CPU per request against FrankenPHP's 183.
