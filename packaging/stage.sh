@@ -56,6 +56,7 @@ stage_common() {
         OBSERVABILITY_0_8.md ACCESS_LOG_0_8.md PACKAGING_UPGRADE_ROLLBACK.md; do
         install -m 0644 "$repo_root/doc/$file" "$dest_doc/$file"
     done
+    install -m 0644 "$repo_root/LICENSE" "$dest_doc/LICENSE"
     git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
 }
 

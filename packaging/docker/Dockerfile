@@ -22,9 +22,11 @@ RUN cargo build --release --locked \
            install -m 0644 "fixtures/php-worker/$file" /out/usr/share/hamster-wheel/php-worker/; \
        done \
     && install -D -m 0644 packaging/linux/public/index.html /out/usr/share/hamster-wheel/public/index.html \
-    && install -D -m 0644 packaging/docker/hamster.toml /out/etc/hamster-wheel/hamster.toml
+    && install -D -m 0644 packaging/docker/hamster.toml /out/etc/hamster-wheel/hamster.toml \
+    && install -D -m 0644 LICENSE /out/usr/share/doc/hamster-wheel/LICENSE
 
 FROM debian:bookworm-slim
+LABEL org.opencontainers.image.licenses="MIT"
 RUN groupadd --system --gid 10001 hamster-wheel \
     && useradd --system --uid 10001 --gid hamster-wheel --home-dir /nonexistent \
        --no-create-home --shell /usr/sbin/nologin hamster-wheel

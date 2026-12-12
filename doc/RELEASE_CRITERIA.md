@@ -59,9 +59,10 @@ on. "Current" means measured on the commit being merged, or on an earlier
 These are not engineering checks, and nothing in this repository can make
 them:
 
-1. **A license.** The repository is public and has no `LICENSE` file, which
-   means nobody else may use, copy or package the code. Publishing a package
-   or image without one would distribute code nobody may legally run.
+1. **A license.** Decided on 2026-12-12: MIT. `LICENSE` is at the repository
+   root, `Cargo.toml` says `license = "MIT"`, the tarball and `.deb` carry the
+   text, the `.deb` has a Debian `copyright` file and the image a
+   `org.opencontainers.image.licenses` label.
 2. **A maintainer identity** for package metadata (`DEB_MAINTAINER`) and image
    labels. The default is a placeholder that says "local build".
 3. **The version `main` receives**: 0.8.0 as `Cargo.toml` says, or 0.9.0 to
@@ -88,10 +89,10 @@ them:
 | B. Packages | met for the tarball and `.deb`; the container image built and ran, and the configuration permission fix was checked in a systemd container |
 | B. Security review | met for Linux and HTTP/2; the Windows sections are from October and predate HTTP/2 |
 | B. Benchmarks | met: the HTTPS, HTTP/2 and static comparisons were re-run on 2026-12-12; the fixes since touch only HTTP/2 connections that make no progress and error logging |
-| C. Owner decisions | **none made yet** |
+| C. Owner decisions | license decided (MIT, 2026-12-12); maintainer, version, HTTP/2 default and publishing still open |
 
 So `dev` is not ready for `main` today: the Windows run and the owner's
-decisions are missing. Everything else is in place.
+remaining decisions are missing. Everything else is in place.
 
 ## E. How the merge is done
 

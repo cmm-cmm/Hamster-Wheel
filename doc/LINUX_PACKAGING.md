@@ -278,15 +278,19 @@ used the `.deb` built from this tree.
   `debian:bookworm` would give `libc6 (>= 2.36)`; it was not done.
 - `apt` dependency resolution for the `.deb`. It was installed with `dpkg -i`
   where every dependency was already present.
-- Lintian. The package has no copyright file and a placeholder maintainer.
+- Lintian. The maintainer is still a placeholder, and the `copyright` file
+  covers Hamster Wheel's own code but does not list the statically linked
+  Rust crates.
 
 ## Before publishing
 
 None of these packages has been published, and these decisions come first:
 
-- **A license.** The repository has no license file and `Cargo.toml` has no
-  `license` field. A Debian package needs `/usr/share/doc/hamster-wheel/copyright`
-  stating one, and a public image is redistribution too.
+- **A license.** Decided: MIT (`LICENSE`). The `.deb` installs
+  `/usr/share/doc/hamster-wheel/copyright` and `LICENSE`, the tarball
+  `doc/LICENSE`, and the image labels itself MIT. The licenses of the
+  statically linked Rust crates are not yet bundled; `cargo about` or
+  `cargo-deny` can generate that list before publishing.
 - **A maintainer.** `DEB_MAINTAINER` sets the name and address in the
   `Maintainer` field. The default is a local-build placeholder.
 - **Where to publish, and signing.** An apt repository, GitHub release assets
