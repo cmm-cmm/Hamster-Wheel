@@ -1,8 +1,8 @@
 # Criteria for merging dev into main
 
-`main` holds 0.1.0. Everything since lives on `dev`, which is 0.8.0 with the
-0.9 work (TLS, HTTP/2, Linux packaging, the security review, fuzzing, a soak)
-on top. `main` should move only to a commit that a user could run in
+`main` holds 0.1.0. Everything since lives on `dev`, which is 0.9.0: the
+0.8 scope plus the 0.9 work (TLS, HTTP/2, Linux packaging, the security
+review, fuzzing, a soak). `main` should move only to a commit that a user could run in
 production, so this document lists what has to be true of that commit, and
 which of those things only the owner can decide.
 
@@ -65,8 +65,9 @@ them:
    `org.opencontainers.image.licenses` label.
 2. **A maintainer identity** for package metadata (`DEB_MAINTAINER`) and image
    labels. The default is a placeholder that says "local build".
-3. **The version `main` receives**: 0.8.0 as `Cargo.toml` says, or 0.9.0 to
-   match the work it contains.
+3. **The version `main` receives.** Decided on 2026-12-12: 0.9.0, to match
+   the work it contains. `Cargo.toml` says `version = "0.9.0"`, so the binary,
+   the tarball, the `.deb` and the Windows resource carry it.
 4. **Whether HTTP/2 stays opt-in** (`server.tls.http2`), and the roadmap's
    gate 6: is 1.0 edge-capable (HTTP/2 is then a 1.0 requirement) or
    origin-only behind another TLS terminator.
@@ -89,7 +90,7 @@ them:
 | B. Packages | met for the tarball and `.deb`; the container image built and ran, and the configuration permission fix was checked in a systemd container |
 | B. Security review | met for Linux and HTTP/2; the Windows sections are from October and predate HTTP/2 |
 | B. Benchmarks | met: the HTTPS, HTTP/2 and static comparisons were re-run on 2026-12-12; the fixes since touch only HTTP/2 connections that make no progress and error logging |
-| C. Owner decisions | license decided (MIT, 2026-12-12); maintainer, version, HTTP/2 default and publishing still open |
+| C. Owner decisions | license (MIT) and version (0.9.0) decided on 2026-12-12; maintainer, HTTP/2 default and publishing still open |
 
 So `dev` is not ready for `main` today: the Windows run and the owner's
 remaining decisions are missing. Everything else is in place.
