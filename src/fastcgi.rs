@@ -985,6 +985,7 @@ async fn serve_target(
                     content: static_files::FileContent::Open(file),
                     length,
                     modified,
+                    encoding: None,
                 },
             )
         }
@@ -1022,7 +1023,7 @@ fn serve_static(
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return response;
     }
-    static_files::opened_response(method, headers, file)
+    static_files::opened_response(method, headers, file, false)
 }
 
 /// CGI/1.1 meta-variables (RFC 3875) plus what PHP's CGI SAPI expects.

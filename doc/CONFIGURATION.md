@@ -85,6 +85,32 @@ configure:
   200, which RFC 9110 allows. HEAD ignores `Range`. Responses say
   `Accept-Ranges: bytes`.
 
+A static location can serve precompressed copies of its files. Hamster never
+compresses at request time; it serves a sidecar that sits next to the file:
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "public"
+# Sidecar suffixes .br, .zst and .gz; the order is the server's preference.
+precompressed = ["br", "gzip"]
+```
+
+For `GET /app.js` with `Accept-Encoding: gzip, br`, Hamster serves
+`app.js.br` with `Content-Encoding: br`, the media type of `app.js`, and an
+entity tag of its own (ending in `-br"`). The client's highest quality value
+wins and the list order breaks ties; an encoding with `q=0` is never used.
+The sidecar is served only in place of a file that exists, is looked up
+without the directory-index rule (`/dir/` can use `dir/index.html.gz`), and
+goes through the same opened-handle containment, deny rules and PHP-source
+check as the file itself; a sidecar that fails any of them is ignored and the
+plain file is served. Every file response from such a location carries
+`Vary: Accept-Encoding`. Ranges and conditional requests apply to whichever
+representation is served. Unknown or repeated encodings are configuration
+errors, and `precompressed` on another handler is an error. Without the key,
+`.br`, `.zst` and `.gz` files are ordinary files.
+
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:
 

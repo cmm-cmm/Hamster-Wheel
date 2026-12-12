@@ -63,8 +63,13 @@ impl TestServer {
     /// A server whose static location runs its file work as `io` says
     /// ("inline" or "blocking_pool"), compiled from configuration like a real one.
     async fn start_with_io(document_root: PathBuf, io: &str) -> Self {
+        Self::start_with_options(document_root, io, "").await
+    }
+
+    /// `extra` is appended, as TOML lines, to the one static location.
+    async fn start_with_options(document_root: PathBuf, io: &str, extra: &str) -> Self {
         let source = format!(
-            "[server]\nlisten = '127.0.0.1:0'\n[[hosts]]\nname = 'localhost'\n[[hosts.locations]]\npath = '/'\nhandler = 'static'\nroot = '{}'\nstatic_io = '{io}'\n",
+            "[server]\nlisten = '127.0.0.1:0'\n[[hosts]]\nname = 'localhost'\n[[hosts.locations]]\npath = '/'\nhandler = 'static'\nroot = '{}'\nstatic_io = '{io}'\n{extra}",
             document_root.display()
         );
         let runtime = hamster_wheel::config::compile_str(&source, &document_root)
@@ -755,6 +760,142 @@ async fn validators_conditionals_and_ranges_in_both_io_modes() {
         assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
         assert_eq!(body, b"other body!", "{io}");
         std::fs::write(root.path.join("small.txt"), b"small body").unwrap();
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn precompressed_sidecars_follow_accept_encoding() {
+    let root = TestRoot::new();
+    let write = |name: &str, body: &[u8]| std::fs::write(root.path.join(name), body).unwrap();
+    write("app.js", b"plain js");
+    write("app.js.br", b"BR bytes");
+    write("app.js.gz", b"GZ bytes!");
+    write("only.css", b"no sidecar");
+    write("ghost.js.br", b"orphan");
+    std::fs::create_dir(root.path.join("dir")).unwrap();
+    write("dir/index.html", b"<p>index</p>");
+    write("dir/index.html.gz", b"GZ index");
+    // A directory where a sidecar would be is not a sidecar.
+    std::fs::create_dir(root.path.join("only.css.br")).unwrap();
+    write("only.css.br/index.html", b"wrong");
+    let accept = |value: &str| format!("Accept-Encoding: {value}\r\n");
+
+    for io in IO_MODES {
+        let server = TestServer::start_with_options(
+            root.path.clone(),
+            io,
+            "precompressed = ['br', 'gzip']\n",
+        )
+        .await;
+
+        let (head, body) =
+            exchange(&server, get("GET", "/app.js", &accept("gzip, deflate, br"))).await;
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{io}: {head}");
+        assert_eq!(body, b"BR bytes", "{io}");
+        assert_eq!(header(&head, "content-encoding"), Some("br"), "{io}");
+        assert_eq!(header(&head, "vary"), Some("Accept-Encoding"), "{io}");
+        assert!(
+            header(&head, "content-type")
+                .unwrap()
+                .contains("javascript"),
+            "{io}: {head}"
+        );
+        let br_etag = header(&head, "etag").unwrap().to_owned();
+        assert!(br_etag.ends_with("-br\""), "{io}: {br_etag}");
+
+        let (head, body) = exchange(&server, get("GET", "/app.js", &accept("gzip"))).await;
+        assert_eq!(body, b"GZ bytes!", "{io}");
+        assert_eq!(header(&head, "content-encoding"), Some("gzip"), "{io}");
+
+        let (head, body) =
+            exchange(&server, get("GET", "/app.js", &accept("br;q=0.1, gzip"))).await;
+        assert_eq!(body, b"GZ bytes!", "{io}: {head}");
+
+        let (head, body) = exchange(&server, get("GET", "/app.js", "")).await;
+        assert_eq!(body, b"plain js", "{io}");
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+        assert_eq!(header(&head, "vary"), Some("Accept-Encoding"), "{io}");
+        assert_ne!(header(&head, "etag"), Some(br_etag.as_str()), "{io}");
+
+        let (head, body) = exchange(&server, get("GET", "/only.css", &accept("br, gzip"))).await;
+        assert_eq!(body, b"no sidecar", "{io}: {head}");
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+
+        let (head, body) = exchange(&server, get("GET", "/dir/", &accept("gzip"))).await;
+        assert_eq!(body, b"GZ index", "{io}");
+        assert!(
+            header(&head, "content-type")
+                .unwrap()
+                .starts_with("text/html"),
+            "{io}"
+        );
+
+        let (head, _) = exchange(&server, get("GET", "/ghost.js", &accept("br"))).await;
+        assert!(head.starts_with("http/1.1 404 "), "{io}: {head}");
+
+        let (head, body) = exchange(&server, get("HEAD", "/app.js", &accept("br"))).await;
+        assert_eq!(header(&head, "content-length"), Some("8"), "{io}");
+        assert!(body.is_empty(), "{io}");
+
+        let condition = format!("{}If-None-Match: {br_etag}\r\n", accept("br"));
+        let (head, body) = exchange(&server, get("GET", "/app.js", &condition)).await;
+        assert!(head.starts_with("http/1.1 304 "), "{io}: {head}");
+        assert_eq!(header(&head, "vary"), Some("Accept-Encoding"), "{io}");
+        assert!(body.is_empty(), "{io}");
+        // The plain file's tag does not match the compressed representation.
+        let (head, _) = exchange(
+            &server,
+            get(
+                "GET",
+                "/app.js",
+                &format!("{}If-None-Match: {br_etag}\r\n", accept("gzip")),
+            ),
+        )
+        .await;
+        assert!(head.starts_with("http/1.1 200 "), "{io}: {head}");
+
+        let ranged = format!("{}Range: bytes=0-1\r\n", accept("br"));
+        let (head, body) = exchange(&server, get("GET", "/app.js", &ranged)).await;
+        assert!(head.starts_with("http/1.1 206 "), "{io}: {head}");
+        assert_eq!(body, b"BR", "{io}");
+        assert_eq!(header(&head, "content-range"), Some("bytes 0-1/8"), "{io}");
+        assert_eq!(header(&head, "content-encoding"), Some("br"), "{io}");
+        server.stop().await;
+    }
+
+    // Without the option, sidecars are ordinary files and nothing varies.
+    let server = TestServer::start(root.path.clone()).await;
+    let (head, body) = exchange(&server, get("GET", "/app.js", &accept("br"))).await;
+    assert_eq!(body, b"plain js");
+    assert_eq!(header(&head, "vary"), None);
+    assert_eq!(header(&head, "content-encoding"), None);
+    server.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sidecar_link_outside_or_to_php_source_is_not_served() {
+    let root = TestRoot::new();
+    let outside = TestRoot::new();
+    std::fs::write(root.path.join("leak.js"), b"plain leak").unwrap();
+    std::fs::write(outside.path.join("secret"), b"OUTSIDE").unwrap();
+    std::os::unix::fs::symlink(outside.path.join("secret"), root.path.join("leak.js.br")).unwrap();
+    std::fs::write(root.path.join("page.js"), b"plain page").unwrap();
+    std::fs::write(root.path.join("secret.php"), b"<?php echo 1;").unwrap();
+    std::os::unix::fs::symlink(root.path.join("secret.php"), root.path.join("page.js.br")).unwrap();
+    for io in IO_MODES {
+        let server =
+            TestServer::start_with_options(root.path.clone(), io, "precompressed = ['br']\n").await;
+        for (path, plain) in [
+            ("/leak.js", &b"plain leak"[..]),
+            ("/page.js", b"plain page"),
+        ] {
+            let (head, body) = exchange(&server, get("GET", path, "Accept-Encoding: br\r\n")).await;
+            assert!(head.starts_with("http/1.1 200 "), "{io} {path}: {head}");
+            assert_eq!(body, plain, "{io} {path}");
+            assert_eq!(header(&head, "content-encoding"), None, "{io} {path}");
+        }
         server.stop().await;
     }
 }

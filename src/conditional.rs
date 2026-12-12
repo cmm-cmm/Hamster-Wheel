@@ -24,7 +24,9 @@ pub(crate) struct Validators {
 }
 
 impl Validators {
-    pub(crate) fn new(length: u64, modified: Option<SystemTime>) -> Self {
+    /// `coding` names a content coding the representation carries (a
+    /// precompressed sidecar), so its tag differs from the plain file's.
+    pub(crate) fn new(length: u64, modified: Option<SystemTime>, coding: Option<&str>) -> Self {
         let since_epoch = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let (seconds, nanos) = since_epoch.map_or((0, 0), |elapsed| {
             (elapsed.as_secs(), elapsed.subsec_nanos())
@@ -38,6 +40,10 @@ impl Validators {
         push_hex(&mut etag, u64::from(nanos));
         etag.push('-');
         push_hex(&mut etag, length);
+        if let Some(coding) = coding {
+            etag.push('-');
+            etag.push_str(coding);
+        }
         etag.push('"');
         Self {
             etag,
@@ -417,23 +423,27 @@ mod tests {
 
     #[test]
     fn validators_come_from_length_and_modification_time() {
-        let validators = Validators::new(10, Some(at(RFC_EXAMPLE)));
+        let validators = Validators::new(10, Some(at(RFC_EXAMPLE)), None);
         assert_eq!(validators.etag, "\"2ebc98a1-0-a\"");
         assert_eq!(
             validators.last_modified().as_deref(),
             Some("Sun, 06 Nov 1994 08:49:37 GMT")
         );
-        let unknown = Validators::new(10, None);
+        assert_eq!(
+            Validators::new(10, Some(at(RFC_EXAMPLE)), Some("br")).etag,
+            "\"2ebc98a1-0-a-br\""
+        );
+        let unknown = Validators::new(10, None, None);
         assert_eq!(unknown.last_modified(), None);
         assert_ne!(
-            Validators::new(11, Some(at(RFC_EXAMPLE))).etag,
+            Validators::new(11, Some(at(RFC_EXAMPLE)), None).etag,
             validators.etag
         );
     }
 
     #[test]
     fn preconditions_follow_the_rfc_order() {
-        let v = Validators::new(10, Some(at(RFC_EXAMPLE)));
+        let v = Validators::new(10, Some(at(RFC_EXAMPLE)), None);
         let etag = v.etag.clone();
         let weak = format!("W/{etag}");
         let listed = format!("\"other\", {etag}");
@@ -496,7 +506,7 @@ mod tests {
 
     #[test]
     fn single_byte_ranges_and_their_edges() {
-        let v = Validators::new(100, Some(at(RFC_EXAMPLE)));
+        let v = Validators::new(100, Some(at(RFC_EXAMPLE)), None);
         let decide = |value: &str| range(&Method::GET, &headers(&[(RANGE, value)]), 100, &v);
         assert_eq!(
             decide("bytes=0-9"),
@@ -556,7 +566,7 @@ mod tests {
 
     #[test]
     fn if_range_needs_a_strong_match() {
-        let v = Validators::new(100, Some(at(RFC_EXAMPLE)));
+        let v = Validators::new(100, Some(at(RFC_EXAMPLE)), None);
         let with = |condition: &str| {
             range(
                 &Method::GET,

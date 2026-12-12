@@ -11,8 +11,8 @@ use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::Incoming,
     header::{
-        ACCEPT_RANGES, ALLOW, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderValue,
-        LAST_MODIFIED, SERVER,
+        ACCEPT_RANGES, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
+        HeaderValue, LAST_MODIFIED, SERVER, VARY,
     },
 };
 
@@ -20,6 +20,7 @@ use crate::{
     access::{AccessPolicy, is_php_source},
     conditional::{self, Precondition, RangeDecision, Validators},
     config::SERVER_NAME,
+    content_coding::{Candidates, Encoding, Precompressed},
     response_body::ResponseBody,
 };
 
@@ -181,6 +182,16 @@ pub(crate) struct ResolvedFile {
     pub(crate) length: u64,
     /// Modification time of the opened handle, for the validators.
     pub(crate) modified: Option<SystemTime>,
+    /// Set when the content is a precompressed sidecar; `path` is then still
+    /// the file the request named, which decides the media type.
+    pub(crate) encoding: Option<Encoding>,
+}
+
+/// A precompressed sidecar found next to the requested file, not yet served:
+/// its own final location must pass the access checks first.
+struct Sidecar {
+    path: PathBuf,
+    file: ResolvedFile,
 }
 
 pub(crate) enum FileContent {
@@ -195,6 +206,7 @@ pub async fn serve(
     document_root: Arc<PathBuf>,
     access: &AccessPolicy,
     inline: bool,
+    precompressed: Precompressed,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
@@ -212,6 +224,7 @@ pub async fn serve(
         request.uri().path(),
         access,
         inline,
+        precompressed,
     )
     .await)
 }
@@ -226,17 +239,20 @@ async fn respond(
     uri_path: &str,
     access: &AccessPolicy,
     inline: bool,
+    precompressed: Precompressed,
 ) -> Response<ResponseBody> {
     // Only a plain GET takes the read-it-whole fast path: a conditional or
     // ranged request may need none of the file, or only part of it.
     let read_small = method == Method::GET && !conditional::has_conditions(headers);
-    match resolve_file(document_root, uri_path, read_small, inline).await {
-        Ok(file)
-            if access.denies_final_path(document_root, &file.path) || is_php_source(&file.path) =>
-        {
-            error_response(FileError::NotFound)
+    let candidates = precompressed.candidates(headers);
+    let vary = !precompressed.is_empty();
+    let denied = |path: &Path| access.denies_final_path(document_root, path) || is_php_source(path);
+    match resolve_file(document_root, uri_path, read_small, inline, candidates).await {
+        Ok((file, _)) if denied(&file.path) => error_response(FileError::NotFound),
+        Ok((_, Some(sidecar))) if !denied(&sidecar.path) => {
+            opened_response(method, headers, sidecar.file, vary)
         }
-        Ok(file) => opened_response(method, headers, file),
+        Ok((file, _)) => opened_response(method, headers, file, vary),
         Err(error) => error_response(error),
     }
 }
@@ -244,12 +260,34 @@ async fn respond(
 /// The response for a validated, opened file: its preconditions first
 /// (304, 412), then its range (206, 416), else the whole file. HEAD gets the
 /// headers GET would get for the whole file, without a body.
+///
+/// `vary` adds `Vary: Accept-Encoding`, for a location that serves
+/// precompressed sidecars, whichever representation this one is.
 pub(crate) fn opened_response(
     method: &Method,
     headers: &HeaderMap,
     file: ResolvedFile,
+    vary: bool,
 ) -> Response<ResponseBody> {
-    let validators = Validators::new(file.length, file.modified);
+    let mut response = representation_response(method, headers, file);
+    if vary {
+        response
+            .headers_mut()
+            .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    response
+}
+
+fn representation_response(
+    method: &Method,
+    headers: &HeaderMap,
+    file: ResolvedFile,
+) -> Response<ResponseBody> {
+    let validators = Validators::new(
+        file.length,
+        file.modified,
+        file.encoding.map(Encoding::token),
+    );
     match conditional::evaluate(method, headers, &validators) {
         Precondition::Proceed => {}
         Precondition::NotModified => {
@@ -278,6 +316,7 @@ pub(crate) fn opened_response(
             };
             let mut response = file_response(&file.path, body, file.length);
             insert_validators(&mut response, &validators);
+            insert_encoding(&mut response, file.encoding);
             return response;
         }
         RangeDecision::Unsatisfiable => {
@@ -313,7 +352,16 @@ pub(crate) fn opened_response(
         header_value(format!("bytes {first}-{last}/{}", file.length)),
     );
     insert_validators(&mut response, &validators);
+    insert_encoding(&mut response, file.encoding);
     response
+}
+
+fn insert_encoding(response: &mut Response<ResponseBody>, encoding: Option<Encoding>) {
+    if let Some(encoding) = encoding {
+        response
+            .headers_mut()
+            .insert(CONTENT_ENCODING, HeaderValue::from_static(encoding.token()));
+    }
 }
 
 fn insert_validators(response: &mut Response<ResponseBody>, validators: &Validators) {
@@ -357,34 +405,102 @@ async fn resolve_file(
     uri_path: &str,
     read_small: bool,
     inline: bool,
-) -> Result<ResolvedFile, FileError> {
+    candidates: Candidates,
+) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let relative = relative_request_path(uri_path)?;
     if inline {
-        return open_and_read(document_root, relative, read_small);
+        return open_and_read(document_root, relative, read_small, candidates);
     }
     let document_root = document_root.to_path_buf();
-    tokio::task::spawn_blocking(move || open_and_read(&document_root, relative, read_small))
-        .await
-        .map_err(|error| FileError::Io(io::Error::other(error)))?
+    tokio::task::spawn_blocking(move || {
+        open_and_read(&document_root, relative, read_small, candidates)
+    })
+    .await
+    .map_err(|error| FileError::Io(io::Error::other(error)))?
 }
 
 /// The blocking part of a static request, run on whichever thread
 /// [`StaticIo`] chose.
+///
+/// The requested file is always opened and validated first: a sidecar is
+/// served only in place of a file that exists, and its name is the requested
+/// file's final location plus the encoding's suffix. A sidecar is looked up
+/// without the directory-index rule and validated on its own handle.
 fn open_and_read(
     document_root: &Path,
     relative: PathBuf,
     read_small: bool,
-) -> Result<ResolvedFile, FileError> {
+    candidates: Candidates,
+) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let (path, file, metadata) = open_contained(document_root, relative)?;
-    let length = metadata.len();
-    let modified = metadata.modified().ok();
-    if read_small && length <= SMALL_FILE {
+    let sidecar = find_sidecar(document_root, &path, candidates, read_small)?;
+    // The requested file is only read when it is the one likely served.
+    let file = loaded(
+        path,
+        file,
+        metadata.len(),
+        metadata.modified().ok(),
+        None,
+        read_small && sidecar.is_none(),
+    )?;
+    Ok((file, sidecar))
+}
+
+fn find_sidecar(
+    document_root: &Path,
+    requested: &Path,
+    candidates: Candidates,
+    read_small: bool,
+) -> Result<Option<Sidecar>, FileError> {
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let Ok(relative) = requested.strip_prefix(document_root) else {
+        return Ok(None);
+    };
+    for encoding in candidates {
+        let mut name = relative.as_os_str().to_owned();
+        name.push(encoding.extension());
+        // A missing, outside or unreadable sidecar is not an error: the
+        // requested file is served instead.
+        let Ok(Lookup::File {
+            path,
+            file,
+            length,
+            modified,
+        }) = lookup_within(document_root, Path::new(&name))
+        else {
+            continue;
+        };
+        let file = loaded(
+            requested.to_path_buf(),
+            file,
+            length,
+            modified,
+            Some(encoding),
+            read_small,
+        )?;
+        return Ok(Some(Sidecar { path, file }));
+    }
+    Ok(None)
+}
+
+fn loaded(
+    path: PathBuf,
+    file: std::fs::File,
+    length: u64,
+    modified: Option<SystemTime>,
+    encoding: Option<Encoding>,
+    read: bool,
+) -> Result<ResolvedFile, FileError> {
+    if read && length <= SMALL_FILE {
         let (bytes, length) = read_whole(file, length).map_err(map_io_error)?;
         return Ok(ResolvedFile {
             path,
             content: FileContent::Read(bytes),
             length,
             modified,
+            encoding,
         });
     }
     Ok(ResolvedFile {
@@ -392,6 +508,7 @@ fn open_and_read(
         content: FileContent::Open(file),
         length,
         modified,
+        encoding,
     })
 }
 
@@ -1147,7 +1264,7 @@ mod windows_containment_tests {
     use hyper::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH};
 
     use super::{
-        respond,
+        Precompressed, respond,
         test_seam::{self, Checkpoint},
     };
 
@@ -1246,6 +1363,7 @@ mod windows_containment_tests {
             uri_path,
             &crate::access::AccessPolicy::default(),
             false,
+            Precompressed::default(),
         )
         .await;
         let status = response.status();
