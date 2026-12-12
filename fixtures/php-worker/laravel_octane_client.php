@@ -17,15 +17,25 @@ use Laravel\Octane\RequestContext;
  * must not make this generation reusable until those operations and Hamster's
  * resource boundary have succeeded, so the worker explicitly flushes the
  * staged frame afterwards.
+ *
+ * With HAMSTER_RESPOND_BEFORE_CLEANUP=1 (set by the server only for a pool
+ * with php.respond_before_cleanup) respond() writes the frame at once as
+ * RESPONSE_BEFORE_CLEANUP, and flushResponse() sends CLEANUP_DONE instead.
+ * Rust keeps the generation busy until then, so the guarantee above still
+ * holds for the next request; what changes is that the client no longer
+ * waits for cleanup. An error after the early response stops the worker
+ * without CLEANUP_DONE, which retires the generation.
  */
 final class HamsterOctaneClient implements Client, StoppableClient
 {
     private ?string $pendingFrame = null;
     private bool $stopped = false;
     private bool $cleanupCompleted = false;
+    /** Request ID whose response already went out before cleanup. */
+    private ?int $sentBeforeCleanup = null;
 
     /** @param resource $stdout */
-    public function __construct(private $stdout) {}
+    public function __construct(private $stdout, private bool $respondBeforeCleanup = false) {}
 
     public function marshalRequest(RequestContext $context): array
     {
@@ -44,6 +54,13 @@ final class HamsterOctaneClient implements Client, StoppableClient
         }
 
         $this->stage($context->id, $response->getStatusCode(), hamster_response_headers($response), $body);
+        if ($this->respondBeforeCleanup) {
+            $frame = $this->pendingFrame;
+            $this->pendingFrame = null;
+            $this->sentBeforeCleanup = $context->id;
+            hamster_before_cleanup_in_place($frame);
+            hamster_write_frame($this->stdout, $frame);
+        }
     }
 
     public function error(
@@ -53,6 +70,11 @@ final class HamsterOctaneClient implements Client, StoppableClient
         RequestContext $context
     ): void {
         $this->stopped = true;
+        if ($this->sentBeforeCleanup !== null) {
+            // The client already has its response; stopping without
+            // CLEANUP_DONE is what retires this generation.
+            return;
+        }
         $this->stage($context->id, 500, [['Content-Type', 'text/plain; charset=UTF-8']], 'Internal Server Error');
     }
 
@@ -69,7 +91,7 @@ final class HamsterOctaneClient implements Client, StoppableClient
     /** Open the protocol commit gate after every request cleanup succeeded. */
     public function markCleanupCompleted(): void
     {
-        if ($this->pendingFrame === null) {
+        if ($this->pendingFrame === null && $this->sentBeforeCleanup === null) {
             throw new RuntimeException('cannot complete cleanup without a staged response');
         }
         $this->cleanupCompleted = true;
@@ -77,6 +99,16 @@ final class HamsterOctaneClient implements Client, StoppableClient
 
     public function flushResponse(): void
     {
+        if ($this->sentBeforeCleanup !== null) {
+            if (! $this->cleanupCompleted) {
+                throw new RuntimeException('refusing to report cleanup before it completed');
+            }
+            $id = $this->sentBeforeCleanup;
+            $this->sentBeforeCleanup = null;
+            $this->cleanupCompleted = false;
+            hamster_send_cleanup_done($this->stdout, $id);
+            return;
+        }
         if ($this->pendingFrame === null) {
             throw new RuntimeException('Octane completed without producing a response');
         }
@@ -92,7 +124,7 @@ final class HamsterOctaneClient implements Client, StoppableClient
     /** @param list<array{0:string,1:string}> $headers */
     private function stage(int $id, int $status, array $headers, string $body): void
     {
-        if ($this->pendingFrame !== null) {
+        if ($this->pendingFrame !== null || $this->sentBeforeCleanup !== null) {
             throw new RuntimeException('Octane attempted to produce more than one response');
         }
         $this->cleanupCompleted = false;

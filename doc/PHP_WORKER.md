@@ -43,8 +43,10 @@ a crash loop reaches any request threshold sooner the faster the pool serves.
 The time threshold bounds the worst case at four spawns per minute per slot at
 any load, and a permanently broken slot at roughly 0.2 spawns per minute.
 
-Idle process death is detected passively when its generation is next selected;
-there is no proactive stdout probe in this milestone.
+Idle process death was detected passively, when its generation was next
+selected, until 0.8. Since 0.8 a generation also waits on its idle process, so a
+worker that dies while idle is replaced at once (see "Idle dispatch order" for
+why this became necessary). There is still no stdout probe.
 
 Only live generation tasks or pending backoff/bootstrap tasks own `idle_tx`.
 The supervisor never keeps a permanent clone. Zero READY workers is therefore
@@ -102,9 +104,8 @@ zero ready workers in 20% of samples taken during that load. A degradation
 check built on `ready_workers` would fire constantly under ordinary traffic.
 Compare `live_workers` against `target_workers` instead.
 
-`live_workers` is only as fresh as the last dispatch. An idle worker's death is
-detected passively on its next assignment, so a pool with no traffic reports
-workers that are already gone until something is dispatched to them. `consecutive_failures` decays and schedules replacements;
+`live_workers` follows an idle worker's death as it happens: the generation
+watches its own process while it waits for a job. `consecutive_failures` decays and schedules replacements;
 `execution_timeouts` does neither, so it stays a faithful count of how often
 the application ran past its deadline on that slot. `PoolSnapshot` carries the
 pool-wide `total_execution_timeouts` and `live_workers` beside
@@ -209,14 +210,42 @@ as started.
 
 A job carries a `redispatches` counter and `MAX_NOT_STARTED_REDISPATCHES` is 1.
 One retry covers the case this exists for -- a worker killed while idle, found
-by the next request -- while keeping a crash-looping pool from bouncing one job
+by a request that races its death -- while keeping a crash-looping pool from bouncing one job
 between dead generations. A requeue that cannot be admitted, because the queue
 is full or admission has closed, fails the job exactly as before.
 
 The visible change is that killing an idle worker no longer costs a client a
-`502`. `respawn_after_idle_crash_restores_target` asserts the `200` and, through
-the fixture's execution marker, that the request body ran exactly once.
+`502`. Since 0.8 the death is usually found before any request arrives;
+`respawn_after_idle_crash_restores_target` asserts that the next request gets a
+`200` from the replacement and, through the fixture's execution marker, that it
+ran exactly once. The requeue itself is pinned by the unit test of
+`redispatch_not_started`.
 `possibly_started_request_is_never_retried` is untouched and still passes.
+
+### Idle dispatch order
+
+Since 0.8 the dispatcher takes the most recently returned idle capability first
+(last in, first out), skipping a generation that is still cleaning up when
+another is free. A worker that served the previous request still has the
+application's objects, opcache entries and allocator pages warm in its CPU's
+cache. On the Laravel login page at one concurrent client this measured 10-20%
+more requests per second than the earlier first-in, first-out order
+(`take_idle_prefers_the_newest_finished_capability`).
+
+The cost is that under light traffic the oldest idle workers may not be picked
+for a long time. That is why a generation now watches its idle process: with
+death found only on the next assignment, a dead worker at the back of the order
+could stay counted as live indefinitely
+(`an_idle_worker_that_dies_is_replaced_without_traffic`). `max_requests` and
+`max_worker_age` work as before.
+
+### Pipe size (Linux)
+
+On Linux the worker's stdout pipe is grown to 256 KiB with `F_SETPIPE_SZ` after
+spawn. The default 64 KiB pipe made PHP block several times while writing an
+80 KiB page; the larger pipe halves that write. It is best effort: if the
+kernel refuses (for example over `/proc/sys/fs/pipe-max-size`), the default pipe
+is kept and nothing else changes.
 
 ## Pool Configuration
 
@@ -370,6 +399,54 @@ Message kinds are:
   same encoding; body (`u32 + bytes`).
 - `SHUTDOWN (4)`: no fields.
 - `SHUTDOWN_ACK (5)`: no fields.
+- `RESPONSE_BEFORE_CLEANUP (6)`: the same fields as `RESPONSE`. Accepted only
+  from a pool with `php.respond_before_cleanup = true`; any other pool treats
+  it as a protocol error and retires the generation.
+- `CLEANUP_DONE (7)`: request ID `u64`. Sent after `RESPONSE_BEFORE_CLEANUP`
+  once the request's cleanup has succeeded.
+
+### Responding before cleanup (opt-in)
+
+With `php.respond_before_cleanup = true` the server starts each worker with
+`HAMSTER_RESPOND_BEFORE_CLEANUP=1`; without it the variable is removed from the
+child's environment, and `php.env` may not set it. A worker that sees the
+variable may answer with `RESPONSE_BEFORE_CLEANUP`, run its per-request cleanup,
+and then send `CLEANUP_DONE` for the same request ID. A worker that does not
+know the variable keeps sending `RESPONSE` and behaves as before.
+
+The server hands the response to the client as soon as it is decoded. PHP
+reads its next request only after it has sent `CLEANUP_DONE`, so no request is
+ever executed by a generation whose cleanup has not finished. The request's `request_timeout`
+covers response and cleanup together. If the worker exits, writes anything else,
+names another request, or runs out of time before `CLEANUP_DONE`, the generation
+is retired and replaced like any failed generation; the client keeps the
+response it already has and the request is never dispatched again. What the
+option gives up is the chance to replace a response with `502` when cleanup
+fails: the client sees the application's answer, and the failure shows only in
+the server's error log and the pool's restart counters.
+
+While the cleanup runs, the generation is already offered for the next job.
+A job that arrives then is handled by its frame size:
+
+- A request frame of at most 32 KiB is written to the worker's stdin during
+  the cleanup. The pipe holds it until PHP reads it, so PHP starts on it the
+  moment it has sent `CLEANUP_DONE`. If the cleanup then fails, the request may
+  already be in PHP's pipe, so it counts as started: the client gets `502` and
+  it is never dispatched again.
+- A larger frame is held until `CLEANUP_DONE` and only then written, because
+  writing it could block on a full pipe. If the cleanup fails it was never
+  sent, so it goes back to the queue.
+
+`a_request_waiting_on_a_cleanup_that_fails_is_failed_if_written_and_queued_again_if_not`
+pins both. The idle capability of a generation that is still cleaning up is
+taken last (see "Idle dispatch order").
+
+`fixtures/php-worker/laravel_worker.php` supports it: Octane's response is
+written when Octane produces it, and `CLEANUP_DONE` follows terminating
+middleware, Octane's lifecycle listeners and upload removal. This is how
+FrankenPHP's Octane worker orders the same steps. The worker library helpers are
+`hamster_respond_before_cleanup()`, `hamster_before_cleanup()` and
+`hamster_send_cleanup_done()` in `protocol.php`.
 
 The complete request or response is buffered in one frame. Header order and
 duplicates are preserved, and values and bodies are binary-safe. The prototype

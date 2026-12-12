@@ -130,6 +130,32 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         case '/exit-after-response':
             $response['body'] = 'exiting';
             break;
+        case '/early-mode':
+            $response['body'] = getenv('HAMSTER_RESPOND_BEFORE_CLEANUP') === false ? 'unset' : 'set';
+            break;
+        case '/early':
+        case '/early-then-exit':
+        case '/early-wrong-id':
+            $response['body'] = 'early';
+            break;
+    }
+
+    // /early* answer first and then "clean up" for ms milliseconds, recording
+    // the finished cleanup in requestCount so /state can prove ordering.
+    $early = str_starts_with($request['path'], '/early') && $request['path'] !== '/early-mode';
+    if ($early && hamster_respond_before_cleanup()) {
+        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response($response)));
+        usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
+        if ($request['path'] === '/early-then-exit') {
+            exit(43);
+        }
+        $application->requestCount += 1000;
+        hamster_send_cleanup_done($stdout, $request['path'] === '/early-wrong-id' ? $request['id'] + 1 : $request['id']);
+        continue;
+    }
+    if ($early) {
+        // Without the option the same cleanup happens before the only response.
+        usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
     }
 
     hamster_write_frame($stdout, hamster_encode_response($response));

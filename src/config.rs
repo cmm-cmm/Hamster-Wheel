@@ -305,6 +305,10 @@ struct RawPhpWorker {
     /// without the server needing to know what kind of application it is.
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Lets the worker send its response before its per-request cleanup.
+    /// See `doc/PHP_WORKER.md`; off unless configured.
+    #[serde(default)]
+    respond_before_cleanup: bool,
 }
 
 const fn default_php_workers() -> usize {
@@ -999,6 +1003,7 @@ enum ValidatedHandler {
         max_requests: Option<u64>,
         max_worker_age: Option<Duration>,
         env: BTreeMap<String, String>,
+        respond_before_cleanup: bool,
     },
     Proxy {
         upstream_host: String,
@@ -1352,6 +1357,11 @@ pub(crate) fn validate_raw(
                                 "{context}.php.env name {name:?} must not contain \"=\" or NUL"
                             )));
                         }
+                        if name == crate::php_worker::RESPOND_BEFORE_CLEANUP_ENV {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.env must not set {name}; use {context}.php.respond_before_cleanup"
+                            )));
+                        }
                     }
                     for (name, value) in &php.env {
                         if value.contains('\0') {
@@ -1370,6 +1380,7 @@ pub(crate) fn validate_raw(
                         max_requests: php.max_requests,
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
                         env: php.env,
+                        respond_before_cleanup: php.respond_before_cleanup,
                     }
                 }
                 "proxy" => {
@@ -1893,6 +1904,7 @@ pub(crate) fn compile_validated_from(
                     max_requests,
                     max_worker_age,
                     env,
+                    respond_before_cleanup,
                 } => {
                     let executable = canonical_file(
                         &executable,
@@ -1914,7 +1926,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}",
                         executable.display(),
                         script.display()
                     );
@@ -1934,6 +1946,7 @@ pub(crate) fn compile_validated_from(
                                 executable,
                                 script,
                                 env,
+                                respond_before_cleanup,
                             },
                             label,
                             workers,

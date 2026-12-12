@@ -468,6 +468,32 @@ fn validates_php_pool_worker_and_queue_bounds() {
 }
 
 #[test]
+fn respond_before_cleanup_is_off_unless_configured_and_cannot_come_from_env() {
+    let temporary = TestDirectory::new();
+    std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
+    std::fs::write(temporary.path.join("worker.php"), "<?php").unwrap();
+    let base = "\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/php\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = \"php.exe\"\nscript = \"worker.php\"\n";
+
+    let runtime = config::compile_str(&not_found_config(base), &temporary.path).unwrap();
+    assert!(!runtime.php_worker().unwrap().respond_before_cleanup());
+
+    let source = not_found_config(&format!("{base}respond_before_cleanup = true\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert!(runtime.php_worker().unwrap().respond_before_cleanup());
+
+    // The worker reads this variable; only the configuration key may set it.
+    let source = not_found_config(&format!(
+        "{base}\n[hosts.locations.php.env]\nHAMSTER_RESPOND_BEFORE_CLEANUP = \"1\"\n"
+    ));
+    match config::compile_str(&source, &temporary.path) {
+        Err(ConfigError::Validation(message)) => {
+            assert!(message.contains("respond_before_cleanup"), "{message}");
+        }
+        other => panic!("expected a validation error, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
 fn rejects_missing_and_invalid_php_worker_configuration() {
     let temporary = TestDirectory::new();
     std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
