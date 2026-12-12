@@ -37,6 +37,15 @@ stage_common "$binary" "$root/usr/bin" "$root/usr/share/hamster-wheel/php-worker
     "$root/usr/share/doc/hamster-wheel"
 install -D -m 0644 "$repo_root/packaging/linux/public/index.html" \
     "$root/usr/share/hamster-wheel/public/index.html"
+# Debian's machine-readable copyright file, with the license text from LICENSE.
+{
+    printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
+    printf 'Upstream-Name: hamster-wheel\n\n'
+    printf 'Files: *\nCopyright: 2026 The Hamster Wheel authors\nLicense: MIT\n'
+    sed -n '/^Permission is hereby granted/,$p' "$repo_root/LICENSE" \
+        | sed -e 's/^$/./' -e 's/^/ /'
+} >"$root/usr/share/doc/hamster-wheel/copyright"
+chmod 0644 "$root/usr/share/doc/hamster-wheel/copyright"
 # 0640: the configuration is where a PHP pool's `env` (database passwords, app
 # keys) is written. postinst gives the service's group read access.
 install -D -m 0640 "$repo_root/packaging/linux/hamster.toml" "$root/etc/hamster-wheel/hamster.toml"
