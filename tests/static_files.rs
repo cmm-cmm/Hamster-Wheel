@@ -60,6 +60,18 @@ impl TestServer {
         Self::start_router(router).await
     }
 
+    /// A server whose static location runs its file work as `io` says
+    /// ("inline" or "blocking_pool"), compiled from configuration like a real one.
+    async fn start_with_io(document_root: PathBuf, io: &str) -> Self {
+        let source = format!(
+            "[server]\nlisten = '127.0.0.1:0'\n[[hosts]]\nname = 'localhost'\n[[hosts.locations]]\npath = '/'\nhandler = 'static'\nroot = '{}'\nstatic_io = '{io}'\n",
+            document_root.display()
+        );
+        let runtime = hamster_wheel::config::compile_str(&source, &document_root)
+            .expect("static configuration should compile");
+        Self::start_router(runtime.router_arc()).await
+    }
+
     async fn start_router(router: Arc<HostRouter>) -> Self {
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
             .await
@@ -315,12 +327,23 @@ async fn unix_links_are_decided_on_where_they_resolve() {
     symlink(root.join("assets/app.css"), root.join("inside-link.css")).expect("inside link");
     symlink(parent.path.join("outside.txt"), root.join("escape.txt")).expect("escape link");
     symlink(parent.path.join("outside-dir"), root.join("escape-dir")).expect("escape dir link");
-    let server = TestServer::start(root).await;
+    for io in IO_MODES {
+        let server = TestServer::start_with_io(root.clone(), io).await;
+        check_unix_links(&server, io).await;
+        server.stop().await;
+    }
+}
 
+/// Both ways of running the file work must reach the same decisions.
+#[cfg(unix)]
+const IO_MODES: [&str; 2] = ["inline", "blocking_pool"];
+
+#[cfg(unix)]
+async fn check_unix_links(server: &TestServer, io: &str) {
     let inside = server
         .request("GET /inside-link.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await;
-    assert!(inside.starts_with("HTTP/1.1 200 OK\r\n"), "{inside}");
+    assert!(inside.starts_with("HTTP/1.1 200 OK\r\n"), "{io}: {inside}");
     assert!(inside.ends_with("body{}"));
     assert!(inside.contains("content-type: text/css"));
 
@@ -333,13 +356,11 @@ async fn unix_links_are_decided_on_where_they_resolve() {
                 .await;
             assert!(
                 response.starts_with("HTTP/1.1 403 Forbidden\r\n"),
-                "{method} {path}: {response}"
+                "{io} {method} {path}: {response}"
             );
             assert!(!response.contains("outside"));
         }
     }
-
-    server.stop().await;
 }
 
 #[cfg(unix)]
@@ -354,26 +375,35 @@ async fn unix_special_files_and_file_prefixes_are_not_found_without_blocking() {
         .status()
         .expect("mkfifo should run");
     assert!(status.success());
-    let server = TestServer::start(root).await;
+    for io in IO_MODES {
+        let server = TestServer::start_with_io(root.clone(), io).await;
+        check_special_files(&server, io).await;
+        server.stop().await;
+    }
+}
 
-    // A FIFO with no writer would block an ordinary open forever.
+#[cfg(unix)]
+async fn check_special_files(server: &TestServer, io: &str) {
+    // A FIFO with no writer would block an ordinary open forever. Inline, it
+    // would also stall the runtime thread the test itself runs on.
     let fifo = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         server.request("GET /pipe.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
     )
     .await
     .expect("a FIFO must not park the request");
-    assert!(fifo.starts_with("HTTP/1.1 404 Not Found\r\n"), "{fifo}");
+    assert!(
+        fifo.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{io}: {fifo}"
+    );
 
     let through_file = server
         .request("GET /style.css/x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await;
     assert!(
         through_file.starts_with("HTTP/1.1 404 Not Found\r\n"),
-        "{through_file}"
+        "{io}: {through_file}"
     );
-
-    server.stop().await;
 }
 
 #[cfg(windows)]
@@ -504,4 +534,57 @@ async fn answers_sequential_keep_alive_requests_without_delayed_ack_stalls() {
     );
 
     server.stop().await;
+}
+
+#[tokio::test]
+async fn both_io_modes_serve_small_streamed_and_index_files_alike() {
+    let root = TestRoot::new();
+    let large: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(root.path.join("small.txt"), b"small body").unwrap();
+    std::fs::write(root.path.join("large.bin"), &large).unwrap();
+    std::fs::create_dir(root.path.join("dir")).unwrap();
+    std::fs::write(root.path.join("dir/index.html"), b"<p>index</p>").unwrap();
+    for io in ["inline", "blocking_pool"] {
+        let server = TestServer::start_with_io(root.path.clone(), io).await;
+        let small = server
+            .request("GET /small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await;
+        assert!(small.starts_with("HTTP/1.1 200 OK\r\n"), "{io}: {small}");
+        assert!(small.ends_with("\r\n\r\nsmall body"), "{io}: {small}");
+
+        let index = server
+            .request("GET /dir/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await;
+        assert!(index.ends_with("<p>index</p>"), "{io}: {index}");
+
+        let head = server
+            .request("HEAD /large.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await;
+        assert!(head.contains("content-length: 200000\r\n"), "{io}: {head}");
+        assert!(head.ends_with("\r\n\r\n"), "{io}: HEAD carried a body");
+
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        stream
+            .write_all(b"GET /large.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response has a header block")
+            + 4;
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"), "{io}");
+        assert_eq!(&response[split..], large.as_slice(), "{io}: streamed body");
+
+        let missing = server
+            .request("GET /missing.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await;
+        assert!(
+            missing.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{io}: {missing}"
+        );
+        server.stop().await;
+    }
 }

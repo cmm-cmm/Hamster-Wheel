@@ -74,6 +74,11 @@ LARAVEL_ENV = {
     "LOG_CHANNEL": "stderr",
     "LOG_LEVEL": "error",
     "HAMSTER_PMS_PROBE": "1",
+    # Octane's frankenphp-worker.php restarts its worker every MAX_REQUESTS
+    # (default 1000) regardless of FrankenPHP's own settings; Hamster's
+    # laravel_worker.php never recycles on a count. Pin it out of the way so
+    # both arms measure warm workers.
+    "MAX_REQUESTS": "1000000",
 }
 
 PHP_INI = """memory_limit = 512M
@@ -206,7 +211,10 @@ def main():
                                                   "frankenphp-worker.php"), stub)
         # Only the Laravel cells load php.ini; the Hamster worker gets it through
         # php.env, FrankenPHP through its own environment.
-        laravel_environment = dict(os.environ, PHPRC=php_ini)
+        # FrankenPHP releases before 1.14 put worker `env` values in $_SERVER but
+        # not in getenv(), which the scratch probe provider reads; the process
+        # environment carries them for every release.
+        laravel_environment = dict(os.environ, PHPRC=php_ini, **LARAVEL_ENV)
 
         def hamster(name):
             return [HAMSTER, "--config", hamster_configs[name]]

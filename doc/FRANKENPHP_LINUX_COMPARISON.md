@@ -43,6 +43,12 @@ Khác với `doc/FRANKENPHP_BENCHMARK.md` ở hai điểm:
      rồi slot được tạo lại; các worker khác không bị ảnh hưởng.
 
 
+> **Cập nhật 12/12/2026, giai đoạn 2.** Sau khi thêm `static_io` (đọc file ngay trên luồng kết nối khi
+> thư mục gốc nằm trên ổ local Linux), static C1 20.764 / 12.120 RPS (1,71 lần), C32 111.167 / 58.874
+> (1,89 lần, p99 0,97 / 5,21 ms) so với FrankenPHP 1.14.1. Laravel được đo với FrankenPHP 1.12.0 (PHP 8.5.3)
+> vì Laravel 12 không khởi động trên PHP 8.6; Hamster chạy cùng PHP đó: worker 1,24–1,66 lần, Laravel
+> /login C16 1,01, các ô Laravel khác 0,83–0,91. Chi tiết và cách đo: doc/BENCHMARKS.md.
+>
 > **Cập nhật 12/12/2026.** Lượt đo mới trên một máy khác (4 vCPU Xeon @ 2,30 GHz) với FrankenPHP
 > 1.14.1 bản static chính thức, sau khi đường file static trên Linux được sửa (một lần vào thread
 > pool, kiểm tra trên handle đã mở). Static C1: Hamster 11.587 / FrankenPHP 8.483 RPS (1,37);
