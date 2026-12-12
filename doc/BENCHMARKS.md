@@ -2840,3 +2840,37 @@ validators candidate. Both now send `ETag`, `Last-Modified` and
 |---|---:|---:|---:|---|---|---|
 | static 22 B C1 | 19,334 | 10,074 | 1.92 | 0.08 / 0.24 | 29 / 119 | 6 / 70 |
 | static 22 B C32 | 120,019 | 63,586 | 1.89 | 0.90 / 4.72 | 20 / 45 | 7 / 74 |
+
+### 2026-12-12 — precompressed sidecars (Linux)
+
+Raw: [`linux_static_precompressed_ab_20261212.jsonl`](../benchmarks/results/linux_static_precompressed_ab_20261212.jsonl),
+[`linux_static_precompressed_cost_20261212.jsonl`](../benchmarks/results/linux_static_precompressed_cost_20261212.jsonl).
+Same 4-core host. Base is the validators build (dev `c511547`); candidate adds
+`precompressed`. The driver's static location does not set the key, so this
+A/B checks that the unconfigured path did not move (`linux_http.py --runs 5
+static`, two rounds, order reversed in the second):
+
+| Round | Cell | Binary | RPS min / median / max | p99 ms | Hamster CPU µs/req |
+|---|---|---|---|---|---:|
+| 1 | static 22 B C1 | candidate | 19,983 / **22,866** / 23,656 | 0.070 | 25.6 |
+| | | base | 19,464 / **22,323** / 23,212 | 0.072 | 26.0 |
+| 1 | static 22 B C32 | candidate | 109,037 / **111,159** / 124,575 | 0.900 | 21.9 |
+| | | base | 99,845 / **114,504** / 123,466 | 0.862 | 21.4 |
+| 2 | static 22 B C1 | base | 18,764 / **20,473** / 21,346 | 0.074 | 27.6 |
+| | | candidate | 19,452 / **19,732** / 21,841 | 0.079 | 28.4 |
+| 2 | static 22 B C32 | base | 91,364 / **113,794** / 131,386 | 0.921 | 21.2 |
+| | | candidate | 96,872 / **122,912** / 140,502 | 0.885 | 19.4 |
+
+The configured path, measured directly with oha 1.17.0 (`-n 50000 -c 1`, one
+server process, three runs per cell, no separate warm-up) against a location
+with `precompressed = ["br", "gzip"]`:
+
+| Cell | RPS (three runs) | median |
+|---|---|---:|
+| `a.html`, no `Accept-Encoding` | 20,046 / 20,794 / 20,950 | 20,794 |
+| `a.html`, `br`, sidecar `a.html.br` served | 20,680 / 20,864 / 21,039 | 20,864 |
+| `b.html`, `br`, no sidecar (one failed open) | 21,962 / 22,100 / 22,617 | 22,100 |
+
+FACT: no cell differs beyond run-to-run noise; the extra open for a sidecar
+does not show at this resolution. The third cell ran last and was the
+fastest, which is the host warming, not a cheaper path.

@@ -1,6 +1,26 @@
 # AI Handoff
 
-## Current: static validators, conditional requests and ranges (2026-12-12, phase 3a)
+## Current: precompressed sidecars (2026-12-12, phase 3b, part 1)
+
+Branch `claude/phase3b-precompressed` from `dev` c511547.
+
+FACT: new location key `precompressed = ["br", "zstd", "gzip"]` (static
+only). New `src/content_coding.rs`: `Encoding`, `Precompressed` (a Copy
+array of up to three), Accept-Encoding quality parsing; client q wins, config
+order breaks ties. `open_and_read` opens the requested file first, then tries
+`<final location><suffix>` with `lookup_within` (no index rule) per
+candidate; the requested file is read only when no sidecar was found. The
+sidecar's own final location must pass the access and PHP-source checks in
+`respond`, else the plain file is served. Sidecar ETag gets `-<token>`;
+`Vary: Accept-Encoding` on every response from such a location. Tests: 3
+unit, 1 config, 2 integration (both io modes; Unix link-escape and
+link-to-PHP cases). 309 tests pass; Windows clippy clean via `/tmp/wincheck.sh`
+(recipe below). No measurable cost (doc/BENCHMARKS.md).
+
+Next: on-the-fly compression needs a codec crate (owner-visible dependency
+choice, not done); HTTP/2 over TLS; Early Hints.
+
+## Previous: static validators, conditional requests and ranges (2026-12-12, phase 3a)
 
 Branch `claude/phase3-conditional-range` from `dev` 728da48.
 

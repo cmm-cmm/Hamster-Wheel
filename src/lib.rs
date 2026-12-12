@@ -11,6 +11,7 @@ mod conditional;
 pub mod config;
 #[cfg(feature = "profiling")]
 pub mod config_profile;
+pub mod content_coding;
 pub mod control;
 pub mod fastcgi;
 #[cfg(feature = "profiling")]

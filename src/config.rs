@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::access::AccessPolicy;
 use crate::body_budget::BodyBudget;
+use crate::content_coding::{Encoding, Precompressed};
 use crate::fastcgi::{
     DEFAULT_CONNECT_TIMEOUT as FASTCGI_DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_INDEX as FASTCGI_DEFAULT_INDEX, DEFAULT_RESOLVE_CACHE as FASTCGI_DEFAULT_RESOLVE_CACHE,
@@ -255,6 +256,7 @@ struct RawLocation {
     handler: String,
     root: Option<PathBuf>,
     static_io: Option<String>,
+    precompressed: Option<Vec<String>>,
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
@@ -835,6 +837,7 @@ fn builtin_raw_config() -> RawConfig {
                     handler: "not_found".to_owned(),
                     root: None,
                     static_io: None,
+                    precompressed: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -844,6 +847,7 @@ fn builtin_raw_config() -> RawConfig {
                     handler: "static".to_owned(),
                     root: Some(PathBuf::from(DEFAULT_DOCUMENT_ROOT)),
                     static_io: None,
+                    precompressed: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -980,6 +984,7 @@ enum ValidatedHandler {
     Static {
         resolved_root: PathBuf,
         io: StaticIo,
+        precompressed: Precompressed,
     },
     NotFound,
     PhpWorker {
@@ -1188,6 +1193,12 @@ pub(crate) fn validate_raw(
                     location.handler
                 )));
             }
+            if location.precompressed.is_some() && location.handler != "static" {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.precompressed is not valid for handler {:?}",
+                    location.handler
+                )));
+            }
             let handler = match location.handler.as_str() {
                 "static" => {
                     if location.php.is_some() {
@@ -1223,7 +1234,15 @@ pub(crate) fn validate_raw(
                             ))
                         })?,
                     };
-                    ValidatedHandler::Static { resolved_root, io }
+                    let precompressed = validate_precompressed(
+                        &context,
+                        location.precompressed.as_deref().unwrap_or_default(),
+                    )?;
+                    ValidatedHandler::Static {
+                        resolved_root,
+                        io,
+                        precompressed,
+                    }
                 }
                 "not_found" => {
                     if location.root.is_some() {
@@ -1795,7 +1814,11 @@ pub(crate) fn compile_validated_from(
         let mut locations = Vec::with_capacity(host.locations.len());
         for (location_index, location) in host.locations.into_iter().enumerate() {
             let handler = match location.handler {
-                ValidatedHandler::Static { resolved_root, io } => {
+                ValidatedHandler::Static {
+                    resolved_root,
+                    io,
+                    precompressed,
+                } => {
                     let canonical_root = canonical_directory(
                         &resolved_root,
                         &format!(
@@ -1803,10 +1826,11 @@ pub(crate) fn compile_validated_from(
                             host.name
                         ),
                     )?;
-                    Handler::static_files_with_io(
+                    Handler::static_files_with_options(
                         Arc::new(canonical_root),
                         Arc::clone(&host.access),
                         io,
+                        precompressed,
                     )
                 }
                 ValidatedHandler::FastCgi {
@@ -2285,6 +2309,23 @@ fn validate_access_log(
         rotate_bytes,
         keep,
     ))
+}
+
+/// `precompressed = ["br", "zstd", "gzip"]`: the sidecar suffixes a static
+/// location may serve, in the server's order of preference.
+fn validate_precompressed(context: &str, values: &[String]) -> Result<Precompressed, ConfigError> {
+    let mut encodings = Vec::with_capacity(values.len());
+    for value in values {
+        let encoding = Encoding::parse(value).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "{context}.precompressed {value:?} is unknown; expected \"br\", \"zstd\", or \"gzip\""
+            ))
+        })?;
+        encodings.push(encoding);
+    }
+    Precompressed::new(&encodings).ok_or_else(|| {
+        ConfigError::Validation(format!("{context}.precompressed lists an encoding twice"))
+    })
 }
 
 fn canonical_directory(path: &Path, field: &str) -> Result<PathBuf, ConfigError> {
@@ -3045,6 +3086,33 @@ listen = \"127.0.0.1:8080\"{hosts}"
         assert!(matches!(
             compile_str(elsewhere, Path::new("unused")),
             Err(ConfigError::Validation(message)) if message.contains("static_io is not valid for handler \"not_found\"")
+        ));
+    }
+
+    #[test]
+    fn precompressed_is_a_static_only_list_of_known_encodings() {
+        let current = env::current_dir().unwrap();
+        let with = |list: &str| {
+            minimal(&current).replace(
+                "handler = \"static\"",
+                &format!("handler = \"static\"\nprecompressed = {list}"),
+            )
+        };
+        for list in ["[]", "[\"br\"]", "[\"zstd\", \"br\", \"gzip\"]"] {
+            compile_str(&with(list), Path::new("unused")).unwrap();
+        }
+        assert!(matches!(
+            compile_str(&with("[\"br\", \"deflate\"]"), Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("precompressed \"deflate\" is unknown")
+        ));
+        assert!(matches!(
+            compile_str(&with("[\"gzip\", \"gzip\"]"), Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("lists an encoding twice")
+        ));
+        let elsewhere = "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"not_found\"\nprecompressed = [\"br\"]\n";
+        assert!(matches!(
+            compile_str(elsewhere, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("precompressed is not valid for handler \"not_found\"")
         ));
     }
 
