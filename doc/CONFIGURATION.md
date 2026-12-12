@@ -22,6 +22,8 @@ body_read_timeout = 30
 write_progress_timeout = 30
 max_body_memory = 67108864
 http1_max_buffer_size = 65536
+# Optional. Absent: one per CPU, fewer when PHP workers run (see below).
+# threads = 4
 
 [[hosts]]
 name = "localhost"
@@ -441,6 +443,16 @@ the inherited process-tree contract. On non-Windows platforms these settings do
 not imply an equivalent OS containment mechanism.
 
 `server.listen` and `server.tls.listen` must be numeric IP socket addresses.
+`threads` is the number of threads that run connections, TLS and the I/O of
+PHP workers (valid range 1-1024). When it is absent, Hamster uses one per CPU
+without PHP workers. With PHP workers it uses the CPUs they leave over, at
+least 2 (1 on a single CPU): 4 CPUs and 4 workers give 2 threads. Worker
+processes need CPUs of their own, and threads beyond what is left over spend
+their time waking each other up; doc/BENCHMARKS.md (2026-12-13) has the
+measurement. The count is fixed when the server starts: a reload that changes
+the number of PHP workers does not change it, and a reload that changes
+`threads` itself is refused.
+
 `max_connections` bounds accepted connections owned by the process, across both
 listeners and including TLS handshakes in progress, and defaults to 1024 (valid
 range 1-65536). At the bound, Hamster stops accepting until a connection task exits;

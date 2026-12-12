@@ -2,9 +2,8 @@ use std::{error::Error, io::Write, process::ExitCode};
 
 use hamster_wheel::{config, control, server, validate};
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Not `eprintln!`: with stderr closed it would panic and replace
@@ -15,14 +14,29 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), Box<dyn Error>> {
+fn run() -> Result<(), Box<dyn Error>> {
     match config::parse_invocation(std::env::args_os().skip(1))? {
         config::Invocation::Serve(selection) => {
-            let runtime = config::load(selection)?;
-            server::run(runtime).await?;
+            // The configuration decides the thread count, so it is compiled
+            // inside a single-threaded runtime first and served by the one
+            // built for it.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async { config::load(selection) })?;
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(runtime.runtime_threads())
+                .enable_all()
+                .build()?
+                .block_on(server::run(runtime))?;
             Ok(())
         }
-        config::Invocation::Control { selection, command } => control(selection, command).await,
+        config::Invocation::Control { selection, command } => {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(control(selection, command))
+        }
         config::Invocation::Validate(selection) => validate(selection),
     }
 }

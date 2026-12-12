@@ -112,6 +112,10 @@ struct RawServer {
     max_body_memory: u64,
     #[serde(default = "default_http1_max_buffer_size")]
     http1_max_buffer_size: usize,
+    /// Threads that run connections and the I/O of PHP workers. Absent means
+    /// chosen from the CPU count and the PHP workers; see
+    /// `RuntimeConfig::runtime_threads`.
+    threads: Option<usize>,
     control: Option<RawControl>,
     access_log: Option<RawAccessLog>,
     admin: Option<RawAdmin>,
@@ -214,6 +218,28 @@ struct RawCertificate {
     #[serde(default)]
     default: bool,
 }
+
+/// The thread count used when `server.threads` is not set.
+///
+/// Without PHP workers, one thread per CPU. PHP workers are processes that
+/// need CPUs of their own, and server threads beyond what is left over only
+/// wake each other up: on 4 CPUs with 4 workers, 2 threads served 8 to 15%
+/// more worker requests per second than 4 and used less CPU per request
+/// (doc/BENCHMARKS.md, 2026-12-13). At least 2 remain, so one busy
+/// connection never holds up the rest, unless the machine has a single CPU.
+pub const fn default_runtime_threads(cpus: usize, php_workers: usize) -> usize {
+    let cpus = if cpus == 0 { 1 } else { cpus };
+    if php_workers == 0 {
+        return cpus;
+    }
+    let left = cpus.saturating_sub(php_workers);
+    let floor = if cpus < 2 { cpus } else { 2 };
+    if left < floor { floor } else { left }
+}
+
+/// Upper bound on `server.threads`, far above any useful value; it only stops
+/// a typo from asking the OS for a million threads.
+const MAX_THREADS: usize = 1024;
 
 const fn default_max_connections() -> usize {
     DEFAULT_MAX_CONNECTIONS
@@ -333,6 +359,7 @@ pub struct RuntimeConfig {
     listen: Option<SocketAddr>,
     tls: Option<Arc<TlsListener>>,
     http_limits: HttpLimits,
+    threads: Option<usize>,
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
@@ -568,6 +595,21 @@ impl RuntimeConfig {
 
     pub const fn http_limits(&self) -> HttpLimits {
         self.http_limits
+    }
+
+    /// How many threads the server runs on: `server.threads` when set,
+    /// otherwise [`default_runtime_threads`] for this machine's CPUs and this
+    /// configuration's PHP workers.
+    ///
+    /// Decided once at startup. A reload may change the number of PHP
+    /// workers but not the threads; `server.threads` itself is part of the
+    /// reload identity.
+    pub fn runtime_threads(&self) -> usize {
+        self.threads.unwrap_or_else(|| {
+            let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+            let php_workers = self.php_pools.iter().map(|pool| pool.worker_count()).sum();
+            default_runtime_threads(cpus, php_workers)
+        })
     }
 
     pub async fn start_workers(&self) -> Result<Vec<WorkerStart>, PhpPoolsError> {
@@ -834,6 +876,7 @@ fn builtin_raw_config() -> RawConfig {
             write_progress_timeout: default_write_progress_timeout(),
             max_body_memory: default_max_body_memory(),
             http1_max_buffer_size: default_http1_max_buffer_size(),
+            threads: None,
         },
         hosts: vec![RawHost {
             name: "localhost".to_owned(),
@@ -975,6 +1018,7 @@ pub(crate) struct ValidatedConfig {
     listen: Option<SocketAddr>,
     tls: Option<TlsSource>,
     http_limits: HttpLimits,
+    threads: Option<usize>,
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
@@ -1105,6 +1149,13 @@ pub(crate) fn validate_raw(
     {
         return Err(ConfigError::Validation(format!(
             "server.http1_max_buffer_size must be between {MIN_HTTP1_MAX_BUFFER_SIZE} and {MAX_HTTP1_MAX_BUFFER_SIZE} bytes"
+        )));
+    }
+    if let Some(threads) = raw.server.threads
+        && !(1..=MAX_THREADS).contains(&threads)
+    {
+        return Err(ConfigError::Validation(format!(
+            "server.threads must be between 1 and {MAX_THREADS}"
         )));
     }
     let http_limits = HttpLimits {
@@ -1472,6 +1523,7 @@ pub(crate) fn validate_raw(
         listen,
         tls,
         http_limits,
+        threads: raw.server.threads,
         control,
         access_log,
         admin,
@@ -2093,6 +2145,7 @@ pub(crate) fn compile_validated_from(
         listen: validated.listen,
         tls,
         http_limits: validated.http_limits,
+        threads: validated.threads,
         control: validated.control,
         access_log: validated.access_log,
         admin: validated.admin,
@@ -2150,6 +2203,8 @@ pub(crate) struct ReloadIdentity {
     max_body_memory: usize,
     /// Buffer size is baked into each upstream's client at construction.
     http1_max_buffer_size: usize,
+    /// The runtime is built once, before the first configuration is served.
+    threads: Option<usize>,
     pools: BTreeMap<String, String>,
     upstreams: BTreeMap<String, String>,
     fastcgi: BTreeMap<String, String>,
@@ -2166,6 +2221,7 @@ impl ReloadIdentity {
             access_log: validated.access_log.as_ref().map(fingerprint_access_log),
             max_body_memory: validated.http_limits.max_body_memory(),
             http1_max_buffer_size: validated.http_limits.http1_max_buffer_size(),
+            threads: validated.threads,
             pools: BTreeMap::new(),
             upstreams: BTreeMap::new(),
             fastcgi: BTreeMap::new(),
@@ -2192,6 +2248,7 @@ impl ReloadIdentity {
                 self.http1_max_buffer_size != next.http1_max_buffer_size,
                 "server.http1_max_buffer_size",
             ),
+            (self.threads != next.threads, "server.threads"),
         ];
         changed
             .into_iter()
@@ -3293,6 +3350,45 @@ max_body_memory = 0",
     }
 
     #[test]
+    fn threads_default_to_the_cpus_php_workers_leave_over() {
+        // No PHP: one thread per CPU.
+        assert_eq!(default_runtime_threads(4, 0), 4);
+        assert_eq!(default_runtime_threads(16, 0), 16);
+        // PHP workers take CPUs of their own; at least 2 threads remain.
+        assert_eq!(default_runtime_threads(4, 1), 3);
+        assert_eq!(default_runtime_threads(4, 4), 2);
+        assert_eq!(default_runtime_threads(16, 4), 12);
+        assert_eq!(default_runtime_threads(2, 8), 2);
+        // A single CPU gets a single thread whatever runs on it.
+        assert_eq!(default_runtime_threads(1, 4), 1);
+        assert_eq!(default_runtime_threads(0, 0), 1);
+
+        let current = env::current_dir().unwrap();
+        let source = minimal(&current).replace(
+            "listen = \"127.0.0.1:8080\"",
+            "listen = \"127.0.0.1:8080\"\nthreads = 3",
+        );
+        let runtime = compile_str(&source, Path::new("unused")).unwrap();
+        assert_eq!(runtime.runtime_threads(), 3);
+        let runtime = compile_str(&minimal(&current), Path::new("unused")).unwrap();
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(runtime.runtime_threads(), cpus);
+
+        // The runtime is built once: a reload may not change the count.
+        let serving = compile_str(&source, Path::new("unused")).unwrap();
+        let next = minimal(&current).replace(
+            "listen = \"127.0.0.1:8080\"",
+            "listen = \"127.0.0.1:8080\"\nthreads = 2",
+        );
+        let raw = parse_raw(&next, "<memory>").unwrap();
+        match compile_raw_from(raw, &current, ConfigSelection::BuiltIn, Some(&serving)) {
+            Err(ConfigError::Reload(reason)) => assert!(reason.contains("server.threads")),
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("a reload that changes server.threads was not refused"),
+        }
+    }
+
+    #[test]
     fn rejects_http_limits_that_cannot_bound_the_server() {
         let current = env::current_dir().unwrap();
         for (field, value) in [
@@ -3310,6 +3406,8 @@ max_body_memory = 0",
             ("max_body_memory", "68719476737"),
             ("http1_max_buffer_size", "8191"),
             ("http1_max_buffer_size", "1048577"),
+            ("threads", "0"),
+            ("threads", "1025"),
         ] {
             let source = minimal(&current).replace(
                 "listen = \"127.0.0.1:8080\"",
