@@ -153,6 +153,52 @@ namespace {
     check('an oversized response is answered 500', hamster_u16($payload, $offset), 500);
     check('the replacement frame fits the protocol', $length <= HAMSTER_MAX_FRAME, true);
 
+    // respond_before_cleanup: the response is visible at once as kind 6, and
+    // the flush after cleanup is CLEANUP_DONE for the same request.
+    $early = fopen('php://memory', 'w+b');
+    $client = new HamsterOctaneClient($early, true);
+    $client->respond($context, new \Laravel\Octane\OctaneResponse(
+        new \Symfony\Component\HttpFoundation\Response('early')
+    ));
+    $afterRespond = ftell($early);
+    check('early response is visible before cleanup', $afterRespond > 4, true);
+    $reportRejected = null;
+    try {
+        $client->flushResponse();
+    } catch (RuntimeException $error) {
+        $reportRejected = $error->getMessage();
+    }
+    check('cleanup is not reported before it completes', $reportRejected, 'refusing to report cleanup before it completed');
+    $client->markCleanupCompleted();
+    $client->flushResponse();
+    rewind($early);
+    $length = unpack('Nlength', fread($early, 4))['length'];
+    $payload = fread($early, $length);
+    check('early response kind', ord($payload[0]), HAMSTER_RESPONSE_BEFORE_CLEANUP);
+    $offset = 1;
+    check('early response id', hamster_u64($payload, $offset), 41);
+    $length = unpack('Nlength', fread($early, 4))['length'];
+    $done = fread($early, $length);
+    check('cleanup done frame', [ord($done[0]), strlen($done)], [HAMSTER_CLEANUP_DONE, 9]);
+    $offset = 1;
+    check('cleanup done id', hamster_u64($done, $offset), 41);
+    check('nothing else is written', fread($early, 1), '');
+
+    $failedAfter = fopen('php://memory', 'w+b');
+    $client = new HamsterOctaneClient($failedAfter, true);
+    $client->respond($context, new \Laravel\Octane\OctaneResponse(
+        new \Symfony\Component\HttpFoundation\Response('early')
+    ));
+    $written = ftell($failedAfter);
+    $client->error(
+        new RuntimeException('listener failed'),
+        new \Illuminate\Foundation\Application(),
+        new \Illuminate\Http\Request(),
+        $context
+    );
+    check('an error after an early response writes nothing more', ftell($failedAfter), $written);
+    check('an error after an early response retires the worker', $client->shouldStop(), true);
+
     if ($failures > 0) {
         fwrite(STDERR, "{$failures} of {$checks} checks failed\n");
         exit(1);

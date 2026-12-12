@@ -32,9 +32,10 @@ use crate::{
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
     php_protocol::{
-        MAX_HEADERS, ProtocolError, WorkerHttpVersion, WorkerRequest, WorkerResponse, decode_ready,
-        decode_response, decode_shutdown_ack, encode_request_frame, encode_shutdown, read_frame,
-        write_frame, write_request_frame_tracked,
+        MAX_HEADERS, ProtocolError, ResponseCommit, WorkerHttpVersion, WorkerRequest,
+        WorkerResponse, decode_cleanup_done, decode_ready, decode_response_commit,
+        decode_shutdown_ack, encode_request_frame, encode_shutdown, read_frame, write_frame,
+        write_request_frame_tracked,
     },
     response_body::ResponseBody,
     transport::ConnectionInfo,
@@ -144,7 +145,18 @@ pub struct PhpWorkerConfig {
     /// where its application lives without the server knowing what it is.
     /// A `BTreeMap` keeps the spawn order deterministic.
     pub env: BTreeMap<String, String>,
+    /// Lets the worker send its response before its per-request cleanup
+    /// (`php.respond_before_cleanup`). The child is told through
+    /// [`RESPOND_BEFORE_CLEANUP_ENV`]; the slot stays busy until the worker
+    /// reports the cleanup done, so no request reaches a generation whose
+    /// cleanup has not finished.
+    pub respond_before_cleanup: bool,
 }
+
+/// The variable that tells a worker script it may answer before its cleanup.
+/// Set only from `php.respond_before_cleanup` and removed otherwise, so an
+/// inherited or `php.env` value cannot turn the mode on by itself.
+pub const RESPOND_BEFORE_CLEANUP_ENV: &str = "HAMSTER_RESPOND_BEFORE_CLEANUP";
 
 /// Redacts environment values. Operators put database and cache credentials in
 /// `php.env`, so a derived `Debug` would put them in whatever log or panic
@@ -157,6 +169,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("executable", &self.executable)
             .field("script", &self.script)
             .field("env", &RedactedEnv(&self.env))
+            .field("respond_before_cleanup", &self.respond_before_cleanup)
             .finish()
     }
 }
@@ -400,6 +413,47 @@ impl std::error::Error for PhpWorkerError {
     }
 }
 
+/// The result of [`PhpWorker::begin`].
+pub(crate) struct Begun {
+    pub response: WorkerResponse,
+    pub pending_cleanup: Option<PendingCleanup>,
+}
+
+/// A response that was sent before the worker's cleanup finished.
+#[derive(Debug)]
+pub(crate) struct PendingCleanup {
+    request_id: u64,
+    deadline: Instant,
+}
+
+/// A request frame that is already in the worker's stdin.
+#[derive(Debug)]
+pub(crate) struct SentRequest {
+    request_id: u64,
+    /// The request's execution deadline, counted from when it was written.
+    deadline: Instant,
+}
+
+/// The largest request frame written while the previous request still cleans
+/// up. PHP reads nothing until CLEANUP_DONE, so the whole frame has to fit in
+/// the pipe; Linux and Windows both give at least 64 KiB.
+const OVERLAP_FRAME_LIMIT: usize = 32 * 1024;
+
+/// What became of the next job while the previous request cleaned up.
+pub(crate) enum Overlap<T> {
+    /// No job arrived.
+    Nothing,
+    /// A job arrived and was not written: its frame was too large to wait in
+    /// the pipe, or it could not be encoded.
+    Held(T),
+    /// The job's request is in the worker's stdin. PHP reads it only after
+    /// CLEANUP_DONE, so if cleanup fails it may have been read by nobody, but
+    /// that cannot be proved and it is failed, never sent again.
+    Sent(T, SentRequest),
+    /// Writing the job's request failed. `started` is whether any byte moved.
+    WriteFailed { job: T, started: bool },
+}
+
 #[derive(Clone, Copy)]
 struct WorkerTimeouts {
     startup: Duration,
@@ -522,6 +576,7 @@ impl PhpWorker {
         command
             .arg(&self.config.script)
             .envs(&self.config.env)
+            .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -535,6 +590,9 @@ impl PhpWorker {
         // needs no console of Hamster's, and unlike DETACHED_PROCESS this
         // still gives console programs the application starts a console to
         // inherit rather than a new visible window each.
+        if self.config.respond_before_cleanup {
+            command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
+        }
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         // Linux has no Job Object. Without this a worker in the middle of a
@@ -580,6 +638,8 @@ impl PhpWorker {
             .stdout
             .take()
             .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned()))?;
+        #[cfg(target_os = "linux")]
+        pipe_capacity::grow(&stdout);
         let stderr = child
             .stderr
             .take()
@@ -655,6 +715,21 @@ impl PhpWorker {
         }
     }
 
+    /// Resolves when an idle worker's process exits on its own, and never
+    /// otherwise. Waiting does not touch the protocol pipes, so it is safe to
+    /// race against a job arriving.
+    async fn exited_while_idle(&mut self) -> PhpWorkerError {
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            return pending().await;
+        };
+        let message = match worker.child.wait().await {
+            Ok(status) => format!("process exited while idle with status {status}"),
+            Err(error) => format!("cannot inspect worker process: {error}"),
+        };
+        self.inner = WorkerSlot::Unavailable(message.clone());
+        PhpWorkerError::NotStarted(message)
+    }
+
     pub fn pid(&self) -> Option<u32> {
         match &self.inner {
             WorkerSlot::Running(worker) => Some(worker.pid),
@@ -662,10 +737,37 @@ impl PhpWorker {
         }
     }
 
+    /// Runs one request to completion, cleanup included. The pool uses
+    /// [`Self::begin`] and [`Self::finish_cleanup`] instead, so that a response
+    /// sent before cleanup reaches the client without waiting for it.
+    #[cfg(test)]
     pub(crate) async fn execute(
         &mut self,
         request: &WorkerRequest,
     ) -> Result<WorkerResponse, PhpWorkerError> {
+        let begun = self.begin(request).await?;
+        if let Some(pending) = begun.pending_cleanup {
+            self.finish_cleanup(pending).await?;
+        }
+        Ok(begun.response)
+    }
+
+    /// Sends the request and reads its response.
+    ///
+    /// With `pending_cleanup` set the response is final and may be delivered,
+    /// but the worker is still busy: [`Self::finish_cleanup`] must succeed
+    /// before it takes another request.
+    pub(crate) async fn begin(&mut self, request: &WorkerRequest) -> Result<Begun, PhpWorkerError> {
+        let sent = self.send_request(request).await?;
+        self.receive_response(sent).await
+    }
+
+    /// Writes one request frame; the first half of [`Self::begin`].
+    async fn send_request(
+        &mut self,
+        request: &WorkerRequest,
+    ) -> Result<SentRequest, PhpWorkerError> {
+        let started = Instant::now();
         let prior_exit = match &mut self.inner {
             WorkerSlot::Running(worker) => worker.child.try_wait(),
             WorkerSlot::Unavailable(reason) => {
@@ -698,10 +800,10 @@ impl PhpWorker {
             return Err(PhpWorkerError::NotStarted(message));
         }
 
-        let transaction = {
-            let worker = match &mut self.inner {
-                WorkerSlot::Running(worker) => worker,
-                _ => unreachable!("running worker was checked above"),
+        let deadline = started + self.timeouts.request;
+        let written = {
+            let WorkerSlot::Running(worker) = &mut self.inner else {
+                unreachable!("running worker was checked above")
             };
             worker.state = WorkerState::Busy;
             let request_id = worker.next_request_id;
@@ -713,70 +815,283 @@ impl PhpWorker {
                     return Err(PhpWorkerError::Request(error.to_string()));
                 }
             };
-            let operation = async {
-                // Everything past a frame write that moved bytes is
-                // possibly-started: PHP may already be executing, so those
-                // failures must never be dispatched again.
-                if let Err(error) = write_request_frame_tracked(&mut worker.stdin, &frame).await {
-                    return Err(TransactionFailure {
-                        started: error.transferred > 0,
-                        timed_out: false,
-                        message: error.to_string(),
-                    });
-                }
-                let read = async {
-                    let payload = read_frame(&mut worker.stdout).await?;
-                    let response = decode_response(&payload)?;
-                    if response.request_id != request_id {
-                        return Err(ProtocolError::Invalid(format!(
-                            "response ID {} does not match request ID {request_id}",
-                            response.request_id
-                        )));
-                    }
-                    Ok(response)
-                };
-                read.await
-                    .map_err(|error: ProtocolError| TransactionFailure {
-                        started: true,
-                        timed_out: false,
-                        message: error.to_string(),
-                    })
+            // Everything past a frame write that moved bytes is
+            // possibly-started: PHP may already be executing, so those
+            // failures must never be dispatched again.
+            match tokio::time::timeout_at(
+                deadline.into(),
+                write_request_frame_tracked(&mut worker.stdin, &frame),
+            )
+            .await
+            {
+                Ok(Ok(())) => Ok(SentRequest {
+                    request_id,
+                    deadline,
+                }),
+                Ok(Err(error)) => Err(TransactionFailure {
+                    started: error.transferred > 0,
+                    timed_out: false,
+                    message: error.to_string(),
+                }),
+                Err(_) => Err(self.timeout_failure()),
+            }
+        };
+        match written {
+            Ok(sent) => Ok(sent),
+            Err(failure) => Err(self.fail_transaction(failure).await),
+        }
+    }
+
+    /// Reads the response to a request already written; the second half of
+    /// [`Self::begin`], also used for a request written during the previous
+    /// request's cleanup.
+    async fn receive_response(&mut self, sent: SentRequest) -> Result<Begun, PhpWorkerError> {
+        let allow_before_cleanup = self.config.respond_before_cleanup;
+        let read = {
+            let WorkerSlot::Running(worker) = &mut self.inner else {
+                return Err(PhpWorkerError::Request(
+                    "worker stopped before answering".to_owned(),
+                ));
             };
-            match timeout(self.timeouts.request, operation).await {
-                Ok(result) => result,
+            let request_id = sent.request_id;
+            let read = async {
+                let payload = read_frame(&mut worker.stdout).await?;
+                let (response, commit) = decode_response_commit(&payload, allow_before_cleanup)?;
+                if response.request_id != request_id {
+                    return Err(ProtocolError::Invalid(format!(
+                        "response ID {} does not match request ID {request_id}",
+                        response.request_id
+                    )));
+                }
+                Ok((response, commit))
+            };
+            match tokio::time::timeout_at(sent.deadline.into(), read).await {
+                Ok(Ok(result)) => Ok(result),
+                Ok(Err(error)) => Err(TransactionFailure {
+                    started: true,
+                    timed_out: false,
+                    message: error.to_string(),
+                }),
                 // A timeout says nothing about how far PHP got, so it is
                 // always treated as started and is never dispatched again.
                 // `timed_out` changes only which recovery policy the slot
                 // receives, never what may be retried.
-                Err(_) => Err(TransactionFailure {
-                    started: true,
-                    timed_out: true,
-                    message: format!("timeout after {} ms", self.timeouts.request.as_millis()),
-                }),
+                Err(_) => Err(self.timeout_failure()),
             }
         };
 
-        match transaction {
-            Ok(response) => {
+        match read {
+            Ok((response, ResponseCommit::Complete)) => {
                 if let WorkerSlot::Running(worker) = &mut self.inner {
                     worker.state = WorkerState::Ready;
                 }
-                Ok(response)
-            }
-            Err(failure) => {
-                // The kill is unconditional and stays that way. Protocol v1
-                // has no cancel frame, so an abandoned transaction's worker
-                // would write its RESPONSE into the next request's read. The
-                // classification below decides recovery policy, not whether
-                // the child is reaped.
-                fail_worker(&mut self.inner, &failure.message).await;
-                Err(match (failure.timed_out, failure.started) {
-                    (true, _) => PhpWorkerError::ExecutionTimeout(failure.message),
-                    (false, true) => PhpWorkerError::Request(failure.message),
-                    (false, false) => PhpWorkerError::NotStarted(failure.message),
+                Ok(Begun {
+                    response,
+                    pending_cleanup: None,
                 })
             }
+            Ok((response, ResponseCommit::CleanupPending)) => {
+                let request_id = response.request_id;
+                Ok(Begun {
+                    response,
+                    pending_cleanup: Some(PendingCleanup {
+                        request_id,
+                        deadline: sent.deadline,
+                    }),
+                })
+            }
+            Err(failure) => Err(self.fail_transaction(failure).await),
         }
+    }
+
+    fn timeout_failure(&self) -> TransactionFailure {
+        TransactionFailure {
+            started: true,
+            timed_out: true,
+            message: format!("timeout after {} ms", self.timeouts.request.as_millis()),
+        }
+    }
+
+    async fn fail_transaction(&mut self, failure: TransactionFailure) -> PhpWorkerError {
+        // The kill is unconditional and stays that way. Protocol v1 has no
+        // cancel frame, so an abandoned transaction's worker would write its
+        // RESPONSE into the next request's read. The classification below
+        // decides recovery policy, not whether the child is reaped.
+        fail_worker(&mut self.inner, &failure.message).await;
+        match (failure.timed_out, failure.started) {
+            (true, _) => PhpWorkerError::ExecutionTimeout(failure.message),
+            (false, true) => PhpWorkerError::Request(failure.message),
+            (false, false) => PhpWorkerError::NotStarted(failure.message),
+        }
+    }
+
+    /// Waits for CLEANUP_DONE after a response sent before cleanup.
+    ///
+    /// The response has already been handed to the client, so every failure
+    /// here only retires the generation: the request is never dispatched again
+    /// and its client is never told. The request's execution timeout covers
+    /// response and cleanup together, exactly as it does when the worker
+    /// cleans up first.
+    pub(crate) async fn finish_cleanup(
+        &mut self,
+        pending: PendingCleanup,
+    ) -> Result<(), PhpWorkerError> {
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            return Err(PhpWorkerError::Request(
+                "worker stopped before reporting its cleanup".to_owned(),
+            ));
+        };
+        let read = async {
+            let payload = read_frame(&mut worker.stdout).await?;
+            let request_id = decode_cleanup_done(&payload)?;
+            if request_id != pending.request_id {
+                return Err(ProtocolError::Invalid(format!(
+                    "cleanup ID {request_id} does not match request ID {}",
+                    pending.request_id
+                )));
+            }
+            Ok(())
+        };
+        let result = match tokio::time::timeout_at(pending.deadline.into(), read).await {
+            Ok(Ok(())) => {
+                worker.state = WorkerState::Ready;
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                PhpWorkerError::Request(format!("cleanup after response failed: {error}"))
+            }
+            Err(_) => PhpWorkerError::ExecutionTimeout(format!(
+                "cleanup after response did not finish within {} ms",
+                self.timeouts.request.as_millis()
+            )),
+        };
+        fail_worker(&mut self.inner, &result.to_string()).await;
+        Err(result)
+    }
+
+    /// [`Self::finish_cleanup`], writing the next job's request while PHP
+    /// cleans up.
+    ///
+    /// `next` yields the next job, if one arrives before CLEANUP_DONE. Its
+    /// request is written at once when it fits in the pipe, so PHP can read it
+    /// the moment it has reported its cleanup instead of waiting for Hamster
+    /// to notice the report and dispatch. Waiting for CLEANUP_DONE has
+    /// priority; the job is only taken while none has arrived.
+    pub(crate) async fn finish_cleanup_overlapping<T, F>(
+        &mut self,
+        pending: PendingCleanup,
+        next: F,
+        request_of: impl Fn(&T) -> &WorkerRequest,
+    ) -> (Result<(), PhpWorkerError>, Overlap<T>)
+    where
+        F: Future<Output = Option<T>>,
+    {
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            return (
+                Err(PhpWorkerError::Request(
+                    "worker stopped before reporting its cleanup".to_owned(),
+                )),
+                Overlap::Nothing,
+            );
+        };
+        let RunningWorker {
+            stdin,
+            stdout,
+            next_request_id,
+            ..
+        } = &mut **worker;
+        let request_timeout = self.timeouts.request;
+        let mut overlap = Overlap::Nothing;
+        let outcome = {
+            let overlap = &mut overlap;
+            let read = async {
+                let payload = read_frame(stdout).await?;
+                let request_id = decode_cleanup_done(&payload)?;
+                if request_id != pending.request_id {
+                    return Err(ProtocolError::Invalid(format!(
+                        "cleanup ID {request_id} does not match request ID {}",
+                        pending.request_id
+                    )));
+                }
+                Ok(())
+            };
+            let waited = async {
+                tokio::pin!(read);
+                tokio::pin!(next);
+                let mut taken = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        done = &mut read => return done,
+                        job = &mut next, if !taken => {
+                            taken = true;
+                            let Some(job) = job else { continue };
+                            let request_id = *next_request_id;
+                            let frame = match encode_request_frame(request_id, request_of(&job)) {
+                                Ok(frame) if frame.wire_len() <= OVERLAP_FRAME_LIMIT => frame,
+                                _ => {
+                                    *overlap = Overlap::Held(job);
+                                    continue;
+                                }
+                            };
+                            *next_request_id = next_request_id.wrapping_add(1).max(1);
+                            let written_at = Instant::now();
+                            let written = write_request_frame_tracked(stdin, &frame).await;
+                            drop(frame);
+                            match written {
+                                Ok(()) => {
+                                    *overlap = Overlap::Sent(
+                                        job,
+                                        SentRequest {
+                                            request_id,
+                                            deadline: written_at + request_timeout,
+                                        },
+                                    );
+                                }
+                                Err(error) => {
+                                    *overlap = Overlap::WriteFailed {
+                                        job,
+                                        started: error.transferred > 0,
+                                    };
+                                    return Err(error.source);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            tokio::time::timeout_at(pending.deadline.into(), waited).await
+        };
+        let error = match outcome {
+            Ok(Ok(())) => {
+                if let WorkerSlot::Running(worker) = &mut self.inner {
+                    worker.state = if matches!(overlap, Overlap::Sent(..)) {
+                        WorkerState::Busy
+                    } else {
+                        WorkerState::Ready
+                    };
+                }
+                return (Ok(()), overlap);
+            }
+            Ok(Err(error)) => {
+                PhpWorkerError::Request(format!("cleanup after response failed: {error}"))
+            }
+            Err(_) => PhpWorkerError::ExecutionTimeout(format!(
+                "cleanup after response did not finish within {} ms",
+                self.timeouts.request.as_millis()
+            )),
+        };
+        fail_worker(&mut self.inner, &error.to_string()).await;
+        (Err(error), overlap)
+    }
+
+    /// Reads the response to a request written by
+    /// [`Self::finish_cleanup_overlapping`].
+    pub(crate) async fn receive_overlapped(
+        &mut self,
+        sent: SentRequest,
+    ) -> Result<Begun, PhpWorkerError> {
+        self.receive_response(sent).await
     }
 
     pub async fn shutdown(&mut self) -> Result<(), PhpWorkerError> {
@@ -930,6 +1245,15 @@ struct IdleWorker {
     slot: usize,
     generation: u64,
     mailbox: mpsc::Sender<WorkerCommand>,
+    /// Set while the generation is still cleaning up after a response sent
+    /// before cleanup (`php.respond_before_cleanup`); cleared when it is done.
+    cleaning: Arc<AtomicBool>,
+}
+
+impl IdleWorker {
+    fn is_cleaning(&self) -> bool {
+        self.cleaning.load(Ordering::Relaxed)
+    }
 }
 
 enum GenerationOutcome {
@@ -1088,6 +1412,10 @@ impl PhpWorkerPool {
 
     pub fn max_worker_age(&self) -> Option<Duration> {
         self.shared.config.max_worker_age
+    }
+
+    pub fn respond_before_cleanup(&self) -> bool {
+        self.shared.config.worker.respond_before_cleanup
     }
 
     pub fn pids(&self) -> Vec<u32> {
@@ -1742,10 +2070,12 @@ async fn run_worker_generation(
     ) {
         shared.release_recycle(slot);
     }
+    let cleaning = Arc::new(AtomicBool::new(false));
     let idle = || IdleWorker {
         slot,
         generation,
         mailbox: worker_tx.clone(),
+        cleaning: Arc::clone(&cleaning),
     };
     if idle_tx.send(idle()).await.is_err() {
         let result = worker.shutdown().await;
@@ -1761,27 +2091,172 @@ async fn run_worker_generation(
         .config
         .max_worker_age
         .map(|maximum| (spawned_at + maximum, WorkerSpawnReason::MaxAge));
+    // A job taken while the previous request cleaned up, and its request if
+    // that was already written to PHP.
+    let mut carried: Option<(PhpJob, Option<SentRequest>)> = None;
     loop {
-        let command = tokio::select! {
-            command = worker_rx.recv() => command,
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    None
-                } else {
+        let (job, sent) = if let Some(carried) = carried.take() {
+            carried
+        } else {
+            let command = tokio::select! {
+                command = worker_rx.recv() => command,
+                // An idle worker that dies is found now, not on the job sent
+                // to it next. Dispatch takes the most recently idle worker
+                // first, so under light traffic a dead one at the back of the
+                // stash could otherwise wait unnoticed indefinitely.
+                error = worker.exited_while_idle() => {
+                    requeue_unsent(&mut worker_rx, &shared);
+                    return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                }
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        None
+                    } else {
+                        continue;
+                    }
+                }
+                _ = async {
+                    match next_recycle_check {
+                        Some((deadline, _)) => tokio::time::sleep_until(deadline.into()).await,
+                        None => pending::<()>().await,
+                    }
+                } => {
+                    let Some((_, reason)) = next_recycle_check else {
+                        continue;
+                    };
+                    if shared.try_acquire_recycle(slot) {
+                        shared.mark_recycling(slot, generation);
+                        worker_rx.close();
+                        let outcome = drain_and_stop_generation(
+                            slot,
+                            generation,
+                            &mut worker,
+                            &mut worker_rx,
+                            &shared,
+                            Some(reason),
+                            spawned_at,
+                        ).await;
+                        return GenerationExit { slot, generation, idle_tx, outcome };
+                    }
+                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
                     continue;
                 }
-            }
-            _ = async {
-                match next_recycle_check {
-                    Some((deadline, _)) => tokio::time::sleep_until(deadline.into()).await,
-                    None => pending::<()>().await,
-                }
-            } => {
-                let Some((_, reason)) = next_recycle_check else {
-                    continue;
+            };
+            let Some(command) = command else {
+                worker_rx.close();
+                let outcome = drain_and_stop_generation(
+                    slot,
+                    generation,
+                    &mut worker,
+                    &mut worker_rx,
+                    &shared,
+                    None,
+                    spawned_at,
+                )
+                .await;
+                return GenerationExit {
+                    slot,
+                    generation,
+                    idle_tx,
+                    outcome,
                 };
-                if shared.try_acquire_recycle(slot) {
-                    shared.mark_recycling(slot, generation);
+            };
+            let WorkerCommand::Job(job) = command;
+            (job, None)
+        };
+        if sent.is_none() && job.response_tx.is_closed() {
+            if idle_tx.send(idle()).await.is_err() {
+                break;
+            }
+            continue;
+        }
+        shared.mark_busy(slot, generation);
+        let result = match sent {
+            None => worker.begin(&job.request).await,
+            Some(sent) => worker.receive_overlapped(sent).await,
+        };
+        match result {
+            Ok(begun) => {
+                let request_count = shared.record_success(slot, generation, spawned_at);
+                let _ = job.response_tx.send(Ok(begun.response));
+                let recycle_reason = recycle_due(&shared, request_count, spawned_at);
+                if let Some(pending) = begun.pending_cleanup {
+                    // The client has its response and PHP is cleaning
+                    // up. Offer this generation for the next job now,
+                    // so the dispatcher's round trip overlaps the
+                    // cleanup instead of following it. A job it sends
+                    // waits in the mailbox and is written to PHP only
+                    // after CLEANUP_DONE; if cleanup fails it was never
+                    // sent and goes back to the queue.
+                    cleaning.store(true, Ordering::Relaxed);
+                    let offered = recycle_reason.is_none()
+                        && !*shutdown_rx.borrow()
+                        && idle_tx.try_send(idle()).is_ok();
+                    if !offered {
+                        cleaning.store(false, Ordering::Relaxed);
+                        if let Err(error) = worker.finish_cleanup(pending).await {
+                            return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                        }
+                    } else {
+                        // The request of a job that arrives now is
+                        // written while PHP cleans up, so PHP reads it
+                        // as soon as it reports CLEANUP_DONE.
+                        let next = async {
+                            loop {
+                                match worker_rx.recv().await {
+                                    Some(WorkerCommand::Job(job))
+                                        if job.response_tx.is_closed() =>
+                                    {
+                                        // That used the capability;
+                                        // offer the generation again.
+                                        if idle_tx.send(idle()).await.is_err() {
+                                            return None;
+                                        }
+                                    }
+                                    Some(WorkerCommand::Job(job)) => return Some(job),
+                                    None => return None,
+                                }
+                            }
+                        };
+                        let (cleanup, overlap) = worker
+                            .finish_cleanup_overlapping(pending, next, |job: &PhpJob| &job.request)
+                            .await;
+                        cleaning.store(false, Ordering::Relaxed);
+                        match (cleanup, overlap) {
+                            (Ok(()), Overlap::Nothing) => {
+                                shared.mark_ready_after_job(slot, generation);
+                            }
+                            (Ok(()), Overlap::Held(job)) => carried = Some((job, None)),
+                            (Ok(()), Overlap::Sent(job, sent)) => {
+                                carried = Some((job, Some(sent)));
+                            }
+                            (Ok(()), Overlap::WriteFailed { .. }) => {
+                                unreachable!("a failed write ends the cleanup wait with an error")
+                            }
+                            (Err(error), overlap) => {
+                                match overlap {
+                                    Overlap::Nothing => {}
+                                    Overlap::Held(job)
+                                    | Overlap::WriteFailed {
+                                        job,
+                                        started: false,
+                                    } => requeue_job(&shared, job),
+                                    Overlap::Sent(job, _)
+                                    | Overlap::WriteFailed { job, started: true } => {
+                                        // Possibly read by PHP: never sent again.
+                                        let _ = job.response_tx.send(Err(PoolJobError::Worker(
+                                            format!("worker failed before answering: {error}"),
+                                        )));
+                                    }
+                                }
+                                requeue_unsent(&mut worker_rx, &shared);
+                                return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if *shutdown_rx.borrow() {
                     worker_rx.close();
                     let outcome = drain_and_stop_generation(
                         slot,
@@ -1789,128 +2264,61 @@ async fn run_worker_generation(
                         &mut worker,
                         &mut worker_rx,
                         &shared,
-                        Some(reason),
+                        None,
                         spawned_at,
-                    ).await;
-                    return GenerationExit { slot, generation, idle_tx, outcome };
+                    )
+                    .await;
+                    return GenerationExit {
+                        slot,
+                        generation,
+                        idle_tx,
+                        outcome,
+                    };
                 }
-                next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
-                continue;
-            }
-        };
-        let Some(command) = command else {
-            worker_rx.close();
-            let outcome = drain_and_stop_generation(
-                slot,
-                generation,
-                &mut worker,
-                &mut worker_rx,
-                &shared,
-                None,
-                spawned_at,
-            )
-            .await;
-            return GenerationExit {
-                slot,
-                generation,
-                idle_tx,
-                outcome,
-            };
-        };
-        match command {
-            WorkerCommand::Job(job) => {
-                if job.response_tx.is_closed() {
-                    if idle_tx.send(idle()).await.is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                shared.mark_busy(slot, generation);
-                match worker.execute(&job.request).await {
-                    Ok(response) => {
-                        let request_count = shared.record_success(slot, generation, spawned_at);
-                        let _ = job.response_tx.send(Ok(response));
-                        if *shutdown_rx.borrow() {
-                            worker_rx.close();
-                            let outcome = drain_and_stop_generation(
-                                slot,
-                                generation,
-                                &mut worker,
-                                &mut worker_rx,
-                                &shared,
-                                None,
-                                spawned_at,
-                            )
-                            .await;
-                            return GenerationExit {
-                                slot,
-                                generation,
-                                idle_tx,
-                                outcome,
-                            };
-                        }
-                        let recycle_reason = if shared
-                            .config
-                            .max_requests
-                            .is_some_and(|maximum| request_count >= maximum)
-                        {
-                            Some(WorkerSpawnReason::MaxRequests)
-                        } else if shared
-                            .config
-                            .max_worker_age
-                            .is_some_and(|maximum| spawned_at.elapsed() >= maximum)
-                        {
-                            Some(WorkerSpawnReason::MaxAge)
-                        } else {
-                            None
-                        };
-                        if let Some(reason) = recycle_reason {
-                            if shared.try_acquire_recycle(slot) {
-                                shared.mark_recycling(slot, generation);
-                                worker_rx.close();
-                                let outcome = drain_and_stop_generation(
-                                    slot,
-                                    generation,
-                                    &mut worker,
-                                    &mut worker_rx,
-                                    &shared,
-                                    Some(reason),
-                                    spawned_at,
-                                )
-                                .await;
-                                return GenerationExit {
-                                    slot,
-                                    generation,
-                                    idle_tx,
-                                    outcome,
-                                };
-                            }
-                            next_recycle_check =
-                                Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
-                        }
-                        shared.mark_ready_after_job(slot, generation);
-                        if idle_tx.send(idle()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        if let Some(job) = redispatch_not_started(&shared, &error, job) {
-                            let _ = job.response_tx.send(Err(job_error(&error, message)));
-                        }
-                        shared.mark_unavailable(slot, generation);
-                        errln!(
-                            "PHP worker pool {} slot {slot} generation {generation} became unavailable: {error}",
-                            shared.config.label
-                        );
+                if let Some(reason) = recycle_reason {
+                    if shared.try_acquire_recycle(slot) {
+                        shared.mark_recycling(slot, generation);
+                        worker_rx.close();
+                        let outcome = drain_and_stop_generation(
+                            slot,
+                            generation,
+                            &mut worker,
+                            &mut worker_rx,
+                            &shared,
+                            Some(reason),
+                            spawned_at,
+                        )
+                        .await;
                         return GenerationExit {
                             slot,
                             generation,
                             idle_tx,
-                            outcome: classify_generation_exit(&error),
+                            outcome,
                         };
                     }
+                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
                 }
+                shared.mark_ready_after_job(slot, generation);
+                if idle_tx.send(idle()).await.is_err() {
+                    break;
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if let Some(job) = redispatch_not_started(&shared, &error, job) {
+                    let _ = job.response_tx.send(Err(job_error(&error, message)));
+                }
+                shared.mark_unavailable(slot, generation);
+                errln!(
+                    "PHP worker pool {} slot {slot} generation {generation} became unavailable: {error}",
+                    shared.config.label
+                );
+                return GenerationExit {
+                    slot,
+                    generation,
+                    idle_tx,
+                    outcome: classify_generation_exit(&error),
+                };
             }
         }
     }
@@ -1921,6 +2329,110 @@ async fn run_worker_generation(
         generation,
         idle_tx,
         outcome: GenerationOutcome::Stopped(result),
+    }
+}
+
+/// Maps a failed transaction onto what its client is told.
+///
+/// Mirrors `classify_generation_exit`: the same distinction that decides the
+/// slot's recovery policy also decides which response the client receives, so
+/// the two can never disagree about what happened.
+fn job_error(error: &PhpWorkerError, message: String) -> PoolJobError {
+    match error {
+        PhpWorkerError::ExecutionTimeout(_) => PoolJobError::ExecutionTimeout(message),
+        _ => PoolJobError::Worker(message),
+    }
+}
+
+/// Whether a generation that has just served `request_count` requests is due
+/// for a planned recycle.
+fn recycle_due(
+    shared: &PoolShared,
+    request_count: u64,
+    spawned_at: Instant,
+) -> Option<WorkerSpawnReason> {
+    if shared
+        .config
+        .max_requests
+        .is_some_and(|maximum| request_count >= maximum)
+    {
+        Some(WorkerSpawnReason::MaxRequests)
+    } else if shared
+        .config
+        .max_worker_age
+        .is_some_and(|maximum| spawned_at.elapsed() >= maximum)
+    {
+        Some(WorkerSpawnReason::MaxAge)
+    } else {
+        None
+    }
+}
+
+/// Puts back the job a generation was given while it cleaned up, after that
+/// cleanup failed. The job only ever sat in the mailbox: nothing was written
+/// to PHP, so this is a closed mailbox in effect, the first of the provably
+/// safe redispatch cases, and it does not count against the job's
+/// redispatch allowance. Only a full or closed queue fails it.
+fn requeue_unsent(worker_rx: &mut mpsc::Receiver<WorkerCommand>, shared: &PoolShared) {
+    worker_rx.close();
+    while let Ok(WorkerCommand::Job(job)) = worker_rx.try_recv() {
+        requeue_job(shared, job);
+    }
+}
+
+/// Queues a job PHP never received again, or fails it as unavailable when
+/// the queue cannot take it.
+fn requeue_job(shared: &PoolShared, job: PhpJob) {
+    if job.response_tx.is_closed() {
+        return;
+    }
+    let returned = match shared.jobs_tx.get() {
+        Some(jobs_tx) => match jobs_tx.try_send(job) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(job) | mpsc::error::TrySendError::Closed(job)) => {
+                job
+            }
+        },
+        None => job,
+    };
+    let _ = returned.response_tx.send(Err(PoolJobError::Unavailable));
+}
+
+/// Retires a generation whose cleanup failed after its response was sent.
+/// The job is already answered, so unlike a failed request nothing is failed
+/// or dispatched again.
+fn cleanup_failed(
+    slot: usize,
+    generation: u64,
+    idle_tx: mpsc::Sender<IdleWorker>,
+    shared: &PoolShared,
+    error: &PhpWorkerError,
+) -> GenerationExit {
+    shared.mark_unavailable(slot, generation);
+    errln!(
+        "PHP worker pool {} slot {slot} generation {generation} became unavailable: {error}",
+        shared.config.label
+    );
+    GenerationExit {
+        slot,
+        generation,
+        idle_tx,
+        outcome: classify_generation_exit(error),
+    }
+}
+
+/// Maps a failed transaction onto the recovery policy its slot receives.
+///
+/// An execution timeout is the application's fault; every other failure is
+/// evidence about the slot itself. Only the latter may move a slot along the
+/// backoff ladder, because that ladder exists to stop a slot that cannot start
+/// from spawning in a tight loop.
+fn classify_generation_exit(error: &PhpWorkerError) -> GenerationOutcome {
+    match error {
+        PhpWorkerError::ExecutionTimeout(message) => {
+            GenerationOutcome::ExecutionTimeout(message.clone())
+        }
+        other => GenerationOutcome::Failed(other.to_string()),
     }
 }
 
@@ -1936,33 +2448,6 @@ async fn run_worker_generation(
 ///
 /// Returns the job when it must be failed instead, and `None` when it has been
 /// queued again or its client has already disconnected.
-/// Maps a failed transaction onto the recovery policy its slot receives.
-///
-/// An execution timeout is the application's fault; every other failure is
-/// evidence about the slot itself. Only the latter may move a slot along the
-/// backoff ladder, because that ladder exists to stop a slot that cannot start
-/// from spawning in a tight loop.
-/// Maps a failed transaction onto what its client is told.
-///
-/// Mirrors `classify_generation_exit`: the same distinction that decides the
-/// slot's recovery policy also decides which response the client receives, so
-/// the two can never disagree about what happened.
-fn job_error(error: &PhpWorkerError, message: String) -> PoolJobError {
-    match error {
-        PhpWorkerError::ExecutionTimeout(_) => PoolJobError::ExecutionTimeout(message),
-        _ => PoolJobError::Worker(message),
-    }
-}
-
-fn classify_generation_exit(error: &PhpWorkerError) -> GenerationOutcome {
-    match error {
-        PhpWorkerError::ExecutionTimeout(message) => {
-            GenerationOutcome::ExecutionTimeout(message.clone())
-        }
-        other => GenerationOutcome::Failed(other.to_string()),
-    }
-}
-
 fn redispatch_not_started(
     shared: &PoolShared,
     error: &PhpWorkerError,
@@ -2002,10 +2487,16 @@ async fn drain_and_stop_generation(
             continue;
         }
         shared.mark_busy(slot, generation);
-        match worker.execute(&job.request).await {
-            Ok(response) => {
+        match worker.begin(&job.request).await {
+            Ok(begun) => {
                 shared.record_success(slot, generation, spawned_at);
-                let _ = job.response_tx.send(Ok(response));
+                let _ = job.response_tx.send(Ok(begun.response));
+                if let Some(pending) = begun.pending_cleanup
+                    && let Err(error) = worker.finish_cleanup(pending).await
+                {
+                    shared.mark_unavailable(slot, generation);
+                    return classify_generation_exit(&error);
+                }
             }
             Err(error) => {
                 let message = error.to_string();
@@ -2495,14 +2986,23 @@ fn stash_idle(stash: &mut VecDeque<IdleWorker>, published: IdleWorker, workers: 
     );
 }
 
-/// Returns the next capability whose generation can still receive a job.
+/// Returns the capability the next job goes to, discarding those whose
+/// generation can no longer receive one.
+///
+/// The most recently published one wins. Under light load that keeps sending
+/// work to the same worker, whose code and data are still in the CPU caches,
+/// and leaves the others idle; at one connection on four workers this
+/// measured 10 to 20% more Laravel requests per second than taking the
+/// oldest. A generation still cleaning up is passed over while a finished one
+/// is available, so a slow cleanup never holds a job another worker could
+/// start now.
 fn take_idle(stash: &mut VecDeque<IdleWorker>) -> Option<IdleWorker> {
-    while let Some(idle_worker) = stash.pop_front() {
-        if !idle_worker.mailbox.is_closed() {
-            return Some(idle_worker);
-        }
-    }
-    None
+    stash.retain(|idle_worker| !idle_worker.mailbox.is_closed());
+    let index = stash
+        .iter()
+        .rposition(|idle_worker| !idle_worker.is_cleaning())
+        .or_else(|| stash.len().checked_sub(1))?;
+    stash.remove(index)
 }
 
 async fn dispatcher_task(
@@ -3057,6 +3557,7 @@ mod tests {
                 ("HAMSTER_LARAVEL_PATH".to_owned(), "/srv/app".to_owned()),
                 ("DB_PASSWORD".to_owned(), "hunter2".to_owned()),
             ]),
+            respond_before_cleanup: false,
         };
 
         let rendered = format!("{config:?}");
@@ -3096,6 +3597,7 @@ mod tests {
                 slot: 0,
                 generation: 1,
                 mailbox: worker_tx,
+                cleaning: Arc::default(),
             })
             .await
             .unwrap();
@@ -3160,6 +3662,7 @@ mod tests {
                     slot: 0,
                     generation,
                     mailbox: worker_tx,
+                    cleaning: Arc::default(),
                 }),
             )
             .await
@@ -3173,6 +3676,7 @@ mod tests {
                 slot: 0,
                 generation: 6,
                 mailbox: worker_tx,
+                cleaning: Arc::default(),
             })
             .await
             .unwrap();
@@ -3233,7 +3737,32 @@ mod tests {
             slot,
             generation,
             mailbox,
+            cleaning: Arc::default(),
         }
+    }
+
+    #[test]
+    fn take_idle_prefers_the_newest_finished_capability() {
+        let mut receivers = Vec::new();
+        let mut live = |slot: usize, cleaning: bool| {
+            let (mailbox, receiver) = mpsc::channel(1);
+            receivers.push(receiver);
+            IdleWorker {
+                slot,
+                generation: 1,
+                mailbox,
+                cleaning: Arc::new(AtomicBool::new(cleaning)),
+            }
+        };
+        let capabilities = [live(0, false), live(1, false), live(2, true)];
+        let mut stash = VecDeque::from(capabilities);
+        // Slot 2 is newest but still cleaning; slot 1 is the newest finished.
+        assert_eq!(take_idle(&mut stash).unwrap().slot, 1);
+        assert_eq!(take_idle(&mut stash).unwrap().slot, 0);
+        // Only a cleaning generation is left: it still gets the job, which
+        // waits in its mailbox until the cleanup is done.
+        assert_eq!(take_idle(&mut stash).unwrap().slot, 2);
+        assert!(take_idle(&mut stash).is_none());
     }
 
     #[tokio::test]
@@ -3250,6 +3779,7 @@ mod tests {
             slot: 2,
             generation: 7,
             mailbox: live_mailbox,
+            cleaning: Arc::default(),
         });
 
         let taken = take_idle(&mut stash).expect("the live capability must survive");
@@ -3450,6 +3980,42 @@ mod tests {
         worker.shutdown().await.unwrap();
         assert_eq!(worker.state(), WorkerState::Stopped);
         assert_eq!(worker.pid(), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires repository php/8.5/php"]
+    async fn only_the_option_tells_a_worker_it_may_respond_before_cleanup() {
+        // The variable in php.env (which configuration also refuses) or in
+        // Hamster's own environment must not reach the child by itself.
+        let mut config = fixture("worker.php");
+        config
+            .env
+            .insert(RESPOND_BEFORE_CLEANUP_ENV.to_owned(), "1".to_owned());
+        let mut worker = PhpWorker::new(config.clone());
+        worker.start().await.unwrap();
+        let mode = worker
+            .execute(&request("GET", "/early-mode", "", Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(mode.body, b"unset");
+        worker.shutdown().await.unwrap();
+
+        config.respond_before_cleanup = true;
+        let mut worker = PhpWorker::new(config);
+        worker.start().await.unwrap();
+        let mode = worker
+            .execute(&request("GET", "/early-mode", "", Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(mode.body, b"set");
+        // execute() waits for CLEANUP_DONE, so the worker is ready after it.
+        let early = worker
+            .execute(&request("GET", "/early", "ms=10", Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(early.body, b"early");
+        assert_eq!(worker.state(), WorkerState::Ready);
+        worker.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -3810,5 +4376,44 @@ mod parent_death {
             return Err(io::Error::from_raw_os_error(ESRCH));
         }
         Ok(())
+    }
+}
+
+/// Linux gives a pipe 64 KiB. A response frame larger than that cannot be
+/// written in one go: the worker blocks until Hamster has read the first
+/// part, and each round costs two wake-ups. An 81 KB Laravel page spent
+/// about 100 µs in that write at one connection, more than the rest of the
+/// encoding together. The worker's stdout is raised to
+/// [`pipe_capacity::BYTES`] so most pages leave PHP in one `write`.
+///
+/// Best effort: an unprivileged user past `/proc/sys/fs/pipe-user-pages-soft`
+/// gets `EPERM`, and the pipe keeps its default size. The size is kept small
+/// because the kernel charges it to the user whether or not it is used.
+#[cfg(target_os = "linux")]
+mod pipe_capacity {
+    use std::{ffi::c_int, os::fd::AsRawFd};
+
+    pub(super) const BYTES: c_int = 256 * 1024;
+    const F_SETPIPE_SZ: c_int = 1031;
+
+    unsafe extern "C" {
+        fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    }
+
+    pub(super) fn grow(pipe: &impl AsRawFd) -> Option<usize> {
+        // SAFETY: `fcntl` on a descriptor this process owns, with an integer
+        // argument; on failure it returns -1 and changes nothing.
+        let capacity = unsafe { fcntl(pipe.as_raw_fd(), F_SETPIPE_SZ, BYTES) };
+        usize::try_from(capacity).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn grows_a_pipe_to_at_least_the_requested_size() {
+            let (reader, _writer) = std::io::pipe().expect("pipe");
+            let capacity = super::grow(&reader).expect("F_SETPIPE_SZ");
+            assert!(capacity >= super::BYTES as usize, "{capacity}");
+        }
     }
 }

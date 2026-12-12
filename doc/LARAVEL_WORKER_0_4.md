@@ -84,6 +84,20 @@ opened `php://stdout` cannot contaminate protocol frames. Bootstrap still needs
 stdout for Symfony Console; ordinary bootstrap output is buffered and any
 direct write is rejected by Rust's READY decoder.
 
+### Opt-in: respond before cleanup
+
+With `php.respond_before_cleanup = true` (default false) the order above
+changes in one place: the response is written as `RESPONSE_BEFORE_CLEANUP` when
+Octane produces it, and the steps from kernel terminate to upload deletion run
+after the client already has it. The worker then sends `CLEANUP_DONE`, and Rust
+keeps the generation busy until that frame arrives, so request isolation is
+unchanged. What changes is the failure case: an error during cleanup no longer
+turns the answer into a 502, because the answer is already gone. The generation
+is still retired and replaced, and the request is still never replayed. This is
+the order FrankenPHP's Octane worker uses. The protocol is in
+`doc/PHP_WORKER.md`; the measured effect is in `doc/BENCHMARKS.md`
+(2026-12-12, "Laravel: respond before cleanup").
+
 After READY, direct writes to the closed `STDOUT` constant raise `TypeError`;
 application code must use Laravel logging or stderr. Opening `php://stdout`
 again yields the null sink, not the protocol descriptor.
@@ -145,7 +159,13 @@ Protocol v1 still limits HTTP request bodies to 1 MiB and complete frames to
 ## Tests
 
 - `laravel_request_test.php`: 41 framework-independent reconstruction checks.
-- `laravel_octane_client_test.php`: 10 response staging/commit checks.
+- `laravel_octane_client_test.php`: 21 response staging/commit checks,
+  including the early response, the refusal to report cleanup before it
+  completed, and an error after an early response writing nothing more.
+- `pms_responds_before_cleanup_and_still_isolates_requests_when_configured`
+  runs 20 authenticated/anonymous pairs on one worker with the option on, then
+  injects a cleanup failure: the client gets 200, the request ran once, and the
+  generation is replaced.
 - `laravel_stdout_test.php`: 4 descriptor-isolation checks.
 - `laravel_lifecycle_test.php`: 19 generic adversarial checks on one real
   Octane worker, plus two JWT parser and four real session/auth checks when PMS

@@ -16,6 +16,11 @@ const REQUEST: u8 = 2;
 const RESPONSE: u8 = 3;
 const SHUTDOWN: u8 = 4;
 const SHUTDOWN_ACK: u8 = 5;
+/// A RESPONSE sent before the worker's per-request cleanup has run. Accepted
+/// only from a pool configured with `respond_before_cleanup`; the worker stays
+/// busy until the matching [`CLEANUP_DONE`].
+const RESPONSE_BEFORE_CLEANUP: u8 = 6;
+const CLEANUP_DONE: u8 = 7;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
@@ -260,6 +265,11 @@ impl RequestFrame<'_> {
     fn parts(&self) -> [&[u8]; 2] {
         [&self.head, self.body]
     }
+
+    /// Bytes this frame puts on the pipe, length prefix included.
+    pub(crate) fn wire_len(&self) -> usize {
+        self.head.len() + self.body.len()
+    }
 }
 
 pub(crate) fn encode_request_frame(
@@ -364,9 +374,53 @@ fn push_endpoint(output: &mut Vec<u8>, endpoint: SocketAddr) {
     push_u16(output, endpoint.port());
 }
 
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn decode_response(payload: &[u8]) -> Result<WorkerResponse, ProtocolError> {
     let mut decoder = Decoder::new(payload);
     decoder.expect_kind(RESPONSE, "RESPONSE")?;
+    decode_response_fields(decoder)
+}
+
+/// Whether the worker has finished its own work for the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResponseCommit {
+    /// An ordinary RESPONSE: the worker may take the next request.
+    Complete,
+    /// RESPONSE_BEFORE_CLEANUP: the response is final, but the worker is busy
+    /// until it sends CLEANUP_DONE for the same request.
+    CleanupPending,
+}
+
+/// Decodes a RESPONSE, or with `allow_before_cleanup` also a
+/// RESPONSE_BEFORE_CLEANUP. A worker that sends the early kind without the
+/// pool asking for it is a protocol error, so the opt-in cannot be turned on
+/// from the PHP side alone.
+pub(crate) fn decode_response_commit(
+    payload: &[u8],
+    allow_before_cleanup: bool,
+) -> Result<(WorkerResponse, ResponseCommit), ProtocolError> {
+    let mut decoder = Decoder::new(payload);
+    if allow_before_cleanup && payload.first() == Some(&RESPONSE_BEFORE_CLEANUP) {
+        decoder.expect_kind(RESPONSE_BEFORE_CLEANUP, "RESPONSE_BEFORE_CLEANUP")?;
+        return Ok((
+            decode_response_fields(decoder)?,
+            ResponseCommit::CleanupPending,
+        ));
+    }
+    decoder.expect_kind(RESPONSE, "RESPONSE")?;
+    Ok((decode_response_fields(decoder)?, ResponseCommit::Complete))
+}
+
+/// Decodes CLEANUP_DONE and returns the request ID it closes.
+pub(crate) fn decode_cleanup_done(payload: &[u8]) -> Result<u64, ProtocolError> {
+    let mut decoder = Decoder::new(payload);
+    decoder.expect_kind(CLEANUP_DONE, "CLEANUP_DONE")?;
+    let request_id = decoder.u64()?;
+    decoder.finish()?;
+    Ok(request_id)
+}
+
+fn decode_response_fields(mut decoder: Decoder<'_>) -> Result<WorkerResponse, ProtocolError> {
     let request_id = decoder.u64()?;
     let status = decoder.u16()?;
     let header_count = decoder.u16()? as usize;
@@ -684,6 +738,48 @@ mod tests {
         response.push(b'd');
         response.push(0);
         assert!(decode_response(&response).is_err());
+    }
+
+    fn response_payload(kind: u8, id: u64) -> Vec<u8> {
+        let mut response = vec![kind];
+        push_u64(&mut response, id);
+        push_u16(&mut response, 200);
+        push_u16(&mut response, 0);
+        push_u32(&mut response, 2);
+        response.extend_from_slice(b"ok");
+        response
+    }
+
+    #[test]
+    fn response_before_cleanup_is_accepted_only_when_the_pool_asked_for_it() {
+        let early = response_payload(RESPONSE_BEFORE_CLEANUP, 9);
+        let (response, commit) = decode_response_commit(&early, true).unwrap();
+        assert_eq!(
+            (response.request_id, commit),
+            (9, ResponseCommit::CleanupPending)
+        );
+        assert_eq!(response.body, b"ok");
+        assert!(decode_response_commit(&early, false).is_err());
+        assert!(decode_response(&early).is_err());
+
+        let ordinary = response_payload(RESPONSE, 9);
+        for allowed in [false, true] {
+            assert_eq!(
+                decode_response_commit(&ordinary, allowed).unwrap().1,
+                ResponseCommit::Complete
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_done_carries_exactly_one_request_id() {
+        let mut done = vec![CLEANUP_DONE];
+        push_u64(&mut done, 42);
+        assert_eq!(decode_cleanup_done(&done).unwrap(), 42);
+        assert!(decode_cleanup_done(&done[..5]).is_err());
+        done.push(0);
+        assert!(decode_cleanup_done(&done).is_err());
+        assert!(decode_cleanup_done(&response_payload(RESPONSE, 42)).is_err());
     }
 
     #[tokio::test]

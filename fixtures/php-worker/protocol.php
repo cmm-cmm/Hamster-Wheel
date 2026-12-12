@@ -10,6 +10,11 @@ const HAMSTER_REQUEST = 2;
 const HAMSTER_RESPONSE = 3;
 const HAMSTER_SHUTDOWN = 4;
 const HAMSTER_SHUTDOWN_ACK = 5;
+// Only when the server set HAMSTER_RESPOND_BEFORE_CLEANUP=1: a response sent
+// before the request's cleanup, then CLEANUP_DONE once the cleanup succeeded.
+// The server keeps the worker busy in between and rejects both kinds otherwise.
+const HAMSTER_RESPONSE_BEFORE_CLEANUP = 6;
+const HAMSTER_CLEANUP_DONE = 7;
 
 /** @return resource */
 function hamster_open_worker_stdin()
@@ -101,28 +106,57 @@ function hamster_write_frame($stream, string $payload): void
     if ($length < 1 || $length > HAMSTER_MAX_FRAME) {
         throw new RuntimeException("invalid output frame length {$length}");
     }
-    hamster_write_all($stream, pack('N', $length) . $payload);
+    if ($length < HAMSTER_SPLIT_WRITE_BYTES) {
+        hamster_write_all($stream, pack('N', $length) . $payload);
+        return;
+    }
+    // Prepending the prefix would copy the whole payload; a second write is
+    // cheaper for a large frame. Rust reads the prefix on its own anyway.
+    hamster_write_all($stream, pack('N', $length));
+    hamster_write_all($stream, $payload);
+}
+
+/** Frames this large are written as prefix and payload, without a copy. */
+const HAMSTER_SPLIT_WRITE_BYTES = 32 * 1024;
+
+// The integer readers unpack at an offset rather than through
+// hamster_take(): a request has a few dozen fields and the substring each
+// one made was a measurable part of decoding.
+function hamster_need(string $bytes, int $offset, int $length): void
+{
+    if ($offset + $length > strlen($bytes)) {
+        throw new RuntimeException("truncated payload at {$offset}");
+    }
 }
 
 function hamster_u16(string $bytes, int &$offset): int
 {
-    return unpack('nvalue', hamster_take($bytes, $offset, 2))['value'];
+    hamster_need($bytes, $offset, 2);
+    $value = unpack('n', $bytes, $offset)[1];
+    $offset += 2;
+    return $value;
 }
 
 function hamster_u8(string $bytes, int &$offset): int
 {
-    return ord(hamster_take($bytes, $offset, 1));
+    hamster_need($bytes, $offset, 1);
+    return ord($bytes[$offset++]);
 }
 
 function hamster_u32(string $bytes, int &$offset): int
 {
-    return unpack('Nvalue', hamster_take($bytes, $offset, 4))['value'];
+    hamster_need($bytes, $offset, 4);
+    $value = unpack('N', $bytes, $offset)[1];
+    $offset += 4;
+    return $value;
 }
 
 function hamster_u64(string $bytes, int &$offset): int
 {
-    $parts = unpack('Nhigh/Nlow', hamster_take($bytes, $offset, 8));
-    return ($parts['high'] << 32) | $parts['low'];
+    hamster_need($bytes, $offset, 8);
+    $parts = unpack('N2', $bytes, $offset);
+    $offset += 8;
+    return ($parts[1] << 32) | $parts[2];
 }
 
 function hamster_take(string $bytes, int &$offset, int $length): string
@@ -258,7 +292,43 @@ function hamster_encode_response(array $response): string
     foreach ($headers as [$name, $value]) {
         $payload .= hamster_pack_bytes_u16($name) . hamster_pack_bytes_u32($value);
     }
-    return $payload . hamster_pack_bytes_u32($response['body'] ?? '');
+    $body = $response['body'] ?? '';
+    $length = hamster_pack_u32(strlen($body));
+    // One interpolation sizes the result once, so a large body is copied once.
+    return "{$payload}{$length}{$body}";
+}
+
+/** Whether the server allows a response before the request's cleanup. */
+function hamster_respond_before_cleanup(): bool
+{
+    return getenv('HAMSTER_RESPOND_BEFORE_CLEANUP') === '1';
+}
+
+/** Turns an encoded RESPONSE into a RESPONSE_BEFORE_CLEANUP with the same fields. */
+function hamster_before_cleanup(string $responsePayload): string
+{
+    if ($responsePayload === '' || ord($responsePayload[0]) !== HAMSTER_RESPONSE) {
+        throw new RuntimeException('only a RESPONSE frame can be sent before cleanup');
+    }
+    $responsePayload[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
+    return $responsePayload;
+}
+
+/**
+ * hamster_before_cleanup() for a frame the caller no longer needs as a
+ * RESPONSE: changes the kind byte in place instead of copying the body.
+ */
+function hamster_before_cleanup_in_place(string &$responsePayload): void
+{
+    if ($responsePayload === '' || ord($responsePayload[0]) !== HAMSTER_RESPONSE) {
+        throw new RuntimeException('only a RESPONSE frame can be sent before cleanup');
+    }
+    $responsePayload[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
+}
+
+function hamster_send_cleanup_done($stdout, int $id): void
+{
+    hamster_write_frame($stdout, chr(HAMSTER_CLEANUP_DONE) . hamster_pack_u64($id));
 }
 
 function hamster_send_ready($stdout): void

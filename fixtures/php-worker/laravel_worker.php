@@ -9,6 +9,8 @@ declare(strict_types=1);
  * protocol framing, request reconstruction, upload temporaries and the final
  * external-resource boundary. The response remains staged until every cleanup
  * step succeeds, so Rust cannot redispatch work to a contaminated generation.
+ * With php.respond_before_cleanup the response goes out first and the same
+ * guarantee is kept by CLEANUP_DONE instead (see laravel_octane_client.php).
  *
  * HAMSTER_LARAVEL_PATH is required. The application must require
  * laravel/octane and retain Octane's default lifecycle listeners.
@@ -65,7 +67,7 @@ if (! class_exists(Worker::class)) {
 require __DIR__ . '/laravel_lifecycle.php';
 require __DIR__ . '/laravel_octane_client.php';
 
-$client = new HamsterOctaneClient($stdout);
+$client = new HamsterOctaneClient($stdout, hamster_respond_before_cleanup());
 $worker = new Worker(new ApplicationFactory($appPath), $client);
 $startupError = null;
 $strayBoot = hamster_guard_output(static function () use ($worker, &$startupError): void {
@@ -142,7 +144,9 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             // which can poison this application generation has completed
             // first. A retiring client deliberately leaves the response
             // uncommitted; EOF makes Rust return 502 without replaying the
-            // possibly-started request.
+            // possibly-started request. With respond_before_cleanup the
+            // response already went out and this sends CLEANUP_DONE, which is
+            // then the point at which Rust may reuse the generation.
             $client->markCleanupCompleted();
             $client->flushResponse();
         }

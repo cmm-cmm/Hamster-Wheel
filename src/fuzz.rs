@@ -31,6 +31,8 @@ use crate::{
 pub fn worker_frames(data: &[u8]) {
     let _ = php_protocol::decode_ready(data);
     let _ = php_protocol::decode_response(data);
+    let _ = php_protocol::decode_response_commit(data, true);
+    let _ = php_protocol::decode_cleanup_done(data);
     let _ = php_protocol::decode_shutdown_ack(data);
 }
 

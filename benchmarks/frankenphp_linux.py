@@ -9,12 +9,14 @@ worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
 does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--laravel APP] [GROUP ...]
+      [--laravel APP] [--respond-before-cleanup] [GROUP ...]
 
 GROUP is static, worker, classic, laravel or all (the default; laravel only
 with --laravel). --laravel names an Octane-enabled Laravel application such as
 the one prepare_scratch_app.sh builds; the run copies Octane's FrankenPHP
-worker stub into its public/ directory and removes it afterwards. Build
+worker stub into its public/ directory and removes it afterwards.
+--respond-before-cleanup sets php.respond_before_cleanup on Hamster's Laravel
+pool (the order FrankenPHP's Octane worker uses); Laravel rows record it. Build
 release first. Ports 8080 and 9101 must be free.
 """
 import argparse
@@ -131,14 +133,16 @@ def frankenphp_configs(directory, laravel):
             for name, text in paths.items()}
 
 
-def hamster_laravel_config(directory, laravel, php_ini):
+def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup):
     env = "".join(f'{k} = "{v}"\n' for k, v in LARAVEL_ENV.items())
+    early = "true" if respond_before_cleanup else "false"
     return write(os.path.join(directory, "laravel.toml"),
                  '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\n'
                  'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "php_worker"\n'
                  f'[hosts.locations.php]\nexecutable = "{REPO}/php/8.5/php"\n'
                  f'script = "{REPO}/fixtures/php-worker/laravel_worker.php"\nworkers = 4\n'
-                 f'queue_capacity = 64\n[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
+                 f'queue_capacity = 64\nrespond_before_cleanup = {early}\n'
+                 f'[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
                  f'PHPRC = "{php_ini}"\n{env}')
 
 
@@ -187,6 +191,7 @@ def main():
     parser.add_argument("--frankenphp", required=True)
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--laravel")
+    parser.add_argument("--respond-before-cleanup", action="store_true")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     laravel = os.path.abspath(args.laravel) if args.laravel else None
@@ -202,7 +207,8 @@ def main():
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI)
         stub = None
         if laravel:
-            hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini)
+            hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini,
+                                                               args.respond_before_cleanup)
             stub = os.path.join(laravel, "public", "frankenphp-worker.php")
             if os.path.exists(stub):
                 stub = None  # the application ships its own; leave it alone
@@ -260,8 +266,10 @@ def main():
                 for arm, runs in rows.items():
                     runs.sort(key=lambda r: r["rps"])
                     median = runs[len(runs) // 2]
+                    extra = ({"respond_before_cleanup": args.respond_before_cleanup}
+                             if group == "laravel" and arm == "hamster" else {})
                     print(json.dumps(dict(
-                        cell=cell, server=arm, requests=requests, concurrency=concurrency,
+                        cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) for r in runs],
                         **{k: median[k] for k in ("p50", "p95", "p99", "cpu_us", "rss_mib")},
                         unexpected=sum(r["unexpected"] for r in runs),

@@ -131,6 +131,9 @@ startup_timeout = 30
 # Optional lifecycle policies; omitted means OFF.
 max_requests = 10000
 max_worker_age = 3600
+# Send the response before the worker's per-request cleanup. OFF by default;
+# needs a worker script that supports it. See doc/PHP_WORKER.md.
+respond_before_cleanup = false
 
 # Optional extra environment for the worker process.
 [hosts.locations.php.env]
@@ -643,7 +646,12 @@ requires `root`; a PHP worker location requires `php.executable` and
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at
-least 1. Both default OFF. Each `php_worker` location owns an independent fixed
+least 1. Both default OFF. `respond_before_cleanup` is a boolean, default
+false: when true the worker may answer before its per-request cleanup and runs
+no other request until it reports the cleanup done; a request that arrives
+meanwhile may already be written to its pipe, and gets `502` if that cleanup
+fails (`doc/PHP_WORKER.md`, "Responding before cleanup"). `php.env` may not set `HAMSTER_RESPOND_BEFORE_CLEANUP`; the key is the
+only switch. Each `php_worker` location owns an independent fixed
 pool. Multiple locations may coexist on one host or across virtual hosts;
 diagnostics identify a pool as `<host><normalized-location-path>`. Unknown
 fields are errors.

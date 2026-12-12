@@ -237,13 +237,22 @@ fn php_runtime_with_env(
     script: &Path,
     env: &[(&str, &str)],
 ) -> config::RuntimeConfig {
+    php_runtime_with_env_and_early_response(workers, script, env, false)
+}
+
+fn php_runtime_with_env_and_early_response(
+    workers: usize,
+    script: &Path,
+    env: &[(&str, &str)],
+    respond_before_cleanup: bool,
+) -> config::RuntimeConfig {
     let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
     assert!(
         executable.is_file(),
         "PHP integration test requires repository {PHP_RELATIVE_PATH}"
     );
     let mut source = format!(
-        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {workers}\nqueue_capacity = 8\n\n[hosts.locations.php.env]\n",
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {workers}\nqueue_capacity = 8\nrespond_before_cleanup = {respond_before_cleanup}\n\n[hosts.locations.php.env]\n",
         toml_literal(&executable),
         toml_literal(script)
     );
@@ -574,7 +583,7 @@ async fn laravel_octane_adapter_stages_response_until_cleanup_commit() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("12 checks passed"),
+        String::from_utf8_lossy(&output.stdout).contains("21 checks passed"),
         "the check script must report every verified boundary"
     );
 }
@@ -958,6 +967,274 @@ async fn pms_w1_isolates_auth_and_retires_after_cleanup_failure() {
     })
     .await;
     assert_eq!(recovered.workers[0].generation, initial.generation + 1);
+    assert_ne!(recovered.workers[0].pid, initial.pid);
+    let healthy = server.request(&close_request("/__hamster/light")).await;
+    assert!(healthy.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(marker_lines(&failure_marker), ["executed"]);
+
+    let _ = tokio::fs::remove_file(failure_marker).await;
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php"]
+async fn a_response_sent_before_cleanup_reaches_the_client_before_the_worker_is_reused() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let runtime = Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot().workers[0].clone();
+
+    let mode = server.request(&close_request("/early-mode")).await;
+    assert!(
+        split_response(&mode).1.ends_with(b"set"),
+        "{}",
+        String::from_utf8_lossy(&mode)
+    );
+
+    // The worker answers, then spends 600 ms on cleanup. The client must not
+    // wait for it, and the next request on this single worker must.
+    let started = std::time::Instant::now();
+    let early = server.request(&close_request("/early?ms=600")).await;
+    let answered = started.elapsed();
+    assert!(early.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(split_response(&early).1, b"early");
+    assert!(
+        answered < std::time::Duration::from_millis(450),
+        "the response waited for cleanup: {answered:?}"
+    );
+    // /state arrives during the cleanup and is written to PHP at once; PHP
+    // reads it only after CLEANUP_DONE.
+    let state = server.request(&close_request("/state")).await;
+    let waited = started.elapsed();
+    assert!(
+        waited >= std::time::Duration::from_millis(600),
+        "a request reached the worker before its cleanup finished: {waited:?}"
+    );
+    // /early-mode 1, /early 1 + 1000 for its finished cleanup, /state 1.
+    assert_eq!(json_number(split_response(&state).1, "request"), 1003);
+
+    let after = pool.snapshot().workers[0].clone();
+    assert_eq!(
+        (after.generation, after.pid),
+        (initial.generation, initial.pid)
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php"]
+async fn a_worker_that_fails_after_an_early_response_is_retired_without_a_second_answer() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let runtime = Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+
+    for path in ["/early-then-exit", "/early-wrong-id"] {
+        let before = pool.snapshot().workers[0].clone();
+        let response = server.request(&close_request(path)).await;
+        assert!(
+            response.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "{path}: the early response must still be delivered: {}",
+            String::from_utf8_lossy(&response)
+        );
+        let recovered = wait_for_pool(pool, |snapshot| {
+            snapshot.ready_workers == 1 && snapshot.workers[0].generation > before.generation
+        })
+        .await;
+        assert_ne!(recovered.workers[0].pid, before.pid, "{path}");
+        let state = server.request(&close_request("/state")).await;
+        assert!(state.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert_eq!(
+            json_number(split_response(&state).1, "request"),
+            1,
+            "{path}"
+        );
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php"]
+async fn a_request_waiting_on_a_cleanup_that_fails_is_failed_if_written_and_queued_again_if_not() {
+    // The only worker answers early, then exits during a 400 ms cleanup.
+    // A second request arrives during that cleanup. A small one is written to
+    // PHP at once (it would be read right after CLEANUP_DONE); PHP may have
+    // read it, so it is failed and never run again. One too large to wait in
+    // the pipe is held back, so PHP never had it and the next generation
+    // serves it.
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let runtime = Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let large_body = vec![b'x'; 40 * 1024];
+
+    for (waiting, expected) in [
+        (close_request("/state"), &b"HTTP/1.1 502 "[..]),
+        (
+            post_request("/state", &large_body),
+            &b"HTTP/1.1 200 OK\r\n"[..],
+        ),
+    ] {
+        let before = pool.snapshot().workers[0].clone();
+        let first_request = close_request("/early-then-exit?ms=400");
+        let first = server.request(&first_request);
+        let second = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            server.request(&waiting).await
+        };
+        let (first, second) = tokio::join!(first, second);
+        assert!(first.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(
+            second.starts_with(expected),
+            "{}",
+            String::from_utf8_lossy(&second[..second.len().min(200)])
+        );
+        if expected.starts_with(b"HTTP/1.1 200") {
+            // Served by a fresh generation as its first request.
+            assert_eq!(json_number(split_response(&second).1, "request"), 1);
+        }
+        wait_for_pool(pool, |snapshot| {
+            snapshot.ready_workers == 1 && snapshot.workers[0].generation > before.generation
+        })
+        .await;
+        // The failed request did not run in the new generation either.
+        if expected.starts_with(b"HTTP/1.1 502") {
+            let state = server.request(&close_request("/state")).await;
+            assert_eq!(json_number(split_response(&state).1, "request"), 1);
+        }
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php"]
+async fn without_the_option_an_early_response_is_neither_offered_nor_accepted() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let runtime = Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        false,
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let mode = server.request(&close_request("/early-mode")).await;
+    assert!(split_response(&mode).1.ends_with(b"unset"));
+    // The fixture falls back to an ordinary RESPONSE after its delay.
+    let started = std::time::Instant::now();
+    let response = server.request(&close_request("/early?ms=200")).await;
+    assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
+async fn pms_responds_before_cleanup_and_still_isolates_requests_when_configured() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("fixtures/php-worker/laravel_worker.php");
+    let app = PathBuf::from(
+        std::env::var_os("HAMSTER_LARAVEL_TEST_PATH")
+            .expect("HAMSTER_LARAVEL_TEST_PATH must identify the prepared scratch PMS"),
+    );
+    let app = app.to_string_lossy().replace('\\', "/");
+    let php_ini = std::env::var("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .unwrap_or_else(|_| format!("{app}/php.ini"))
+        .replace('\\', "/");
+    let failure_marker = marker_path("pms-early-cleanup-failure");
+    let failure_marker_env = failure_marker.to_string_lossy().replace('\\', "/");
+    let runtime = Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[
+            ("HAMSTER_LARAVEL_PATH", app.as_str()),
+            ("PHPRC", php_ini.as_str()),
+            ("SESSION_DRIVER", "file"),
+            ("CACHE_STORE", "array"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("APP_ENV", "production"),
+            ("APP_DEBUG", "false"),
+            ("PERF_MONITOR_ENABLED", "false"),
+            ("HAMSTER_PMS_PROBE", "1"),
+            ("HAMSTER_PMS_FAILURE_MARKER", failure_marker_env.as_str()),
+        ],
+        true,
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot().workers[0].clone();
+
+    let seed = server.request(&close_request("/__hamster/auth-seed")).await;
+    let (seed_headers, seed_body) = split_response(&seed);
+    assert!(
+        seed_headers.starts_with(b"HTTP/1.1 200 OK\r\n"),
+        "PMS auth seed failed: {}",
+        String::from_utf8_lossy(&seed)
+    );
+    let user_id = json_number(seed_body, "id");
+    let cookies = response_cookie_header(seed_headers);
+
+    // One worker: each request after an authenticated one runs only after
+    // that request's cleanup, so authentication must not leak across.
+    for _ in 0..20 {
+        let authenticated = server
+            .request(
+                format!(
+                    "GET /__hamster/auth-state HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await;
+        let (headers, body) = split_response(&authenticated);
+        assert!(headers.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert_eq!(json_number(body, "id"), user_id);
+        let anonymous = server
+            .request(&close_request("/__hamster/auth-state"))
+            .await;
+        assert!(
+            anonymous.starts_with(b"HTTP/1.1 302 Found\r\n"),
+            "anonymous request inherited authentication: {}",
+            String::from_utf8_lossy(&anonymous)
+        );
+    }
+    let light = server.request(&close_request("/__hamster/light")).await;
+    let (_, body) = split_response(&light);
+    assert_eq!(json_number(body, "pid"), initial.pid.unwrap() as u64);
+    assert_eq!(json_number(body, "controller_calls"), 1);
+
+    // A cleanup failure after the response: the client already has its
+    // answer, and the generation is retired instead of being reused.
+    let failed = server
+        .request(
+            b"GET /__hamster/fail-cleanup HTTP/1.1\r\nHost: localhost\r\nX-Hamster-Fail-Cleanup: 1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+    assert!(
+        failed.starts_with(b"HTTP/1.1 200 OK\r\n"),
+        "the early response must be delivered: {}",
+        String::from_utf8_lossy(&failed)
+    );
+    assert_eq!(marker_lines(&failure_marker), ["executed"]);
+    let recovered = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial.generation
+    })
+    .await;
     assert_ne!(recovered.workers[0].pid, initial.pid);
     let healthy = server.request(&close_request("/__hamster/light")).await;
     assert!(healthy.starts_with(b"HTTP/1.1 200 OK\r\n"));
@@ -1890,11 +2167,17 @@ async fn respawn_after_idle_crash_restores_target() {
     let initial = pool.snapshot().workers[0].clone();
     kill_process(initial.pid.unwrap()).await;
 
-    // 0.4 supersedes the 0.3 expectation of a 502 here. The process was reaped
-    // before a byte of the request frame was written, which proves PHP never
-    // saw it, so the job is queued again instead of failing the client. The
-    // execution marker is what keeps that honest: a replay writes a second
-    // line, and this asserts there is exactly one.
+    // 0.4 supersedes the 0.3 expectation of a 502 here, and 0.8 moved the
+    // detection earlier: the generation watches its idle process, so the
+    // replacement starts at the death instead of at the next request, and that
+    // request runs exactly once on the new process. A request that still races
+    // the death is never written to the dead pipe; `redispatch_not_started`'s
+    // unit test pins that it is queued again rather than failed. The execution
+    // marker keeps this honest: a replay writes a second line.
+    wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial.generation
+    })
+    .await;
     let execution = marker_path("idle-crash-redispatch");
     let path = format!(
         "/state?execution_marker={}&execution_id=redispatched-once",
@@ -1904,7 +2187,7 @@ async fn respawn_after_idle_crash_restores_target() {
     let (detecting_headers, detecting_body) = split_response(&detecting);
     assert!(
         detecting_headers.starts_with(b"HTTP/1.1 200 OK\r\n"),
-        "a provably unstarted request must be redispatched, not failed"
+        "the request after an idle crash must be served by the replacement"
     );
     assert_ne!(
         json_number(detecting_body, "pid") as u32,
@@ -3780,6 +4063,33 @@ async fn live_workers_is_the_health_signal_and_ready_workers_is_not() {
     server.stop().await;
 }
 
+/// Regression: dispatch takes the most recently idle worker first, so with
+/// death found only on the next assignment, a killed worker at the back of
+/// the stash stayed counted as live while light traffic went to the others.
+/// The generation now watches its idle process and is replaced at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires php/8.5/php.exe"]
+async fn an_idle_worker_that_dies_is_replaced_without_traffic() {
+    let server = TestServer::start_with(2, 16).await;
+    let pool = server.runtime.php_worker().unwrap();
+    wait_for_pool(pool, |snapshot| snapshot.ready_workers == 2).await;
+
+    let victim = pool.pids()[0];
+    kill_process(victim).await;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pool.snapshot().total_respawns == 0 || pool.snapshot().ready_workers < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "a dead idle worker was not replaced without traffic: {:#?}",
+            pool.snapshot()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!pool.pids().contains(&victim));
+    server.stop().await;
+}
+
 /// `live_workers` tracks replacement, so it returns to target after a death.
 ///
 /// The dip below target is deliberately not asserted: a replacement reaches
@@ -3796,10 +4106,9 @@ async fn live_workers_returns_to_target_after_a_worker_is_killed() {
     let victim = pool.pids()[0];
     kill_process(victim).await;
 
-    // An idle worker's death is detected passively, on its next assignment;
-    // there is no stdout probe. `live_workers` therefore stays stale until
-    // traffic reaches the dead generation, which is a real property of the
-    // signal and the reason this drives requests rather than just waiting.
+    // An idle worker's death is noticed by its generation as it happens (see
+    // `an_idle_worker_that_dies_is_replaced_without_traffic`); the requests
+    // below only keep this test independent of that.
     let mut attempts = 0_u32;
     while pool.snapshot().total_respawns == 0 && attempts < 40 {
         let _ = server.request(&close_request("/json")).await;
