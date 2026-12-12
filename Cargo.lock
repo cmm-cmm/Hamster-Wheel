@@ -284,6 +284,7 @@ version = "0.8.0"
 dependencies = [
  "bytes",
  "embed-resource",
+ "h2",
  "http-body-util",
  "hyper",
  "hyper-util",

@@ -40,7 +40,7 @@ The `.deb` installs the same files in the usual places:
 | Path | |
 |---|---|
 | `/usr/bin/hamster-wheel` | the binary |
-| `/etc/hamster-wheel/hamster.toml` | conffile: an upgrade keeps local edits |
+| `/etc/hamster-wheel/hamster.toml` | conffile: an upgrade keeps local edits; `root:hamster-wheel` mode 0640, because a PHP pool's `env` holds passwords |
 | `/usr/lib/systemd/system/hamster-wheel.service` | the unit (below) |
 | `/usr/share/hamster-wheel/public/` | the default page |
 | `/usr/share/hamster-wheel/php-worker/` | the PHP worker library and adapters |
@@ -49,7 +49,9 @@ The `.deb` installs the same files in the usual places:
 Its maintainer scripts:
 
 - `postinst` creates the system user and group `hamster-wheel` (no home, no
-  shell). On an upgrade it runs `systemctl try-restart`, which restarts a
+  shell), and gives that group read access to the configuration when it is
+  exactly as dpkg installed it (`root:root` 0640), so an administrator's own
+  ownership or mode is kept. On an upgrade it runs `systemctl try-restart`, which restarts a
   running server onto the new binary and leaves a stopped one stopped.
 - It does **not** enable or start the service. `systemctl enable --now
   hamster-wheel` does.
@@ -244,6 +246,12 @@ used the `.deb` built from this tree.
   new workers, and they served.
 - **Upgrade.** Reinstalling over a running service restarted it onto the new
   binary (new main PID) and kept an edited `/etc/hamster-wheel/hamster.toml`.
+- **Configuration permissions (12/12/2026, phase 5).** After `dpkg -i` the
+  file was `root:hamster-wheel` 0640: `nobody` was refused reading it, the
+  service user read it, and the service started, served 200 and reloaded to
+  generation 2. After an administrator changed it to `root:root` 0600, a
+  reinstall left it at 0600. The upgrade path that replaces an unmodified
+  copy was not run separately; postinst treats it like a first install.
 - **Remove and purge.** `dpkg -r` stopped and disabled the service, left no
   PHP process and kept the configuration. `dpkg -P` removed `/etc`, the log
   directory and the state directory, and kept the user.

@@ -16,6 +16,8 @@ pub mod control;
 pub mod fastcgi;
 #[cfg(feature = "profiling")]
 pub mod fastcgi_profile;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 mod handler;
 mod http2;
 mod lingering_close;

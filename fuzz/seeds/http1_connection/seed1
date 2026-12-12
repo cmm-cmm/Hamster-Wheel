@@ -1,0 +1,9 @@
+GET /big.txt HTTP/1.1
+Host: localhost
+Range: bytes=10-99
+
+GET /big.txt HTTP/1.1
+Host: localhost
+Range: bytes=-5
+Connection: close
+

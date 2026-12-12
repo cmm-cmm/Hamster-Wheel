@@ -1,0 +1,9 @@
+GET /../outside/escaped.txt HTTP/1.1
+Host: localhost
+
+GET /link/escaped.txt HTTP/1.1
+Host: localhost
+
+GET /%2e%2e/outside HTTP/1.1
+Host: localhost
+

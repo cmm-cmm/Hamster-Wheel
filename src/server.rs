@@ -804,6 +804,37 @@ async fn serve_tls(
     }
 }
 
+/// Serves one connection made of fuzzer bytes, on the same path a TCP or TLS
+/// connection takes after its transport layers (`doc/FUZZING.md`).
+#[cfg(feature = "fuzzing")]
+pub(crate) async fn serve_fuzz_connection<I>(io: I, config: &RuntimeConfig, http2: bool)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let context = ServeContext {
+        router: config.router_arc(),
+        http_limits: config.http_limits(),
+        generation: 1,
+        access_log: None,
+        metrics: None,
+    };
+    let transport = TransportInfo::new(
+        SocketAddr::from(([127, 0, 0, 1], 40_000)),
+        SocketAddr::from(([127, 0, 0, 1], 8_080)),
+    );
+    let (_shutdown_tx, shutdown) = watch::channel(false);
+    serve_http(
+        io,
+        ConnectionInfo::new(transport, Scheme::Http),
+        None,
+        http2,
+        context,
+        Arc::new(CloseSignals::default()),
+        shutdown,
+    )
+    .await;
+}
+
 /// The one HTTP serving path. Cleartext and TLS converge here. Handlers know
 /// which through the trusted scheme only; the router additionally receives the
 /// presented certificate's scope, which limits the hosts a TLS connection may
@@ -892,6 +923,11 @@ async fn serve_http<I>(
                     );
                 }
             }
+            // A client that grants no flow-control window, or stops reading,
+            // leaves a response with nothing to write, so the socket write
+            // deadline beneath never arms. Drop the connection after the same
+            // interval of zero progress, as HTTP/1.1's write deadline does.
+            () = activity.stalled(http_limits.write_progress_timeout()) => {}
             close = async {
                 tokio::select! {
                     () = activity.idle(period) => true,
@@ -990,7 +1026,21 @@ pub(crate) fn should_report_connection_error(error: &hyper::Error) -> bool {
         // Ending a connection whose peer is already gone. Over TLS, Hyper's
         // shutdown writes close_notify, so a client that resets an idle
         // keep-alive connection surfaces here; cleartext has no such write.
-        || (error.is_shutdown() && peer_is_gone(error)))
+        || (error.is_shutdown() && peer_is_gone(error))
+        // HTTP/2: the peer broke the protocol (h2 detected it and sent
+        // GOAWAY) or sent its own GOAWAY or reset with an error.
+        || h2_error_is_the_peers(error))
+}
+
+fn h2_error_is_the_peers(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(error) = error.downcast_ref::<h2::Error>() {
+            return error.is_remote() || error.is_library();
+        }
+        current = error.source();
+    }
+    false
 }
 
 fn peer_is_gone(error: &hyper::Error) -> bool {
@@ -2493,5 +2543,59 @@ mod tests {
 
         shutdown_tx.send(()).expect("signal shutdown");
         server.await.expect("join server").expect("server result");
+    }
+}
+
+#[cfg(test)]
+mod http2_error_tests {
+    use super::should_report_connection_error;
+    use crate::config::HttpLimits;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt as _;
+
+    /// Serves one HTTP/2 connection fed `frames` after the preface and
+    /// returns how it ended.
+    async fn serve(frames: &[u8]) -> Result<(), hyper::Error> {
+        let (mut client, server) = tokio::io::duplex(64 * 1_024);
+        let mut input = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        input.extend_from_slice(frames);
+        client.write_all(&input).await.expect("write frames");
+        let limits = HttpLimits::for_test(
+            1,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            64 * 1_024,
+        );
+        let service = hyper::service::service_fn(|_request| async {
+            Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Empty::<
+                bytes::Bytes,
+            >::new()))
+        });
+        let served = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::http2::builder(&limits)
+                .serve_connection(hyper_util::rt::TokioIo::new(server), service),
+        )
+        .await
+        .expect("the connection ends");
+        drop(client);
+        served
+    }
+
+    // Found by fuzzing: every malformed HTTP/2 connection was written to
+    // stderr, which the HTTP/1.1 path had been careful not to do.
+    #[tokio::test]
+    async fn a_peers_http2_protocol_error_is_not_logged() {
+        // DATA on stream 0 is a connection error h2 detects (PROTOCOL_ERROR).
+        let error = serve(&[0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .await
+            .expect_err("DATA on stream 0 fails the connection");
+        assert!(!should_report_connection_error(&error), "{error:?}");
+
+        // The peer's own GOAWAY carrying an error.
+        let error = serve(&[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+            .await
+            .expect_err("a GOAWAY with PROTOCOL_ERROR fails the connection");
+        assert!(!should_report_connection_error(&error), "{error:?}");
     }
 }

@@ -24,6 +24,10 @@ implementation was considered: hyper already owns both HTTP/1.1 paths here,
 and `h2` is the implementation hyper, reqwest and tonic ship. `cargo audit`
 is clean with it.
 
+`h2` is also named directly in `Cargo.toml`, at the version hyper already
+pulls in, only so the server can recognise a peer's protocol error by its type
+(`should_report_connection_error`). No code is added by naming it.
+
 ## Authority
 
 HTTP/2 carries the authority in `:authority`, which hyper places in the URI,
@@ -49,6 +53,8 @@ valid `Host`.
 | Concurrent streams per connection | 128 | RFC 9113 recommends at least 100. Every stream goes through the same admission as an HTTP/1.1 request (body budget, worker queues), so this bounds one connection's share. |
 | Header list size | `http1_max_buffer_size` | One request's header bytes are bounded the same way on both protocols. |
 | Idle connection | closed after one to two `header_read_timeout` with no stream in flight and none begun | HTTP/1.1's header deadline is also its idle limit; hyper's HTTP/2 server has none, so a client could otherwise hold a TLS connection without asking for anything. A stream counts as in flight until its response body is dropped. |
+| No progress on a response | connection dropped after one to two `write_progress_timeout` | A client can grant no flow-control window, so a response has nothing to write and the socket write deadline beneath never arms. A response body counts as waiting on the client until hyper asks it for a frame, and again after it hands one over, until hyper comes back; a body whose source is pending waits on the server side and does not count. If one waits and hyper asks no body for anything for the interval, the connection is dropped, as HTTP/1.1's write deadline drops one. Found by fuzzing (`doc/FUZZING.md`). |
+| Peer protocol errors | counted, not logged | An `h2` error the peer sent, or that h2 raised on the peer's protocol violation, is treated like an HTTP/1.1 parse error, so malformed traffic cannot become a stderr backpressure path. |
 | Shutdown | GOAWAY, then the same bounded drain as HTTP/1.1 (`header_read_timeout`) | Streams in flight finish; no new ones start. |
 | Reset floods, send buffer | hyper defaults | hyper bounds pending accept resets (20) and locally caused resets (1024), and buffers at most 400 KiB per stream. |
 
@@ -65,8 +71,10 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
 
 ## Not done
 
-- No HTTP/2 fuzzing, soak or security review yet; that belongs to the 0.9
-  security work. This is why the key is opt-in for now.
+- Fuzzing, a soak run and a security review were done on 2026-12-12
+  (`doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md`). The key
+  stays opt-in until the dev-to-main criteria in `doc/RELEASE_CRITERIA.md`
+  are met.
 - No server push (deprecated by browsers), no h2c, no HTTP/3.
 - The reverse proxy still speaks HTTP/1.1 to its upstream.
 - No Early Hints (103). hyper 1.11.1, the version in `Cargo.lock`, has no
@@ -82,5 +90,10 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
 - `server::tls_tests::without_http2_enabled_an_h2_only_client_is_refused`.
 - `server::tls_tests::an_idle_http2_connection_is_closed_and_shutdown_sends_goaway`.
 - `http2::tests::idle_waits_for_streams_to_finish_and_for_a_quiet_period`.
+- `server::tls_tests::an_http2_client_that_grants_no_window_is_dropped_and_frees_its_slot`
+  and `http2::tests::stalled_fires_only_while_a_response_waits_on_the_client`.
+- `server::http2_error_tests::a_peers_http2_protocol_error_is_not_logged`.
+- `src/fuzz.rs` tests: the harness reaches HTTP/2, and the fuzzer's
+  zero-window input now ends.
 - `tests/configuration.rs`: the key parses, defaults to off.
 - `fixtures/php-worker/protocol_test.php`: code `3` decodes to `HTTP/2.0`.
