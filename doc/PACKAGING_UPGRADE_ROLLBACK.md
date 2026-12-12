@@ -196,13 +196,17 @@ build where one is still available, and only the new client is used afterwards.
 
 ## Not covered
 
-- No installer, no MSI, no package for any distribution, no container image,
-  and no code signing. **NOT VERIFIED**: anything about signed binaries or
-  SmartScreen.
+- No installer and no MSI on Windows, and no code signing on either platform.
+  **NOT VERIFIED**: anything about signed binaries or SmartScreen. Linux has
+  a tarball, a `.deb` and a container image built locally and not published
+  (`doc/LINUX_PACKAGING.md`).
 - No automated upgrade: the sequences here are manual and were run by hand.
 - No side-by-side running of two versions against one listener, and no
   connection handoff between processes. An upgrade has a gap.
-- Linux packaging beyond "a release binary and a configuration directory":
-  systemd units, a service user and distribution packages are **NOT VERIFIED**
-  (`doc/LINUX_VERIFICATION.md`).
+- Linux: the systemd unit, the service user and the `.deb` were verified on
+  Ubuntu 24.04 under systemd in a container; other distributions, RPM and a
+  real host are **NOT VERIFIED** (`doc/LINUX_PACKAGING.md`). The `.deb`'s own
+  upgrade path is `dpkg -i` of the new package, which keeps an edited
+  `/etc/hamster-wheel/hamster.toml` and restarts a running service; rolling
+  back is `dpkg -i` of the previous package.
 - aarch64 and musl, on either platform.

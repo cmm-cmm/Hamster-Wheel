@@ -183,6 +183,32 @@ async fn sigusr1_publishes_an_edited_configuration() {
     assert!(status.success());
 }
 
+/// SIGHUP's default action kills the process. A server without TLS has no
+/// certificates to reload, and once let SIGHUP end it with no drain; log
+/// rotation tools and operators send it expecting a reload.
+#[tokio::test]
+async fn sighup_without_tls_leaves_the_server_running() {
+    let scratch = Scratch::new("sighup");
+    let config = scratch.file("hamster.toml");
+    fs::write(&config, static_config("one")).unwrap();
+    let mut running = start(&config).await;
+
+    signal(&running.child, "HUP");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        running.child.try_wait().unwrap().is_none(),
+        "SIGHUP must not stop a server that has no TLS listener"
+    );
+    assert!(get(&running.address, "/").await.ends_with("one"));
+
+    signal(&running.child, "TERM");
+    let status = timeout(Duration::from_secs(15), running.child.wait())
+        .await
+        .expect("SIGTERM should end the process")
+        .unwrap();
+    assert!(status.success());
+}
+
 #[tokio::test]
 #[ignore = "requires the local PHP distribution at php/8.5/php"]
 async fn sigterm_lets_an_accepted_php_request_finish() {
@@ -216,4 +242,80 @@ async fn sigterm_lets_an_accepted_php_request_finish() {
         .expect("SIGTERM should end the process after the drain")
         .unwrap();
     assert!(status.success(), "{status}");
+}
+
+/// Direct children of `pid`, read from every thread's `children` list.
+#[cfg(target_os = "linux")]
+fn children(pid: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    for task in fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
+        let list = fs::read_to_string(task.unwrap().path().join("children")).unwrap_or_default();
+        found.extend(
+            list.split_whitespace()
+                .map(|child| child.parse::<u32>().unwrap()),
+        );
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn alive(pid: u32) -> bool {
+    // A killed child of a dead parent is reaped by init; until then it is a
+    // zombie, which no longer runs.
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| {
+            let state = stat.rsplit_once(") ").map(|(_, rest)| rest.as_bytes()[0]);
+            state != Some(b'Z') && state != Some(b'X')
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the local PHP distribution at php/8.5/php"]
+async fn sigkill_takes_a_busy_php_worker_with_the_server() {
+    let scratch = Scratch::new("sigkill-php");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = scratch.file("hamster.toml");
+    fs::write(
+        &config,
+        format!(
+            "[server]\nlisten = \"127.0.0.1:0\"\n\n\
+             [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\
+             [hosts.locations.php]\nexecutable = \"{}\"\nscript = \"{}\"\nworkers = 2\n",
+            repo.join("php/8.5/php").display(),
+            repo.join("fixtures/php-worker/worker.php").display(),
+        ),
+    )
+    .unwrap();
+    let mut running = start(&config).await;
+    let workers = children(running.child.id().unwrap());
+    assert_eq!(workers.len(), 2, "{workers:?}");
+
+    // One worker is inside a 20 s request, so it would not read EOF on its
+    // stdin until long after the server is gone.
+    let address = running.address.clone();
+    let in_flight = tokio::spawn(async move {
+        let mut stream = TcpStream::connect(&address).await.unwrap();
+        stream
+            .write_all(b"GET /delay?ms=20000 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut sink = Vec::new();
+        let _ = stream.read_to_end(&mut sink).await;
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    signal(&running.child, "KILL");
+    running.child.wait().await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while workers.iter().any(|&pid| alive(pid)) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "workers {workers:?} outlived the killed server"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    in_flight.abort();
 }

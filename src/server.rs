@@ -205,13 +205,15 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     };
     // Finish fallible signal setup before starting administrative tasks. A
     // later startup error must not leave a control task owning the config.
-    let reload = if let Some(tls) = config.tls() {
-        match certificate_reload_signal(Arc::clone(tls)) {
-            Ok(reload) => Some(reload),
+    let reload: Option<SignalTask> = match config.tls() {
+        Some(tls) => match certificate_reload_signal(Arc::clone(tls)) {
+            Ok(reload) => Some(Box::pin(reload)),
             Err(error) => return Err(stop_workers_after(&config, error).await),
-        }
-    } else {
-        None
+        },
+        None => match hangup_without_certificates() {
+            Ok(ignore) => ignore,
+            Err(error) => return Err(stop_workers_after(&config, error).await),
+        },
     };
     // A control `stop` must reach the same graceful path as Ctrl+C, so the two
     // triggers are merged into the one future `serve_listeners` already takes.
@@ -1047,6 +1049,33 @@ fn certificate_reload_signal(tls: Arc<TlsListener>) -> io::Result<impl Future<Ou
             report_certificate_reload(&tls).await;
         }
     })
+}
+
+/// A signal handler task, boxed so the TLS and non-TLS cases share one slot.
+type SignalTask = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Keeps SIGHUP from stopping a server that has no certificates to reload.
+///
+/// SIGHUP's default action terminates the process at once: no drain, and
+/// under systemd a clean-looking exit that `Restart=on-failure` does not
+/// restart. Operators and log rotation tools send it expecting a reload, so a
+/// server without TLS answers it with a log line instead of dying.
+#[cfg(not(windows))]
+fn hangup_without_certificates() -> io::Result<Option<SignalTask>> {
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    Ok(Some(Box::pin(async move {
+        while signal.recv().await.is_some() {
+            outln!(
+                "SIGHUP ignored: no TLS listener has certificates to reload (SIGUSR1 reloads the configuration)"
+            );
+        }
+    })))
+}
+
+/// Windows is unchanged: Ctrl+Break is only handled where TLS is configured.
+#[cfg(windows)]
+fn hangup_without_certificates() -> io::Result<Option<SignalTask>> {
+    Ok(None)
 }
 
 async fn report_certificate_reload(tls: &TlsListener) {

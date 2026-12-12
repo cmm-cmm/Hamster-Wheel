@@ -537,6 +537,20 @@ impl PhpWorker {
         // inherit rather than a new visible window each.
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
+        // Linux has no Job Object. Without this a worker in the middle of a
+        // request outlives a Hamster that was killed (SIGKILL, OOM killer,
+        // crash) until that request ends; an idle worker already exits on
+        // EOF from its stdin. See `parent_death`.
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id();
+            // SAFETY: the closure runs in the forked child before exec and
+            // calls only `prctl` and `getppid`, which are async-signal-safe,
+            // and builds its error without allocating.
+            unsafe {
+                command.pre_exec(move || parent_death::arm(parent));
+            }
+        }
         let mut child = if let Some(spawn_gate) = spawn_gate {
             let phase = spawn_gate
                 .phase
@@ -3756,5 +3770,45 @@ mod tests {
             .find(|character: char| !character.is_ascii_digit())
             .map_or(body.len(), |offset| start + offset);
         body[start..end].parse().unwrap()
+    }
+}
+
+/// Ties a PHP worker's life to Hamster's on Linux.
+///
+/// `PR_SET_PDEATHSIG` delivers SIGKILL to the child when the thread that
+/// forked it exits. Workers are spawned from async code, so that thread is a
+/// runtime worker thread (or the main thread), which lives as long as the
+/// server; a `spawn_blocking` thread, which can retire when idle, would kill
+/// the worker with it, so spawning must stay off the blocking pool. The
+/// setting survives `exec` (not across a set-user-ID program) and an `exec`
+/// wrapper script. If the parent died between fork and `prctl`, the child is
+/// already orphaned and the spawn fails instead.
+#[cfg(target_os = "linux")]
+mod parent_death {
+    use std::{
+        ffi::{c_int, c_ulong},
+        io,
+    };
+
+    const PR_SET_PDEATHSIG: c_int = 1;
+    const SIGKILL: c_ulong = 9;
+    const ESRCH: i32 = 3;
+
+    unsafe extern "C" {
+        fn prctl(option: c_int, ...) -> c_int;
+        fn getppid() -> c_int;
+    }
+
+    pub(super) fn arm(parent: u32) -> io::Result<()> {
+        // SAFETY: plain system calls with integer arguments.
+        if unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: as above.
+        let current = unsafe { getppid() };
+        if u32::try_from(current).ok() != Some(parent) {
+            return Err(io::Error::from_raw_os_error(ESRCH));
+        }
+        Ok(())
     }
 }

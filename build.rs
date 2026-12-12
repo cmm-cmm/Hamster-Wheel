@@ -6,6 +6,7 @@ fn main() {
     // A new commit changes the stamp below, so the build must not be cached
     // across one. HEAD moves on every commit, checkout and rebase.
     println!("cargo:rerun-if-changed=.git/HEAD");
+    println!("cargo:rerun-if-env-changed=HAMSTER_BUILD_STAMP");
 
     let build = build_stamp();
     println!("cargo:rustc-env=HAMSTER_BUILD_STAMP={build}");
@@ -27,7 +28,16 @@ fn main() {
 /// alone is not enough: it changes once per milestone, while the artifact
 /// changes every commit. `git describe` gives the nearest tag and the short
 /// hash, and marks a dirty tree; a source tree without git still builds.
+/// A build with no `.git` (a container build context, a source tarball) can
+/// pass the stamp in `HAMSTER_BUILD_STAMP` instead of reporting `unknown`.
 fn build_stamp() -> String {
+    if let Some(stamp) = env::var("HAMSTER_BUILD_STAMP")
+        .ok()
+        .map(|stamp| stamp.trim().to_owned())
+        .filter(|stamp| !stamp.is_empty())
+    {
+        return stamp;
+    }
     Command::new("git")
         .args(["describe", "--always", "--dirty", "--abbrev=12"])
         .output()

@@ -121,12 +121,17 @@ comparable with the Windows rows in `doc/BENCHMARKS.md`.
   - `tests/unix_signals.rs` runs the built binary and sends the signals with
     `kill`. Its ignored PHP case holds a 1.5 s `/delay` request across
     SIGTERM and gets the full 200 before the process exits.
-  - Still not verified: a systemd unit, process groups and a non-root service
-    user (roadmap 0.8 "Linux systemd operation").
-- **No equivalent of the Windows Job Object.** If Hamster is killed, its
-  workers do not die with it; they exit when they next read EOF on stdin.
-  By inference, not tested: a worker in the middle of a long request outlives
-  the server until that request ends.
+  - systemd, a non-root service user and `KillMode`: closed (12/12/2026), see
+    `doc/LINUX_PACKAGING.md`. The shipped unit uses `KillMode=mixed`; the
+    default `control-group` cut an in-flight PHP request with 502 on stop.
+  - SIGHUP without TLS used to end the process with no drain (its handler
+    was installed only for TLS). Fixed 12/12/2026; regression test
+    `sighup_without_tls_leaves_the_server_running`.
+- **Workers die with a killed server: closed (12/12/2026).** This used to be
+  the gap beside the Windows Job Object: a `kill -9` of Hamster left a busy
+  worker running until its request ended (now measured, no longer
+  inferred). Each worker is started with `PR_SET_PDEATHSIG` = SIGKILL; test
+  `sigkill_takes_a_busy_php_worker_with_the_server`.
 - **Static files: closed on Linux (12/12/2026).**
   - They cost 268 µs of Hamster CPU per request at C1 when this page was
     written, because `resolve_file` made four `tokio::fs` round trips
@@ -148,7 +153,8 @@ comparable with the Windows rows in `doc/BENCHMARKS.md`.
 ## Not verified
 
 - The effect of `TCP_NODELAY` on Windows.
-- systemd units, process groups, and running as a non-root service user.
+- systemd on a real host or VM; it was verified in a privileged container
+  (`doc/LINUX_PACKAGING.md`).
 - Other distributions, distribution PHP packages (all PHP here was built from
   source), aarch64, and musl.
 - TLS and reverse-proxy performance on Linux. Their functional tests pass;
@@ -171,3 +177,20 @@ cargo build --release && cargo install oha
 benchmarks/linux_http.py                     # all cells, three runs each
 benchmarks/linux_http.py --bin a --bin b static   # interleaved A/B of two builds
 ```
+
+## Ignored suites on 12/12/2026 (phase 4)
+
+With `php/8.5/php` pointing at Ubuntu's PHP 8.3.6 CLI and
+`HAMSTER_LARAVEL_TEST_PATH` at `www/pms-scratch`: `php_worker` 63 / 63 and
+`unix_signals` 2 / 2.
+
+With `php/8.5/php` pointing at the FrankenPHP 1.12.0 `php-cli` stand-in
+used for the 12/12 benchmarks, `respawn_after_idle_crash_restores_target`
+fails: the request after the worker is killed gets 502 instead of being
+redispatched. It fails the same way on `dev` before phase 4 and passes with
+distribution PHP, so it is recorded as a property of that stand-in, not of the
+server. Why that binary differs was not investigated.
+
+`protocol_php_decoder_passes_adversarial_checks` expected 18 checks after
+phase 3b added a 19th (HTTP version code 3); the expected count is corrected.
+

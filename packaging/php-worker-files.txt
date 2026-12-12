@@ -1,0 +1,17 @@
+# PHP files shipped beside the binary, under php-worker/. One name per line,
+# from fixtures/php-worker. stage.sh refuses to build if a listed file
+# requires a sibling (require __DIR__ . '/x.php') that is not listed here.
+protocol.php
+adapter_support.php
+httpfoundation.php
+psr7.php
+laravel_stdout.php
+laravel_request.php
+laravel_lifecycle.php
+laravel_octane_client.php
+worker.php
+bootstrap.php
+psr15_worker.php
+symfony_worker.php
+laravel_worker.php
+laravel_fresh_worker.php

@@ -69,6 +69,10 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
   security work. This is why the key is opt-in for now.
 - No server push (deprecated by browsers), no h2c, no HTTP/3.
 - The reverse proxy still speaks HTTP/1.1 to its upstream.
+- No Early Hints (103). hyper 1.11.1, the version in `Cargo.lock`, has no
+  server API for sending an informational response; it only reads them on the
+  client side. Sending 103 needs that API upstream or a different HTTP layer,
+  so it is deferred, for HTTP/1.1 and HTTP/2 alike.
 
 ## Tests
 

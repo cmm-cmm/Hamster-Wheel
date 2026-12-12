@@ -550,7 +550,7 @@ async fn protocol_php_decoder_passes_adversarial_checks() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"18 checks passed\n");
+    assert_eq!(output.stdout, b"19 checks passed\n");
 }
 
 #[tokio::test]
