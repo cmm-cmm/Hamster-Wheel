@@ -67,6 +67,24 @@ on another handler is an error. On Linux, `auto` measured 1.7x the throughput
 of `blocking_pool` at one connection and 2.1x at 32 (doc/BENCHMARKS.md,
 2026-12-12).
 
+Every file response, from a static location or a FastCGI location's
+non-PHP files, carries validators and accepts ranges; there is nothing to
+configure:
+
+- `ETag` is a strong tag built from the opened file's modification time (to
+  the nanosecond) and length, and `Last-Modified` is that time in whole
+  seconds. Both come from the handle that is served.
+- `If-None-Match`, or `If-Modified-Since` when no `If-None-Match` is sent,
+  answers GET and HEAD with `304 Not Modified` and no body. `If-Match`, or
+  `If-Unmodified-Since` without `If-Match`, answers `412 Precondition Failed`
+  when it does not hold. The order is RFC 9110 section 13.2.2.
+- A GET with one `bytes` range answers `206 Partial Content` with
+  `Content-Range`; a range that starts past the end answers `416` with
+  `Content-Range: bytes */<length>`. Several ranges, another unit, a malformed
+  header or an `If-Range` that does not match strongly get the whole file with
+  200, which RFC 9110 allows. HEAD ignores `Range`. Responses say
+  `Accept-Ranges: bytes`.
+
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:
 

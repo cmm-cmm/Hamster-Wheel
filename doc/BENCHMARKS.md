@@ -2790,3 +2790,53 @@ comment: Rust would treat the worker as free once the response arrived, so a
 request sent to it while a cleanup was failing could get a 502. Shipping it
 safely needs a protocol step that tells Rust when cleanup has finished, separately from the response; that is an owner decision and is not
 part of this change.
+
+### 2026-12-12 — static validators, conditional requests and ranges (Linux)
+
+Raw: [`linux_static_validators_ab_20261212.jsonl`](../benchmarks/results/linux_static_validators_ab_20261212.jsonl).
+`benchmarks/linux_http.py --runs 5 static`, three rounds, order alternated
+(round 2 runs base first). Base is the `static_io` build from dev `728da48`.
+Candidate adds `ETag`, `Last-Modified` and `Accept-Ranges` to every file
+response (about 85 bytes more per response) and checks the conditional and
+`Range` headers. Same 4-core host as above, root on ext4 (inline).
+
+A timing probe on the response builder before the run: building the
+validators with `format!` cost 290 ns per response; writing them by hand cost
+74 ns. The whole 200 response went from 146 ns to about 300 ns. Reserving
+header-map room up front made both slower (178 / 350 ns), so it was dropped.
+
+| Round | Cell | Binary | RPS min / median / max | p50 / p99 ms | Hamster CPU µs/req |
+|---|---|---|---|---|---:|
+| 1 | static 22 B C1 | candidate | 22,556 / **22,788** / 23,275 | 0.041 / 0.070 | 25.2 |
+| | | base | 21,615 / **22,416** / 24,346 | 0.042 / 0.073 | 24.6 |
+| 1 | static 22 B C32 | candidate | 112,525 / **117,205** / 137,494 | 0.232 / 0.885 | 20.8 |
+| | | base | 113,688 / **131,137** / 144,643 | 0.207 / 0.805 | 18.2 |
+| 2 | static 22 B C1 | base | 22,954 / **23,406** / 24,619 | 0.040 / 0.068 | 24.0 |
+| | | candidate | 21,086 / **23,085** / 23,540 | 0.040 / 0.069 | 25.0 |
+| 2 | static 22 B C32 | base | 107,031 / **119,989** / 139,094 | 0.226 / 0.901 | 19.6 |
+| | | candidate | 100,809 / **119,973** / 135,573 | 0.223 / 0.921 | 19.9 |
+| 3 | static 22 B C1 | candidate | 19,933 / **22,189** / 22,561 | 0.043 / 0.072 | 25.4 |
+| | | base | 19,296 / **21,774** / 22,879 | 0.043 / 0.073 | 25.8 |
+| 3 | static 22 B C32 | candidate | 96,821 / **104,822** / 129,837 | 0.259 / 1.045 | 23.1 |
+| | | base | 100,042 / **113,733** / 137,117 | 0.242 / 0.908 | 21.0 |
+
+FACT: at C1 the two are within run-to-run noise (−1.4% to +1.9%). At C32
+round 2 is a tie and rounds 1 and 3 put the candidate 8–11% lower, inside a
+min–max spread of about 30% for both binaries; Hamster CPU per request is
+about 1.6 µs higher at C32 on average. INFERENCE: most of that is writing and
+parsing the larger response on a host where oha shares the four cores, not the
+120–170 ns of header building. The same headers are what Caddy's file server
+sends, so the FrankenPHP comparison below is like for like.
+
+### 2026-12-12 — Hamster static vs FrankenPHP 1.14.1 with validators
+
+Raw: [`frankenphp_linux_static_validators_20261212.jsonl`](../benchmarks/results/frankenphp_linux_static_validators_20261212.jsonl).
+`benchmarks/frankenphp_linux.py static` (order H F F H H F), Hamster is the
+validators candidate. Both now send `ETag`, `Last-Modified` and
+`Accept-Ranges: bytes`, and both answer `If-None-Match` with 304 and a single
+`Range` with 206 (checked with curl on the same file).
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | p99 ms H / F | CPU µs/req H / F | RSS MiB H / F |
+|---|---:|---:|---:|---|---|---|
+| static 22 B C1 | 19,334 | 10,074 | 1.92 | 0.08 / 0.24 | 29 / 119 | 6 / 70 |
+| static 22 B C32 | 120,019 | 63,586 | 1.89 | 0.90 / 4.72 | 20 / 45 | 7 / 74 |

@@ -3,17 +3,22 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use bytes::Bytes;
 use hyper::{
-    Method, Request, Response, StatusCode,
+    HeaderMap, Method, Request, Response, StatusCode,
     body::Incoming,
-    header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, SERVER},
+    header::{
+        ACCEPT_RANGES, ALLOW, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderValue,
+        LAST_MODIFIED, SERVER,
+    },
 };
 
 use crate::{
     access::{AccessPolicy, is_php_source},
+    conditional::{self, Precondition, RangeDecision, Validators},
     config::SERVER_NAME,
     response_body::ResponseBody,
 };
@@ -168,19 +173,21 @@ enum FileError {
     Io(io::Error),
 }
 
-struct ResolvedFile {
+pub(crate) struct ResolvedFile {
     /// Location of the served object: the final resolved location of the
     /// opened handle, which is also what containment checked.
-    path: PathBuf,
-    content: FileContent,
-    length: u64,
+    pub(crate) path: PathBuf,
+    pub(crate) content: FileContent,
+    pub(crate) length: u64,
+    /// Modification time of the opened handle, for the validators.
+    pub(crate) modified: Option<SystemTime>,
 }
 
-enum FileContent {
+pub(crate) enum FileContent {
     /// The whole file, read through the validated handle.
     Read(Bytes),
-    /// The validated handle, to stream.
-    Open(tokio::fs::File),
+    /// The validated handle, positioned at its start, to stream.
+    Open(std::fs::File),
 }
 
 pub async fn serve(
@@ -199,7 +206,8 @@ pub async fn serve(
     }
 
     Ok(respond(
-        is_head,
+        request.method(),
+        request.headers(),
         &document_root,
         request.uri().path(),
         access,
@@ -212,32 +220,112 @@ pub async fn serve(
 /// decision for the same object. HEAD drops the validated handle after its
 /// metadata has produced the headers; GET streams that same handle.
 async fn respond(
-    is_head: bool,
+    method: &Method,
+    headers: &HeaderMap,
     document_root: &Path,
     uri_path: &str,
     access: &AccessPolicy,
     inline: bool,
 ) -> Response<ResponseBody> {
-    match resolve_file(document_root, uri_path, !is_head, inline).await {
+    // Only a plain GET takes the read-it-whole fast path: a conditional or
+    // ranged request may need none of the file, or only part of it.
+    let read_small = method == Method::GET && !conditional::has_conditions(headers);
+    match resolve_file(document_root, uri_path, read_small, inline).await {
         Ok(file)
             if access.denies_final_path(document_root, &file.path) || is_php_source(&file.path) =>
         {
             error_response(FileError::NotFound)
         }
-        Ok(file) if is_head => file_response(
-            &file.path,
-            ResponseBody::buffered(Bytes::new()),
-            file.length,
-        ),
-        Ok(file) => {
-            let body = match file.content {
-                FileContent::Read(bytes) => ResponseBody::buffered(bytes),
-                FileContent::Open(handle) => ResponseBody::file(handle, file.length),
-            };
-            file_response(&file.path, body, file.length)
-        }
+        Ok(file) => opened_response(method, headers, file),
         Err(error) => error_response(error),
     }
+}
+
+/// The response for a validated, opened file: its preconditions first
+/// (304, 412), then its range (206, 416), else the whole file. HEAD gets the
+/// headers GET would get for the whole file, without a body.
+pub(crate) fn opened_response(
+    method: &Method,
+    headers: &HeaderMap,
+    file: ResolvedFile,
+) -> Response<ResponseBody> {
+    let validators = Validators::new(file.length, file.modified);
+    match conditional::evaluate(method, headers, &validators) {
+        Precondition::Proceed => {}
+        Precondition::NotModified => {
+            let mut response = Response::new(ResponseBody::buffered(Bytes::new()));
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            insert_common_headers(&mut response);
+            insert_validators(&mut response, &validators);
+            return response;
+        }
+        Precondition::Failed => {
+            return text_response(StatusCode::PRECONDITION_FAILED, "Precondition Failed");
+        }
+    }
+
+    let (first, last) = match conditional::range(method, headers, file.length, &validators) {
+        RangeDecision::Full => {
+            let body = if method == Method::HEAD {
+                ResponseBody::buffered(Bytes::new())
+            } else {
+                match file.content {
+                    FileContent::Read(bytes) => ResponseBody::buffered(bytes),
+                    FileContent::Open(handle) => {
+                        ResponseBody::file(tokio::fs::File::from_std(handle), file.length)
+                    }
+                }
+            };
+            let mut response = file_response(&file.path, body, file.length);
+            insert_validators(&mut response, &validators);
+            return response;
+        }
+        RangeDecision::Unsatisfiable => {
+            let mut response =
+                text_response(StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable");
+            response.headers_mut().insert(
+                CONTENT_RANGE,
+                header_value(format!("bytes */{}", file.length)),
+            );
+            return response;
+        }
+        RangeDecision::Partial { first, last } => (first, last),
+    };
+
+    let length = last - first + 1;
+    let body = match file.content {
+        FileContent::Read(bytes) => ResponseBody::buffered(bytes.slice(
+            usize::try_from(first).expect("a buffered file fits in memory")
+                ..usize::try_from(last + 1).expect("a buffered file fits in memory"),
+        )),
+        FileContent::Open(mut handle) => {
+            use std::io::{Seek, SeekFrom};
+            if let Err(error) = handle.seek(SeekFrom::Start(first)) {
+                return error_response(FileError::Io(error));
+            }
+            ResponseBody::file(tokio::fs::File::from_std(handle), length)
+        }
+    };
+    let mut response = file_response(&file.path, body, length);
+    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    response.headers_mut().insert(
+        CONTENT_RANGE,
+        header_value(format!("bytes {first}-{last}/{}", file.length)),
+    );
+    insert_validators(&mut response, &validators);
+    response
+}
+
+fn insert_validators(response: &mut Response<ResponseBody>, validators: &Validators) {
+    let headers = response.headers_mut();
+    headers.insert(ETAG, header_value(validators.etag.clone()));
+    if let Some(date) = validators.last_modified() {
+        headers.insert(LAST_MODIFIED, header_value(date));
+    }
+}
+
+fn header_value(text: String) -> HeaderValue {
+    HeaderValue::try_from(text).expect("a generated header value is visible ASCII")
 }
 
 fn relative_request_path(uri_path: &str) -> Result<PathBuf, FileError> {
@@ -287,19 +375,23 @@ fn open_and_read(
     relative: PathBuf,
     read_small: bool,
 ) -> Result<ResolvedFile, FileError> {
-    let (path, file, length) = open_contained(document_root, relative)?;
+    let (path, file, metadata) = open_contained(document_root, relative)?;
+    let length = metadata.len();
+    let modified = metadata.modified().ok();
     if read_small && length <= SMALL_FILE {
         let (bytes, length) = read_whole(file, length).map_err(map_io_error)?;
         return Ok(ResolvedFile {
             path,
             content: FileContent::Read(bytes),
             length,
+            modified,
         });
     }
     Ok(ResolvedFile {
         path,
-        content: FileContent::Open(tokio::fs::File::from_std(file)),
+        content: FileContent::Open(file),
         length,
+        modified,
     })
 }
 
@@ -326,7 +418,7 @@ fn read_whole(mut file: std::fs::File, length: u64) -> io::Result<(Bytes, u64)> 
 fn open_contained(
     document_root: &Path,
     relative: PathBuf,
-) -> Result<(PathBuf, std::fs::File, u64), FileError> {
+) -> Result<(PathBuf, std::fs::File, std::fs::Metadata), FileError> {
     let mut candidate = document_root.join(relative);
     // Index selection only: this decides which name to open and is not a
     // containment check. A directory cannot be opened without
@@ -360,7 +452,7 @@ fn open_contained(
     if !metadata.is_file() {
         return Err(FileError::NotFound);
     }
-    Ok((final_location, file, metadata.len()))
+    Ok((final_location, file, metadata))
 }
 
 /// Opens `candidate` for reading, or returns `None` when it names a directory.
@@ -448,7 +540,7 @@ fn final_path_of(file: &std::fs::File) -> io::Result<PathBuf> {
 fn open_contained(
     document_root: &Path,
     relative: PathBuf,
-) -> Result<(PathBuf, std::fs::File, u64), FileError> {
+) -> Result<(PathBuf, std::fs::File, std::fs::Metadata), FileError> {
     let mut candidate = document_root.join(relative);
     let mut file = open_for_reading(&candidate).map_err(map_io_error)?;
     let mut metadata = file.metadata().map_err(map_io_error)?;
@@ -467,7 +559,7 @@ fn open_contained(
     if !metadata.is_file() {
         return Err(FileError::NotFound);
     }
-    Ok((final_location, file, metadata.len()))
+    Ok((final_location, file, metadata))
 }
 
 #[cfg(not(windows))]
@@ -581,6 +673,7 @@ pub(crate) enum Lookup {
         path: PathBuf,
         file: std::fs::File,
         length: u64,
+        modified: Option<SystemTime>,
     },
     Directory,
     Missing,
@@ -610,6 +703,7 @@ pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result
     Ok(Lookup::File {
         path,
         length: metadata.len(),
+        modified: metadata.modified().ok(),
         file,
     })
 }
@@ -639,6 +733,7 @@ pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result
     Ok(Lookup::File {
         path,
         length: metadata.len(),
+        modified: metadata.modified().ok(),
         file,
     })
 }
@@ -698,6 +793,9 @@ pub(crate) fn file_response(
         HeaderValue::from_str(&content_length.to_string())
             .expect("a file length is a valid header value"),
     );
+    response
+        .headers_mut()
+        .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response
 }
 
@@ -985,8 +1083,9 @@ mod linux_containment {
         fs::write(root.join("page.txt"), b"validated").expect("fixture written");
         fs::write(parent.join("outside.txt"), b"outside").expect("outside written");
 
-        let (path, mut file, length) =
+        let (path, mut file, metadata) =
             open_contained(&root, PathBuf::from("page.txt")).expect("inside file opens");
+        let length = metadata.len();
         assert_eq!(path, root.join("page.txt"));
         // Swap the name for a link that leaves the root, after validation.
         fs::remove_file(root.join("page.txt")).expect("fixture removed");
@@ -1045,7 +1144,7 @@ mod windows_containment_tests {
 
     use bytes::Bytes;
     use http_body_util::BodyExt;
-    use hyper::{StatusCode, header::CONTENT_LENGTH};
+    use hyper::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH};
 
     use super::{
         respond,
@@ -1139,11 +1238,14 @@ mod windows_containment_tests {
     }
 
     async fn fetch(is_head: bool, root: &Path, uri_path: &str) -> Fetched {
+        let method = if is_head { Method::HEAD } else { Method::GET };
         let response = respond(
-            is_head,
+            &method,
+            &HeaderMap::new(),
             root,
             uri_path,
             &crate::access::AccessPolicy::default(),
+            false,
         )
         .await;
         let status = response.status();

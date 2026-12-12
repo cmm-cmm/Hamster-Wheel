@@ -398,8 +398,11 @@ Morph remains valuable, but its previous 0.5 placement is rejected.
   generations and observable baselines. They are post-1.0 R&D with no promised
   version.
 
-Other post-1.0 candidates are automatic HTTPS, WebSocket proxying, static range
-support if not pulled by a real workload, HTTP/3,
+Static validators, conditional requests and single-range support landed on
+2026-12-12 (doc/CONFIGURATION.md), pulled forward by the owner's goal of
+matching FrankenPHP's file server.
+
+Other post-1.0 candidates are automatic HTTPS, WebSocket proxying, HTTP/3,
 TransmitFile/sendfile/mmap/cache experiments, advanced proxy policies, service
 discovery, container orchestration, GUI integration and additional framework
 adapters selected by real demand.
