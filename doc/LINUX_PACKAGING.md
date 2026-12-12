@@ -20,7 +20,7 @@ The tarball is a relocatable directory. Relative paths in its `hamster.toml`
 resolve beside that file, so it runs from wherever it is unpacked:
 
 ```text
-hamster-wheel-0.8.0-linux-x86_64/
+hamster-wheel-0.9.0-linux-x86_64/
   bin/hamster-wheel
   hamster.toml            static site on :8080, admin on 127.0.0.1:9090
   public/index.html
@@ -30,8 +30,8 @@ hamster-wheel-0.8.0-linux-x86_64/
 ```
 
 ```sh
-tar xzf hamster-wheel-0.8.0-linux-x86_64.tar.gz
-cd hamster-wheel-0.8.0-linux-x86_64
+tar xzf hamster-wheel-0.9.0-linux-x86_64.tar.gz
+cd hamster-wheel-0.9.0-linux-x86_64
 bin/hamster-wheel --config hamster.toml
 ```
 

@@ -100,9 +100,10 @@ requires `FILEVERSION` to match the package version, the strings to be
 present, and `--validate` to report the same build the resource does. Losing
 the resource again fails the suite rather than a deployment.
 
-The version number itself is `0.8.0`: the 0.8 scope in
-`doc/ROADMAP_0_5_TO_1_0.md` is met on Windows, and 0.9 is in progress. It is
-one line in `Cargo.toml` if the owner reads the milestone differently.
+The version number was `0.8.0` when this was written: the 0.8 scope in
+`doc/ROADMAP_0_5_TO_1_0.md` was met on Windows, and 0.9 was in progress. On
+2026-12-12 the owner chose `0.9.0` for the version `main` receives; it is
+one line in `Cargo.toml`.
 
 ## Upgrading
 
