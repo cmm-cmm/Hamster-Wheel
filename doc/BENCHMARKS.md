@@ -2927,3 +2927,65 @@ sidecars, candidate = this change; second round in reverse order):
 FACT: C1 differs by -2.2% and +1.8% and C32 by -3.5% and -3.1% across the two
 rounds; earlier rounds on this host spread up to 8% at C32. No regression is
 claimed or ruled out below that resolution.
+
+### 2026-12-12 — Laravel: respond before cleanup (Linux)
+
+Raw: [`frankenphp_linux_laravel_respond_before_cleanup_20261212.jsonl`](../benchmarks/results/frankenphp_linux_laravel_respond_before_cleanup_20261212.jsonl)
+(48 rows, field `run` 1-6).
+
+- **Command:** `python3 benchmarks/frankenphp_linux.py --frankenphp <fp-v1.12.0>
+  --oha <oha> --laravel www/pms-scratch --respond-before-cleanup laravel`, run six
+  times back to back after `cargo build --release`. Each run alternates three
+  rounds per server per cell, so the 18 Hamster rounds of a cell can be paired
+  with the FrankenPHP round taken next to them.
+- **Host, binaries, PHP and application:** as in the FrankenPHP 1.12.0 entry
+  above (4 vCPU, kernel 6.18, the same FrankenPHP binary as PHP CLI on both
+  sides, the same `php.ini`, the same scratch Laravel 12 / Octane 2 app).
+- **Hamster:** this branch on dev `4b8a66b` with `php.respond_before_cleanup =
+  true`. FrankenPHP has no such switch; its Octane worker always answers before
+  cleanup.
+- **What changed since the "Experiment, not shipped" table above:**
+  1. The response is sent before cleanup through the protocol's
+     `RESPONSE_BEFORE_CLEANUP` / `CLEANUP_DONE` kinds, so the server knows when
+     the worker may run the next request.
+  2. The worker's stdout pipe is grown to 256 KiB on Linux. Profiling one
+     worker serving the 80 KiB welcome page, PHP's write of the response frame
+     took about 100 µs through the default 64 KiB pipe and about 50 µs after.
+  3. `protocol.php` copies the response body once instead of three times and
+     reads integers with `unpack` offsets instead of `substr`.
+  4. A request that arrives while a worker cleans up is written to its pipe
+     during the cleanup when its frame is at most 32 KiB, so PHP starts on it
+     right after `CLEANUP_DONE`.
+  5. Idle workers are taken last in, first out. In separate W4 C1 runs (not the
+     driver) this moved `/login` from 1,011-1,034 to 1,138-1,155 RPS and the
+     welcome page from 735-847 to 914-966 RPS.
+
+Medians over all 18 rounds; "paired" is the median of the 18 per-round
+Hamster/FrankenPHP ratios, and "wins" counts rounds where Hamster was faster.
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | paired | wins | p99 ms H / F | CPU µs/req H / F |
+|---|---:|---:|---:|---:|---:|---|---|
+| laravel /login W4 C1 | 1,006 | 946 | 1.06 | 1.05 | 12/18 | 1.46 / 1.58 | 1078 / 1152 |
+| laravel /login W4 C16 | 3,368 | 2,962 | 1.14 | 1.12 | 18/18 | 7.78 / 9.68 | 1051 / 1239 |
+| laravel welcome W4 C1 | 766 | 738 | 1.04 | 1.03 | 15/18 | 1.85 / 2.17 | 1448 / 1552 |
+| laravel welcome W4 C16 | 2,440 | 2,263 | 1.08 | 1.08 | 18/18 | 9.98 / 12.22 | 1442 / 1664 |
+
+No errors or unexpected statuses on either side.
+
+FACT: Hamster's median is ahead in all four cells, and at C16 it was faster in
+every round. FACT: at C1 the margin (3-6%) is smaller than the run-to-run
+spread on this host; per-run ratios ranged 0.92-1.20 for `/login` C1 and
+0.99-1.23 for welcome C1, so a single run can show either server ahead.
+
+INFERENCE: at C1 the remaining time is Laravel itself. An instrumented copy of
+the worker serving the welcome page with one worker spent about 1,090 µs of
+about 1,160 µs per request inside Octane's `handle`, about 30 µs decoding the
+request and building the Symfony request, about 75 µs encoding and writing the
+response (47 µs of it the pipe write), and waited about 20 µs for the next
+request.
+
+- **RSS:** still not comparable (about 700 MiB against 210 MiB), for the reason
+  given in the 1.12.0 entry: each Hamster worker is a whole FrankenPHP binary
+  used as a PHP CLI.
+- **Not measured here:** the default mode (`respond_before_cleanup` off). Items
+  2, 3 and 5 also apply to it.
