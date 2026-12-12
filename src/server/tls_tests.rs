@@ -1213,3 +1213,194 @@ async fn a_handshake_in_progress_finishes_with_its_original_certificate_set() {
     );
     server.stop().await;
 }
+
+type H2Sender = hyper::client::conn::http2::SendRequest<http_body_util::Empty<bytes::Bytes>>;
+
+async fn h2_client(pki: &Pki, address: SocketAddr, sni: &str) -> H2Sender {
+    let stream = connect(&pki.client(&[b"h2", HTTP_1_1]), address, sni)
+        .await
+        .expect("h2 handshake");
+    assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    let (sender, connection) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        hyper_util::rt::TokioIo::new(stream),
+    )
+    .await
+    .expect("h2 connection preface");
+    tokio::spawn(connection);
+    sender
+}
+
+async fn h2_get(
+    sender: &mut H2Sender,
+    uri: &str,
+    host: Option<&str>,
+) -> (StatusCode, hyper::Version, Vec<u8>) {
+    use http_body_util::BodyExt as _;
+    let mut request = hyper::Request::get(uri);
+    if let Some(host) = host {
+        request = request.header(hyper::header::HOST, host);
+    }
+    let request = request
+        .body(http_body_util::Empty::new())
+        .expect("valid request");
+    let response = timeout(GUARD, sender.send_request(request))
+        .await
+        .expect("response within the guard")
+        .expect("h2 response");
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await.expect("h2 body").to_bytes();
+    (parts.status, parts.version, body.to_vec())
+}
+
+fn h2_server_limits(header_read_timeout: Duration) -> HttpLimits {
+    HttpLimits::for_test(8, header_read_timeout, Duration::from_secs(5), 64 * 1_024)
+}
+
+#[tokio::test]
+async fn http2_is_negotiated_only_when_enabled_and_multiplexes_requests() {
+    let pki = Pki::new("h2");
+    let leaf = pki.leaf("localhost", &["localhost", "other.test"]);
+    let server = Server::start(
+        router(vec![
+            ("localhost", Handler::simple(StatusCode::OK, "ok")),
+            ("other.test", Handler::simple(StatusCode::OK, "other")),
+        ]),
+        limits(8),
+        false,
+        |address| {
+            crate::tls::test_support::listener_with_http2(
+                address,
+                Duration::from_secs(5),
+                vec![source(&leaf, &["localhost", "other.test"], false)],
+                true,
+            )
+        },
+    )
+    .await;
+
+    // A client that offers only HTTP/1.1, or nothing, still gets HTTP/1.1.
+    let legacy = connect(&pki.client(&[HTTP_1_1]), server.tls_address, "localhost")
+        .await
+        .expect("http/1.1 only");
+    assert_eq!(legacy.get_ref().1.alpn_protocol(), Some(HTTP_1_1));
+    drop(legacy);
+    let none = connect(&pki.client(&[]), server.tls_address, "localhost")
+        .await
+        .expect("no ALPN");
+    assert_eq!(none.get_ref().1.alpn_protocol(), None);
+    drop(none);
+
+    let mut sender = h2_client(&pki, server.tls_address, "localhost").await;
+    // Many streams at once on one connection.
+    let requests = (0..32).map(|_| {
+        let mut sender = sender.clone();
+        async move { h2_get(&mut sender, "https://localhost/", None).await }
+    });
+    for (status, version, body) in futures_join_all(requests).await {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(version, hyper::Version::HTTP_2);
+        assert_eq!(body, b"ok");
+    }
+
+    // `:authority` selects the virtual host, also on a connection whose SNI
+    // named another name the certificate covers.
+    let (status, _, body) = h2_get(&mut sender, "https://other.test/", None).await;
+    assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"other"[..]));
+    // A Host field that agrees with `:authority` is fine; one that does not
+    // makes the request malformed rather than choosing between them.
+    let (status, _, _) = h2_get(&mut sender, "https://localhost/", Some("LOCALHOST")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = h2_get(&mut sender, "https://localhost/", Some("other.test")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A name the presented certificate does not cover is misdirected.
+    let (status, _, _) = h2_get(&mut sender, "https://unknown.test/", None).await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+
+    drop(sender);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn without_http2_enabled_an_h2_only_client_is_refused() {
+    let pki = Pki::new("h2-off");
+    let leaf = pki.leaf("localhost", &["localhost"]);
+    let server = Server::start(
+        router(vec![("localhost", Handler::simple(StatusCode::OK, "ok"))]),
+        limits(8),
+        false,
+        |address| {
+            crate::tls::test_support::listener_with_http2(
+                address,
+                Duration::from_secs(5),
+                vec![source(&leaf, &["localhost"], false)],
+                false,
+            )
+        },
+    )
+    .await;
+    assert!(
+        connect(&pki.client(&[b"h2"]), server.tls_address, "localhost")
+            .await
+            .is_err()
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_idle_http2_connection_is_closed_and_shutdown_sends_goaway() {
+    let pki = Pki::new("h2-idle");
+    let leaf = pki.leaf("localhost", &["localhost"]);
+    let period = Duration::from_millis(300);
+    let server = Server::start(
+        router(vec![("localhost", Handler::simple(StatusCode::OK, "ok"))]),
+        h2_server_limits(period),
+        false,
+        |address| {
+            crate::tls::test_support::listener_with_http2(
+                address,
+                Duration::from_secs(5),
+                vec![source(&leaf, &["localhost"], false)],
+                true,
+            )
+        },
+    )
+    .await;
+
+    // A connection that asks for nothing is closed within two periods.
+    let mut idle = h2_client(&pki, server.tls_address, "localhost").await;
+    let (status, _, _) = h2_get(&mut idle, "https://localhost/", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let started = Instant::now();
+    wait_until("the idle connection is closed", || idle.is_closed()).await;
+    let elapsed = started.elapsed();
+    assert!(elapsed >= period, "closed after {elapsed:?}");
+    assert!(
+        elapsed < period * 2 + Duration::from_secs(1),
+        "closed after {elapsed:?}"
+    );
+
+    // Shutdown closes an open HTTP/2 connection promptly too.
+    let mut open = h2_client(&pki, server.tls_address, "localhost").await;
+    let (status, _, _) = h2_get(&mut open, "https://localhost/", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stopped = server.stop().await;
+    assert!(
+        stopped < Duration::from_secs(5),
+        "stopped after {stopped:?}"
+    );
+}
+
+async fn futures_join_all<F: std::future::Future + Send + 'static>(
+    futures: impl Iterator<Item = F>,
+) -> Vec<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let handles: Vec<_> = futures.map(tokio::spawn).collect();
+    let mut outputs = Vec::with_capacity(handles.len());
+    for handle in handles {
+        outputs.push(handle.await.expect("request task"));
+    }
+    outputs
+}

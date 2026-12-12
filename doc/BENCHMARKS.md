@@ -2874,3 +2874,56 @@ with `precompressed = ["br", "gzip"]`:
 FACT: no cell differs beyond run-to-run noise; the extra open for a sidecar
 does not show at this resolution. The third cell ran last and was the
 fastest, which is the host warming, not a cheaper path.
+
+### 2026-12-12 — HTTPS and HTTP/2 against FrankenPHP (Linux)
+
+Raw: [`tls_linux_http2_20261212.jsonl`](../benchmarks/results/tls_linux_http2_20261212.jsonl),
+[`linux_static_http2_ab_20261212.jsonl`](../benchmarks/results/linux_static_http2_ab_20261212.jsonl).
+Same 4-core host; oha 1.17.0 on the same machine with `--insecure`.
+`benchmarks/tls_linux.py`: both servers on one self-signed P-256 certificate,
+each with its own default TLS settings, runs ordered H F F H H F with a fresh server
+and a 1,000-request warm-up each; RPS listed min / median / max of three, p99,
+CPU and RSS from the median run. Hamster has `server.tls.http2 = true` and
+serves `public/` (22 B `index.html`); FrankenPHP 1.14.1 `file_server` on the
+same directory, and for the worker cell the same worker script as
+`frankenphp_linux.py` with 4 workers. Connections are kept open, so handshakes
+are not in the numbers. "h2 4x8" means 4 connections with 8 concurrent
+streams each.
+
+| Cell | Hamster RPS | FrankenPHP RPS | median ratio | p99 ms (H / F) | CPU µs/req (H / F) | RSS MiB (H / F) |
+|---|---|---|---:|---|---|---|
+| static 22 B h1 C1 | 18,110 / 19,074 / 20,861 | 9,343 / 11,478 / 11,697 | 1.66 | 0.08 / 0.21 | 29.8 / 104.0 | 9 / 72 |
+| static 22 B h1 C32 | 89,155 / 91,936 / 97,460 | 57,597 / 62,086 / 62,897 | 1.48 | 1.17 / 5.97 | 26.2 / 45.8 | 11 / 77 |
+| static 22 B h2 1x1 | 15,086 / 15,586 / 15,932 | 4,253 / 4,400 / 4,516 | 3.54 | 0.10 / 0.63 | 37.8 / 290.0 | 9 / 72 |
+| static 22 B h2 4x8 | 71,379 / 77,453 / 80,171 | 23,573 / 24,944 / 25,171 | 3.11 | 0.92 / 4.59 | 33.0 / 115.4 | 11 / 80 |
+| static 22 B h2 1x32 | 43,606 / 45,863 / 46,722 | 16,173 / 18,116 / 19,826 | 2.53 | 1.36 / 4.31 | 42.0 / 130.9 | 12 / 78 |
+| worker hello W4 h2 4x8 | 36,628 / 38,392 / 38,523 | 18,685 / 19,889 / 20,444 | 1.93 | 1.39 / 3.89 | 64.2 / 124.6 | 582 / 114 |
+
+FACT: Hamster leads every cell, by 1.5x on HTTPS/1.1 at C32 up to 3.5x on a
+single HTTP/2 stream; FrankenPHP spends 1.7x to 7.7x the CPU per request on
+the static cells.
+FACT: the worker cell's Hamster RSS (582 MiB) is the sum over five processes,
+and each PHP CLI worker counts its own mappings, including shared ones; it is
+not comparable to FrankenPHP's single-process figure. Whether it differs from
+earlier W4 rows, which used another PHP build, was not checked.
+HYPOTHESIS: FrankenPHP's low single-stream HTTP/2 rate (4,400 RPS, 290 µs CPU
+per request) is Go's HTTP/2 server cost on this host; not profiled.
+
+Cleartext HTTP/1.1 A/B to check the serving path did not move
+(`linux_http.py --runs 5 static`; base = dev 11bb945 with precompressed
+sidecars, candidate = this change; second round in reverse order):
+
+| Round | Cell | Binary | RPS min / median / max | p99 ms | Hamster CPU µs/req |
+|---|---|---|---|---:|---:|
+| 1 | static 22 B C1 | candidate | 20,180 / **21,576** / 23,948 | 0.074 | 26.4 |
+| 1 | static 22 B C1 | base | 20,589 / **22,063** / 23,543 | 0.070 | 26.0 |
+| 1 | static 22 B C32 | candidate | 100,732 / **115,077** / 122,122 | 0.914 | 20.5 |
+| 1 | static 22 B C32 | base | 104,512 / **119,251** / 123,078 | 0.935 | 20.0 |
+| 2 | static 22 B C1 | base | 19,133 / **20,351** / 21,734 | 0.079 | 27.2 |
+| 2 | static 22 B C1 | candidate | 18,310 / **20,724** / 22,216 | 0.079 | 27.4 |
+| 2 | static 22 B C32 | base | 98,391 / **104,327** / 113,276 | 1.004 | 23.2 |
+| 2 | static 22 B C32 | candidate | 99,873 / **101,119** / 108,981 | 1.027 | 24.3 |
+
+FACT: C1 differs by -2.2% and +1.8% and C32 by -3.5% and -3.1% across the two
+rounds; earlier rounds on this host spread up to 8% at C32. No regression is
+claimed or ruled out below that resolution.

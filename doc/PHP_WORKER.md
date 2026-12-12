@@ -359,7 +359,8 @@ listener is bound.
 Message kinds are:
 
 - `READY (1)`: protocol version `u16`, PHP PID `u32`.
-- `REQUEST (2)`: request ID `u64`; HTTP version `u8`; scheme `u8` (`1` http,
+- `REQUEST (2)`: request ID `u64`; HTTP version `u8` (`1` HTTP/1.0, `2`
+  HTTP/1.1, `3` HTTP/2.0, the last only with `server.tls.http2`); scheme `u8` (`1` http,
   `2` https: the connection's trusted scheme); typed peer and local
   endpoints (address family, 4/16 address bytes, port `u16`); method
   (`u16 + bytes`); URI, path, and query (`u32 + bytes` each); header count `u16`

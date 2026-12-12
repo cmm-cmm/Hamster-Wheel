@@ -37,10 +37,11 @@ pub fn report(config: &RuntimeConfig) -> String {
         let certificates = tls.certificates();
         let _ = writeln!(
             out,
-            "listener=https://{} certificates={} handshake_timeout_seconds={}",
+            "listener=https://{} certificates={} handshake_timeout_seconds={} http2={}",
             tls.address(),
             certificates.len(),
-            tls.handshake_timeout().as_secs()
+            tls.handshake_timeout().as_secs(),
+            tls.http2()
         );
         for certificate in certificates.iter() {
             // Expiry is the one fact about a certificate file that an operator

@@ -64,10 +64,11 @@ check_protocol('binary body', $decoded['body'], "body\0bytes");
 $decodedV6 = hamster_decode_request(request_payload(2, 6));
 check_protocol('HTTP/1.1 enum', $decodedV6['http_version'], 'HTTP/1.1');
 check_protocol('IPv6 peer', $decodedV6['peer_addr'], '2001:db8::2');
+check_protocol('HTTP/2 enum', hamster_decode_request(request_payload(3))['http_version'], 'HTTP/2.0');
 check_protocol('https scheme enum', hamster_decode_request(request_payload(2, 4, 2))['scheme'], 'https');
 
 foreach ([
-    'unsupported HTTP version' => request_payload(3),
+    'unsupported HTTP version' => request_payload(4),
     'unsupported address family' => request_payload(1, 5),
     'unsupported scheme' => request_payload(1, 4, 3),
     'zero scheme' => request_payload(1, 4, 0),

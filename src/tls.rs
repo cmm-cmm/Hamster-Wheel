@@ -53,10 +53,12 @@ mod x509;
 pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The only application protocol this listener speaks. A client that offers
-/// ALPN without it is refused by rustls; a client that offers no ALPN at all
-/// gets HTTP/1.1, which is the only thing it could have meant.
-const HTTP_1_1: &[u8] = b"http/1.1";
+/// The application protocols this listener speaks. A client that offers ALPN
+/// without any of them is refused by rustls; a client that offers no ALPN at
+/// all gets HTTP/1.1, which is the only thing it could have meant: HTTP/2
+/// over TLS is only ever negotiated (RFC 9113 section 3.2).
+pub(crate) const HTTP_1_1: &[u8] = b"http/1.1";
+pub(crate) const H2: &[u8] = b"h2";
 
 /// A handshake failure is peer-controlled, so it is reported at a rate the
 /// peer cannot influence, exactly like the body budget's refusals.
@@ -206,6 +208,8 @@ pub(crate) struct CertificateSource {
 pub(crate) struct TlsSource {
     pub(crate) listen: SocketAddr,
     pub(crate) handshake_timeout: Duration,
+    /// Offer `h2` in ALPN, ahead of `http/1.1`.
+    pub(crate) http2: bool,
     pub(crate) certificates: Vec<CertificateSource>,
 }
 
@@ -217,6 +221,7 @@ pub struct TlsListener {
     current: RwLock<Arc<CertificateSet>>,
     reload_gate: Arc<Mutex<()>>,
     handshake_timeout: Duration,
+    http2: bool,
     stats: HandshakeStats,
     #[cfg(test)]
     handshakes_started: AtomicU64,
@@ -247,6 +252,7 @@ impl fmt::Debug for TlsListener {
             .debug_struct("TlsListener")
             .field("address", &self.address)
             .field("handshake_timeout", &self.handshake_timeout)
+            .field("http2", &self.http2)
             .field("certificates", &self.certificates().len())
             .finish_non_exhaustive()
     }
@@ -260,7 +266,7 @@ impl TlsListener {
     /// setup. Errors name the configuration field and path, never key bytes.
     pub(crate) fn compile(source: TlsSource) -> Result<Self, String> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let current = compile_set(&source.certificates, Arc::clone(&provider))?;
+        let current = compile_set(&source.certificates, Arc::clone(&provider), source.http2)?;
         Ok(Self {
             address: source.listen,
             source: source.certificates.into_boxed_slice(),
@@ -268,6 +274,7 @@ impl TlsListener {
             current: RwLock::new(Arc::new(current)),
             reload_gate: Arc::new(Mutex::new(())),
             handshake_timeout: source.handshake_timeout,
+            http2: source.http2,
             stats: HandshakeStats::new(),
             #[cfg(test)]
             handshakes_started: AtomicU64::new(0),
@@ -280,11 +287,12 @@ impl TlsListener {
         let gate = Arc::clone(&self.reload_gate).lock_owned().await;
         let source = self.source.to_vec();
         let provider = Arc::clone(&self.provider);
+        let http2 = self.http2;
         // Cancellation cannot stop a queued/running blocking filesystem job.
         // That job retains serialization until it finishes; on success keep
         // the guard through adoption too, preventing out-of-order commits.
         let (replacement, _gate) = tokio::task::spawn_blocking(move || {
-            compile_set(&source, provider).map(|replacement| (replacement, gate))
+            compile_set(&source, provider, http2).map(|replacement| (replacement, gate))
         })
         .await
         .map_err(|error| format!("TLS certificate reload task failed: {error}"))??;
@@ -307,6 +315,11 @@ impl TlsListener {
 
     pub const fn handshake_timeout(&self) -> Duration {
         self.handshake_timeout
+    }
+
+    /// Whether ALPN offers `h2`.
+    pub const fn http2(&self) -> bool {
+        self.http2
     }
 
     pub fn certificates(&self) -> Arc<[CertificateReport]> {
@@ -372,6 +385,7 @@ impl TlsListener {
 fn compile_set(
     certificates: &[CertificateSource],
     provider: Arc<CryptoProvider>,
+    http2: bool,
 ) -> Result<CertificateSet, String> {
     let now = unix_now();
     let mut resolver = CertificateResolver::default();
@@ -408,7 +422,13 @@ fn compile_set(
         .map_err(|error| format!("server.tls: {error}"))?
         .with_no_client_auth()
         .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
-    config.alpn_protocols = vec![HTTP_1_1.to_vec()];
+    // The server's preference order: rustls picks the first of ours the
+    // client also offers. A client that offers no ALPN still gets HTTP/1.1.
+    config.alpn_protocols = if http2 {
+        vec![H2.to_vec(), HTTP_1_1.to_vec()]
+    } else {
+        vec![HTTP_1_1.to_vec()]
+    };
     Ok(CertificateSet {
         acceptor: TlsAcceptor::from(Arc::new(config)),
         resolver,

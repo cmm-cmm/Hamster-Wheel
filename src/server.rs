@@ -7,7 +7,7 @@ use std::{
     task::Poll,
 };
 
-use hyper::{body::Body as _, server::conn::http1};
+use hyper::{body::Body as _, server::conn::http1, service::Service as _};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::time::{Instant, timeout};
 use tokio::{
@@ -296,8 +296,13 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
             }
             Some(tls) => {
                 outln!(
-                    "Hamster Wheel listening on https://{address} ({} certificate(s), TLS 1.2/1.3, ALPN http/1.1, handshake timeout {} s)",
+                    "Hamster Wheel listening on https://{address} ({} certificate(s), TLS 1.2/1.3, ALPN {}, handshake timeout {} s)",
                     tls.certificates().len(),
+                    if tls.http2() {
+                        "h2,http/1.1"
+                    } else {
+                        "http/1.1"
+                    },
                     tls.handshake_timeout().as_secs()
                 );
                 // Report the current generation at startup and after reload.
@@ -735,7 +740,16 @@ async fn serve_connection(
     let stream = WriteProgressTimeout::new(lingering, http_limits.write_progress_timeout());
     let Some(tls) = tls else {
         let connection = ConnectionInfo::new(transport, Scheme::Http);
-        serve_http(stream, connection, None, context, close_signals, shutdown).await;
+        serve_http(
+            stream,
+            connection,
+            None,
+            false,
+            context,
+            close_signals,
+            shutdown,
+        )
+        .await;
         return;
     };
     // Boxed so that a cleartext connection's task is not sized for the TLS
@@ -773,10 +787,13 @@ async fn serve_tls(
     };
     if let Some((stream, scope)) = accepted {
         let connection = ConnectionInfo::new(transport, Scheme::Https);
+        // Only an h2 the listener offered can have been selected.
+        let http2 = stream.get_ref().1.alpn_protocol() == Some(crate::tls::H2);
         serve_http(
             stream,
             connection,
             Some(scope),
+            http2,
             context,
             close_signals,
             shutdown,
@@ -793,6 +810,7 @@ async fn serve_http<I>(
     io: I,
     connection_info: ConnectionInfo,
     scope: Option<Arc<CertificateScope>>,
+    http2: bool,
     context: ServeContext,
     close_signals: Arc<CloseSignals>,
     mut shutdown: watch::Receiver<bool>,
@@ -843,6 +861,64 @@ async fn serve_http<I>(
                 })
             }
         });
+    if http2 {
+        let activity = Arc::new(crate::http2::Activity::default());
+        let streams = Arc::clone(&activity);
+        let service =
+            hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                let guard = streams.begin();
+                let response = service.call(request);
+                async move {
+                    response.await.map(|response| {
+                        response.map(|body| crate::http2::ActiveBody::new(body, guard))
+                    })
+                }
+            });
+        let connection =
+            crate::http2::builder(&http_limits).serve_connection(TokioIo::new(io), service);
+        tokio::pin!(connection);
+        // The header deadline is HTTP/1.1's idle limit; HTTP/2 applies the
+        // same interval to a connection with nothing in flight.
+        let period = http_limits.header_read_timeout();
+        tokio::select! {
+            result = &mut connection => {
+                if let Err(error) = result && should_report_connection_error(&error) {
+                    errln!(
+                        "failed to serve connection from {} to {}: {error}",
+                        transport.peer_addr(),
+                        transport.local_addr()
+                    );
+                }
+            }
+            close = async {
+                tokio::select! {
+                    () = activity.idle(period) => true,
+                    stopped = shutdown.wait_for(|stop| *stop) => {
+                        if stopped.is_ok() {
+                            close_signals.server_stopping();
+                        }
+                        stopped.is_ok()
+                    }
+                }
+            } => {
+                if close {
+                    // GOAWAY: no new streams; streams in flight finish within
+                    // the same bounded drain HTTP/1.1 uses.
+                    connection.as_mut().graceful_shutdown();
+                    if let Ok(Err(error)) = timeout(period, connection.as_mut()).await
+                        && should_report_connection_error(&error)
+                    {
+                        errln!(
+                            "failed to gracefully close connection from {} to {}: {error}",
+                            transport.peer_addr(),
+                            transport.local_addr()
+                        );
+                    }
+                }
+            }
+        }
+        return;
+    }
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())

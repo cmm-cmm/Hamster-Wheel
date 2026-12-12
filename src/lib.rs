@@ -17,6 +17,7 @@ pub mod fastcgi;
 #[cfg(feature = "profiling")]
 pub mod fastcgi_profile;
 mod handler;
+mod http2;
 mod lingering_close;
 pub mod metrics;
 mod php_protocol;

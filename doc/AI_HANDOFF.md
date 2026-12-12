@@ -1,6 +1,26 @@
 # AI Handoff
 
-## Current: precompressed sidecars (2026-12-12, phase 3b, part 1)
+## Current: HTTP/2 over TLS (2026-12-12, phase 3b, part 2)
+
+Branch `claude/phase3c-http2` from `dev` 11bb945. Full design and limits:
+`doc/HTTP2.md`.
+
+FACT: hyper feature `http2` added (brings `h2` 0.4). `server.tls.http2`
+(default false) puts `h2` first in ALPN. `serve_tls` reads the negotiated
+protocol and `serve_http` takes an `http2` flag: HTTP/2 uses
+`crate::http2::builder` (128 streams, header list = `http1_max_buffer_size`)
+and an idle rule (`http2::Activity`, closes after 1-2 `header_read_timeout`
+with nothing in flight), GOAWAY + bounded drain on shutdown. Router: for
+`Version::HTTP_2` with a URI authority, route by it, reject a disagreeing
+Host with 400, then set Host. Worker protocol: HTTP version code 3 =
+`HTTP/2.0` (Rust and `fixtures/php-worker/protocol.php`); FastCGI sends
+`SERVER_PROTOCOL=HTTP/2.0`. Tests: 3 TLS integration, 1 unit, config, PHP
+protocol check. 313 tests pass. New driver `benchmarks/tls_linux.py`.
+
+Next: Early Hints 103 (needs a way for PHP to send interim headers; check
+hyper's server support first); on-the-fly compression (codec crate decision).
+
+## Previous: precompressed sidecars (2026-12-12, phase 3b, part 1)
 
 Branch `claude/phase3b-precompressed` from `dev` c511547.
 

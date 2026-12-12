@@ -115,10 +115,20 @@ pub(crate) fn listener(
     handshake_timeout: Duration,
     certificates: Vec<CertificateSource>,
 ) -> Arc<TlsListener> {
+    listener_with_http2(address, handshake_timeout, certificates, false)
+}
+
+pub(crate) fn listener_with_http2(
+    address: SocketAddr,
+    handshake_timeout: Duration,
+    certificates: Vec<CertificateSource>,
+    http2: bool,
+) -> Arc<TlsListener> {
     Arc::new(
         TlsListener::compile(TlsSource {
             listen: address,
             handshake_timeout,
+            http2,
             certificates,
         })
         .expect("compile test TLS listener"),

@@ -43,6 +43,13 @@ Khác với `doc/FRANKENPHP_BENCHMARK.md` ở hai điểm:
      rồi slot được tạo lại; các worker khác không bị ảnh hưởng.
 
 
+> **Cập nhật 12/12/2026, HTTP/2 qua TLS.** Hamster bật `server.tls.http2` và FrankenPHP 1.14.1 dùng
+> cùng một chứng chỉ, đo qua HTTPS (`benchmarks/tls_linux.py`, H F F H H F, trung vị). Static 22 B:
+> HTTP/1.1 C1 19.074 / 11.478 RPS (1,66 lần), C32 91.936 / 62.086 (1,48 lần); HTTP/2 1 kết nối 1 luồng
+> 15.586 / 4.400 (3,5 lần), 4 kết nối × 8 luồng 77.453 / 24.944 (3,1 lần, p99 0,92 / 4,59 ms), 1 kết
+> nối × 32 luồng 45.863 / 18.116 (2,5 lần). Worker hello 4 worker qua HTTP/2 4 × 8: 38.392 / 19.889
+> (1,93 lần). Chi tiết trong `doc/BENCHMARKS.md`.
+>
 > **Cập nhật 12/12/2026, giai đoạn 3a.** Hamster nay gửi `ETag`, `Last-Modified`, `Accept-Ranges` như
 > file server của Caddy, trả 304 cho request có điều kiện và 206 cho một khoảng byte. Với cùng các
 > header đó ở hai bên, static C1 19.334 / 10.074 RPS (1,92 lần), C32 120.019 / 63.586 (1,89 lần, p99
@@ -268,8 +275,8 @@ Riêng về file static, cách Hamster mở file đọc trực tiếp từ mã n
 
 1. **Chỉ một máy 4 vCPU, công cụ đo chạy chung máy.** Hai server và `oha` tranh CPU với nhau. Số tuyệt
    đối chỉ mô tả máy này.
-2. **Chỉ HTTP/1.1, không TLS, không nén.** HTTP/2, HTTP/3, TLS tự động và nén là thế mạnh của
-   FrankenPHP/Caddy nhưng chưa được đo.
+2. **Các bảng chính chỉ HTTP/1.1, không TLS, không nén.** HTTPS và HTTP/2 được đo riêng từ 12/12
+   (xem phần cập nhật ở đầu). HTTP/3, TLS tự động và nén lúc chạy vẫn chưa được đo.
 3. **Laravel là `pms-scratch`, không phải PMS thật.** Session và cache để trong bộ nhớ, không có MySQL
    hay Redis. Với ứng dụng nặng database, cả hai server sẽ còn gần nhau hơn.
 4. **Không có lượt đo nào kéo dài, crash, recycle hay đổi worker.** Hành vi khi lỗi của hai server
