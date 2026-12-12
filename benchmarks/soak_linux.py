@@ -212,6 +212,8 @@ def main():
             main_threads=dict(min=min(threads), max=max(threads)),
             workers=sorted({s["workers"] for s in samples}),
             server_log_lines=len(log_lines),
+            server_log_kinds={kind: sum(kind in line for line in log_lines) for kind in (
+                "failed to serve connection", "reload", "certificate", "worker")},
             server_log_tail=log_lines[-5:])), flush=True)
 
 

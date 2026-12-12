@@ -69,9 +69,10 @@ them:
 4. **Whether HTTP/2 stays opt-in** (`server.tls.http2`), and the roadmap's
    gate 6: is 1.0 edge-capable (HTTP/2 is then a 1.0 requirement) or
    origin-only behind another TLS terminator.
-5. **Open product questions recorded elsewhere**: whether a Laravel response
-   may be sent before the worker's cleanup finishes (an opt-in protocol step
-   if yes); whether runtime compression gets a codec dependency.
+5. **Open product questions recorded elsewhere**: whether runtime
+   compression gets a codec dependency. (Answered on 2026-12-12: a Laravel
+   response may be sent before the worker's cleanup, opt-in only, as
+   `php.respond_before_cleanup`.)
 6. **Whether to publish at all**: a tag, a GitHub release, a `.deb`, an
    image in a registry. Each is a separate yes.
 
@@ -82,7 +83,7 @@ them:
 | A. Gates (Linux) | met on `dev` at the commit that adds this file: fmt, both Clippy runs, bench build, audit, 317 tests |
 | A. Ignored suites (Linux) | met on 2026-12-12 with PHP 8.3 and Laravel (`doc/LINUX_VERIFICATION.md`) |
 | A. Windows | **not met**: no Windows host was available for the 0.9 Linux and HTTP/2 work; only cross-target Clippy ran |
-| B. Soak | SOAK_STATUS |
+| B. Soak | met on Linux: 60 minutes, 207 million requests, no errors, 11 reloads, flat memory and descriptors (`doc/SOAK.md`); Windows not run |
 | B. Fuzzing | met: five targets, 20 minutes each, two findings fixed, one upstream debug-only assertion recorded |
 | B. Packages | met for the tarball and `.deb`; the container image built and ran, and the configuration permission fix was checked in a systemd container |
 | B. Security review | met for Linux and HTTP/2; the Windows sections are from October and predate HTTP/2 |
