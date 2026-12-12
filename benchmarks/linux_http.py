@@ -116,11 +116,13 @@ def wait_for_port(port, seconds=15):
     raise SystemExit(f"port {port} never opened")
 
 
-def load(oha, path, requests, concurrency, method, body):
+def load(oha, path, requests, concurrency, method, body, headers=()):
     command = [oha, "--no-tui", "--output-format", "json", "-n", str(requests),
                "-c", str(concurrency), "-m", method]
     if body is not None:
         command += ["-d", body]
+    for header in headers:
+        command += ["-H", header]
     command.append(f"http://127.0.0.1:8080{path}")
     return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
 

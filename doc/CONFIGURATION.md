@@ -85,8 +85,8 @@ configure:
   200, which RFC 9110 allows. HEAD ignores `Range`. Responses say
   `Accept-Ranges: bytes`.
 
-A static location can serve precompressed copies of its files. Hamster never
-compresses at request time; it serves a sidecar that sits next to the file:
+A static location can serve precompressed copies of its files. This does not
+compress at request time; it serves a sidecar that sits next to the file:
 
 ```toml
 [[hosts.locations]]
@@ -110,6 +110,22 @@ plain file is served. Every file response from such a location carries
 representation is served. Unknown or repeated encodings are configuration
 errors, and `precompressed` on another handler is an error. Without the key,
 `.br`, `.zst` and `.gz` files are ordinary files.
+
+Any location except `not_found` can also compress responses at request time,
+off unless configured:
+
+```toml
+compress = ["zstd", "br", "gzip"]   # server's order of preference
+compress_min_length = 512            # optional; smaller known-length bodies go as is
+```
+
+Only textual media types are compressed, never a response that already has a
+`Content-Encoding` (so a precompressed sidecar is sent as is), a 206, or a
+response marked `Cache-Control: no-transform`. A compressed response gets a
+weak `ETag` and no `Accept-Ranges`. The rules, the levels, the cost and the
+BREACH caveat are in `doc/COMPRESSION.md`. Unknown or repeated encodings, an
+empty list, `compress_min_length` without `compress`, and `compress` on
+`not_found` are configuration errors.
 
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:

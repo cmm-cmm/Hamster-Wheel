@@ -12,7 +12,7 @@ use tokio::{
     io::{AsyncRead, ReadBuf},
 };
 
-use crate::{fastcgi::FastCgiBody, proxy::ProxyBody};
+use crate::{compression::CompressBody, fastcgi::FastCgiBody, proxy::ProxyBody};
 
 /// Maximum application buffer produced for one static-file body frame.
 ///
@@ -36,6 +36,11 @@ pub(crate) enum ResponseBody {
     File(FileBody),
     Proxy(Box<ProxyBody>),
     FastCgi(Box<FastCgiBody>),
+    /// Any of the streaming shapes above, compressed (doc/COMPRESSION.md).
+    Compressed(Box<CompressBody>),
+    /// Frames handed out one per poll, for tests of the streaming wrappers.
+    #[cfg(test)]
+    Frames(std::collections::VecDeque<Result<Frame<Bytes>, io::Error>>),
 }
 
 impl ResponseBody {
@@ -49,6 +54,15 @@ impl ResponseBody {
 
     pub(crate) fn fastcgi(body: FastCgiBody) -> Self {
         Self::FastCgi(Box::new(body))
+    }
+
+    pub(crate) fn compressed(body: CompressBody) -> Self {
+        Self::Compressed(Box::new(body))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_frames(frames: Vec<Result<Frame<Bytes>, io::Error>>) -> Self {
+        Self::Frames(frames.into())
     }
 
     pub(crate) fn file(mut file: File, length: u64) -> Self {
@@ -80,6 +94,9 @@ impl Body for ResponseBody {
             Self::File(body) => Pin::new(body).poll_frame(cx),
             Self::Proxy(body) => Pin::new(body.as_mut()).poll_frame(cx),
             Self::FastCgi(body) => Pin::new(body.as_mut()).poll_frame(cx),
+            Self::Compressed(body) => Pin::new(body.as_mut()).poll_frame(cx),
+            #[cfg(test)]
+            Self::Frames(frames) => Poll::Ready(frames.pop_front()),
         }
     }
 
@@ -89,6 +106,9 @@ impl Body for ResponseBody {
             Self::File(body) => body.is_end_stream(),
             Self::Proxy(body) => body.is_end_stream(),
             Self::FastCgi(body) => body.is_end_stream(),
+            Self::Compressed(body) => body.is_end_stream(),
+            #[cfg(test)]
+            Self::Frames(frames) => frames.is_empty(),
         }
     }
 
@@ -98,6 +118,9 @@ impl Body for ResponseBody {
             Self::File(body) => body.size_hint(),
             Self::Proxy(body) => body.size_hint(),
             Self::FastCgi(body) => body.size_hint(),
+            Self::Compressed(body) => body.size_hint(),
+            #[cfg(test)]
+            Self::Frames(_) => SizeHint::default(),
         }
     }
 }

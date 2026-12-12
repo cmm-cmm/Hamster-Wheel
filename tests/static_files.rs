@@ -899,3 +899,119 @@ async fn a_sidecar_link_outside_or_to_php_source_is_not_served() {
         server.stop().await;
     }
 }
+
+/// Joins an HTTP/1.1 chunked body; a body without chunk framing is returned
+/// as it is.
+fn dechunk(head: &str, body: &[u8]) -> Vec<u8> {
+    if header(head, "transfer-encoding") != Some("chunked") {
+        return body.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut rest = body;
+    loop {
+        let line_end = rest
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .expect("chunk size line");
+        let size = usize::from_str_radix(std::str::from_utf8(&rest[..line_end]).unwrap(), 16)
+            .expect("hex chunk size");
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut plain)
+        .expect("gzip body decodes");
+    plain
+}
+
+#[tokio::test]
+async fn runtime_compression_of_static_files() {
+    let root = TestRoot::new();
+    let page = "<p>Hamster Wheel compresses this line at request time.</p>\n".repeat(200);
+    std::fs::write(root.path.join("page.html"), &page).unwrap();
+    std::fs::write(root.path.join("tiny.html"), b"<p>tiny</p>").unwrap();
+    std::fs::write(root.path.join("image.png"), page.as_bytes()).unwrap();
+    std::fs::write(root.path.join("app.js"), page.as_bytes()).unwrap();
+    std::fs::write(root.path.join("app.js.br"), b"BR sidecar").unwrap();
+    let accept = |value: &str| format!("Accept-Encoding: {value}\r\n");
+
+    for io in IO_MODES {
+        let server = TestServer::start_with_options(
+            root.path.clone(),
+            io,
+            "precompressed = ['br']\ncompress = ['gzip']\n",
+        )
+        .await;
+
+        let (head, body) = exchange(&server, get("GET", "/page.html", &accept("gzip"))).await;
+        assert!(head.starts_with("http/1.1 200 "), "{io}: {head}");
+        assert_eq!(header(&head, "content-encoding"), Some("gzip"), "{io}");
+        assert_eq!(header(&head, "vary"), Some("Accept-Encoding"), "{io}");
+        assert_eq!(header(&head, "accept-ranges"), None, "{io}");
+        let compressed = dechunk(&head, &body);
+        // A buffered body keeps an exact length; a streamed one is chunked.
+        if let Some(length) = header(&head, "content-length") {
+            assert_eq!(length, compressed.len().to_string(), "{io}");
+        } else {
+            assert_eq!(header(&head, "transfer-encoding"), Some("chunked"), "{io}");
+        }
+        assert!(
+            compressed.len() < page.len() / 10,
+            "{io}: {}",
+            compressed.len()
+        );
+        assert_eq!(gunzip(&compressed), page.as_bytes(), "{io}");
+        let etag = header(&head, "etag").expect("etag").to_owned();
+        assert!(etag.starts_with("W/\""), "{io}: {etag}");
+
+        // The weak tag still revalidates: If-None-Match compares weakly.
+        let condition = format!("{}If-None-Match: {etag}\r\n", accept("gzip"));
+        let (head, body) = exchange(&server, get("GET", "/page.html", &condition)).await;
+        assert!(head.starts_with("http/1.1 304 "), "{io}: {head}");
+        assert!(body.is_empty(), "{io}");
+
+        // HEAD announces the encoding and sends nothing.
+        let (head, body) = exchange(&server, get("HEAD", "/page.html", &accept("gzip"))).await;
+        assert_eq!(header(&head, "content-encoding"), Some("gzip"), "{io}");
+        assert!(body.is_empty(), "{io}");
+
+        // A range is served from the identity bytes, uncompressed.
+        let ranged = format!("{}Range: bytes=0-2\r\n", accept("gzip"));
+        let (head, body) = exchange(&server, get("GET", "/page.html", &ranged)).await;
+        assert!(head.starts_with("http/1.1 206 "), "{io}: {head}");
+        assert_eq!(body, b"<p>", "{io}");
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+
+        // Without gzip in Accept-Encoding, identity with Vary.
+        let (head, body) = exchange(&server, get("GET", "/page.html", &accept("deflate"))).await;
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+        assert_eq!(header(&head, "vary"), Some("Accept-Encoding"), "{io}");
+        assert_eq!(body, page.as_bytes(), "{io}");
+
+        // Too small, or not text: as is.
+        let (head, body) = exchange(&server, get("GET", "/tiny.html", &accept("gzip"))).await;
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+        assert_eq!(body, b"<p>tiny</p>", "{io}");
+        let (head, _) = exchange(&server, get("GET", "/image.png", &accept("gzip"))).await;
+        assert_eq!(header(&head, "content-encoding"), None, "{io}");
+
+        // A precompressed sidecar is sent as it is, never compressed twice.
+        let (head, body) = exchange(&server, get("GET", "/app.js", &accept("br, gzip"))).await;
+        assert_eq!(header(&head, "content-encoding"), Some("br"), "{io}");
+        assert_eq!(body, b"BR sidecar", "{io}");
+        // ...and a client without br gets the runtime gzip of the plain file.
+        let (head, body) = exchange(&server, get("GET", "/app.js", &accept("gzip"))).await;
+        assert_eq!(header(&head, "content-encoding"), Some("gzip"), "{io}");
+        assert_eq!(gunzip(&dechunk(&head, &body)), page.as_bytes(), "{io}");
+        server.stop().await;
+    }
+}

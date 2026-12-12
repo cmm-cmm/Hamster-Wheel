@@ -2989,3 +2989,60 @@ request.
   used as a PHP CLI.
 - **Not measured here:** the default mode (`respond_before_cleanup` off). Items
   2, 3 and 5 also apply to it.
+
+### 2026-12-13 — Runtime compression against FrankenPHP `encode` (Linux)
+
+Raw: [`frankenphp_linux_compress_20261213.jsonl`](../benchmarks/results/frankenphp_linux_compress_20261213.jsonl)
+(36 rows; field `run` is 1-3, or `baseline` for the run without compression;
+field `frankenphp` names the release used).
+
+- **Host:** not the host of the earlier entries. The container was rebuilt on
+  a 4 vCPU "Intel Xeon Processor @ 2.10GHz", kernel 6.18.44. Laravel cells
+  run at roughly half the absolute RPS of the 2.30 GHz host, for both servers;
+  only ratios taken on this host are compared below.
+- **Hamster:** branch `claude/runtime-compression` on dev `63354da`, release
+  build, `compress = ["zstd", "br", "gzip"]` on the location.
+- **FrankenPHP:** `encode zstd br gzip` in the site block. The compress cells
+  use 1.14.1 (Caddy 2.11.9) serving the file with `file_server`; the Laravel
+  cells use 1.12.0 (PHP 8.5.3) as in the earlier Laravel entries, with
+  `php.respond_before_cleanup = true` on Hamster.
+- **Requests:** oha 1.17.0 with `Accept-Encoding: gzip, deflate, br, zstd`
+  (Chrome's), so both servers answer with zstd. Checked by hand with curl on
+  the page this branch generates: Hamster sends 13,588 bytes of zstd with an
+  exact `Content-Length` and a weak ETag, FrankenPHP 13,682 bytes chunked.
+  The page is cut from `doc/CONFIGURATION.md`, so its bytes follow that file.
+- **Commands:** `python3 benchmarks/frankenphp_linux.py --frankenphp <fp-v1.14.1>
+  --oha <oha> compress` once; `... --frankenphp <fp-v1.12.0> --laravel
+  www/pms-scratch --respond-before-cleanup --compress laravel` three times;
+  the same without `--compress` once as the baseline on this host.
+
+Medians of all rounds of a cell (3 rounds per server per run).
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | p99 ms H / F | CPU µs/req H / F | rounds |
+|---|---:|---:|---:|---|---|---:|
+| compress html 32 KiB zstd C1 | 2,262 | 958 | 2.36 | 0.98 / 2.23 | 327 / 1100 | 3 |
+| compress html 32 KiB zstd C32 | 11,510 | 6,252 | 1.84 | 6.73 / 42.20 | 298 / 558 | 3 |
+| laravel /login W4 C1, compressed | 557 | 515 | 1.08 | 3.59 / 3.32 | 1790 / 2023 | 9 |
+| laravel /login W4 C16, compressed | 2,198 | 2,114 | 1.04 | 11.37 / 13.65 | 1606 / 1754 | 9 |
+| laravel welcome W4 C1, compressed | 353 | 278 | 1.27 | 5.50 / 6.22 | 2900 / 3675 | 9 |
+| laravel welcome W4 C16, compressed | 1,521 | 1,052 | 1.45 | 15.95 / 28.15 | 2324 / 3140 | 9 |
+| laravel /login W4 C1, baseline | 568 | 553 | 1.03 | 3.55 / 2.96 | 1787 / 1910 | 3 |
+| laravel /login W4 C16, baseline | 2,384 | 2,173 | 1.10 | 10.31 / 12.78 | 1481 / 1714 | 3 |
+| laravel welcome W4 C1, baseline | 404 | 462 | 0.87 | 4.75 / 4.28 | 2495 / 2305 | 3 |
+| laravel welcome W4 C16, baseline | 1,655 | 1,593 | 1.04 | 14.37 / 15.52 | 2130 / 2304 | 3 |
+
+No errors or unexpected statuses on either side.
+
+FACT: with compression on both sides Hamster is ahead in every cell, by 2.36x
+and 1.84x on the 32 KiB page and 1.27x and 1.45x on the 80 KiB Laravel
+welcome page. Per-run ratios for the compressed welcome page were 1.29, 1.42,
+1.18 (C1) and 1.28, 1.42, 1.44 (C16).
+
+FACT: turning compression on cost Hamster 13% of its welcome-page RPS at C1
+(404 to 353) and FrankenPHP 40% (462 to 278); on `/login`, whose page is
+smaller, neither moved beyond the run-to-run spread.
+
+FACT: the single baseline run on this host had Hamster behind on the welcome
+page at C1 (0.87). On the 2.30 GHz host 18 paired rounds put it ahead (1.04,
+per-run 0.99-1.23). One run of three rounds does not settle which holds on
+this host; it is to be measured again before any claim about it.

@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::access::AccessPolicy;
 use crate::body_budget::BodyBudget;
+use crate::compression::{self, Compression};
 use crate::content_coding::{Encoding, Precompressed};
 use crate::fastcgi::{
     DEFAULT_CONNECT_TIMEOUT as FASTCGI_DEFAULT_CONNECT_TIMEOUT,
@@ -259,6 +260,8 @@ struct RawLocation {
     root: Option<PathBuf>,
     static_io: Option<String>,
     precompressed: Option<Vec<String>>,
+    compress: Option<Vec<String>>,
+    compress_min_length: Option<u64>,
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
@@ -844,6 +847,8 @@ fn builtin_raw_config() -> RawConfig {
                     root: None,
                     static_io: None,
                     precompressed: None,
+                    compress: None,
+                    compress_min_length: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -854,6 +859,8 @@ fn builtin_raw_config() -> RawConfig {
                     root: Some(PathBuf::from(DEFAULT_DOCUMENT_ROOT)),
                     static_io: None,
                     precompressed: None,
+                    compress: None,
+                    compress_min_length: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -984,6 +991,7 @@ struct ValidatedHost {
 struct ValidatedLocation {
     path: String,
     handler: ValidatedHandler,
+    compression: Option<Compression>,
 }
 
 enum ValidatedHandler {
@@ -1206,6 +1214,12 @@ pub(crate) fn validate_raw(
                     location.handler
                 )));
             }
+            let compression = validate_compress(
+                &context,
+                &location.handler,
+                location.compress.as_deref(),
+                location.compress_min_length,
+            )?;
             let handler = match location.handler.as_str() {
                 "static" => {
                     if location.php.is_some() {
@@ -1440,7 +1454,11 @@ pub(crate) fn validate_raw(
                     )));
                 }
             };
-            locations.push(ValidatedLocation { path, handler });
+            locations.push(ValidatedLocation {
+                path,
+                handler,
+                compression,
+            });
         }
 
         hosts.push(ValidatedHost {
@@ -2013,6 +2031,10 @@ pub(crate) fn compile_validated_from(
                     Handler::proxy(upstream)
                 }
             };
+            let handler = match location.compression {
+                Some(compression) => Handler::compressed(handler, compression),
+                None => handler,
+            };
             locations.push((location.path, handler));
         }
         let location_refs = locations
@@ -2327,6 +2349,50 @@ fn validate_access_log(
     ))
 }
 
+/// `compress = ["zstd", "br", "gzip"]`: the encodings a location may compress
+/// its responses with at request time, in the server's order of preference,
+/// and `compress_min_length`, the smallest known-length body worth it.
+fn validate_compress(
+    context: &str,
+    handler: &str,
+    values: Option<&[String]>,
+    min_length: Option<u64>,
+) -> Result<Option<Compression>, ConfigError> {
+    let Some(values) = values else {
+        if min_length.is_some() {
+            return Err(ConfigError::Validation(format!(
+                "{context}.compress_min_length needs {context}.compress"
+            )));
+        }
+        return Ok(None);
+    };
+    if handler == "not_found" {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress is not valid for handler \"not_found\""
+        )));
+    }
+    if values.is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress lists no encoding; leave it out to send responses as they are"
+        )));
+    }
+    let mut encodings = Vec::with_capacity(values.len());
+    for value in values {
+        let encoding = Encoding::parse(value).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "{context}.compress {value:?} is unknown; expected \"br\", \"zstd\", or \"gzip\""
+            ))
+        })?;
+        encodings.push(encoding);
+    }
+    Compression::new(
+        &encodings,
+        min_length.unwrap_or(compression::DEFAULT_MIN_LENGTH),
+    )
+    .map(Some)
+    .ok_or_else(|| ConfigError::Validation(format!("{context}.compress lists an encoding twice")))
+}
+
 /// `precompressed = ["br", "zstd", "gzip"]`: the sidecar suffixes a static
 /// location may serve, in the server's order of preference.
 fn validate_precompressed(context: &str, values: &[String]) -> Result<Precompressed, ConfigError> {
@@ -2412,6 +2478,15 @@ fn compile_router_error(hostname: &str, field: &str, error: RouterBuildError) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn localhost() -> hyper::HeaderMap {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(
+            hyper::header::HOST,
+            hyper::header::HeaderValue::from_static("localhost"),
+        );
+        headers
+    }
 
     fn minimal(root: &Path) -> String {
         format!(
@@ -3102,6 +3177,58 @@ listen = \"127.0.0.1:8080\"{hosts}"
         assert!(matches!(
             compile_str(elsewhere, Path::new("unused")),
             Err(ConfigError::Validation(message)) if message.contains("static_io is not valid for handler \"not_found\"")
+        ));
+    }
+
+    #[test]
+    fn compress_is_an_opt_in_list_of_known_encodings() {
+        let current = env::current_dir().unwrap();
+        let with = |extra: &str| {
+            minimal(&current).replace(
+                "handler = \"static\"",
+                &format!("handler = \"static\"\n{extra}"),
+            )
+        };
+        for extra in [
+            "compress = [\"gzip\"]",
+            "compress = [\"zstd\", \"br\", \"gzip\"]\ncompress_min_length = 0",
+        ] {
+            let runtime = compile_str(&with(extra), Path::new("unused")).unwrap();
+            let router = runtime.router_arc();
+            let handler = router.route(&localhost(), "/").unwrap();
+            assert!(matches!(handler, Handler::Compressed { .. }), "{extra}");
+            assert_eq!(handler.kind(), crate::router::HandlerKind::Static);
+        }
+        let plain = compile_str(&minimal(&current), Path::new("unused")).unwrap();
+        let router = plain.router_arc();
+        assert!(matches!(
+            router.route(&localhost(), "/").unwrap(),
+            Handler::Static { .. }
+        ));
+        for (extra, error) in [
+            ("compress = []", "compress lists no encoding"),
+            (
+                "compress = [\"deflate\"]",
+                "compress \"deflate\" is unknown",
+            ),
+            (
+                "compress = [\"gzip\", \"gzip\"]",
+                "compress lists an encoding twice",
+            ),
+            ("compress_min_length = 10", "compress_min_length needs"),
+        ] {
+            assert!(
+                matches!(
+                    compile_str(&with(extra), Path::new("unused")),
+                    Err(ConfigError::Validation(ref message)) if message.contains(error)
+                ),
+                "{extra}"
+            );
+        }
+        let not_found = "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"not_found\"\ncompress = [\"gzip\"]\n";
+        assert!(matches!(
+            compile_str(not_found, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("compress is not valid for handler \"not_found\"")
         ));
     }
 

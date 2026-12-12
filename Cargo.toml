@@ -17,6 +17,10 @@ embed-resource = "3.0"
 
 [dependencies]
 bytes = "1"
+# Runtime response compression (`compress` on a location, doc/COMPRESSION.md).
+brotli = { version = "8", default-features = false, features = ["std"] }
+flate2 = "1"
+zstd = { version = "0.13", default-features = false }
 # Already in the build through hyper's `http2` feature; named directly only to
 # tell a peer's HTTP/2 protocol error from a local one (doc/HTTP2.md).
 h2 = "0.4.21"

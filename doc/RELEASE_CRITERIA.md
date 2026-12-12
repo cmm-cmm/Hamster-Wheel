@@ -72,7 +72,9 @@ them:
    gate 6: is 1.0 edge-capable (HTTP/2 is then a 1.0 requirement) or
    origin-only behind another TLS terminator.
 5. **Open product questions recorded elsewhere**: whether runtime
-   compression gets a codec dependency. (Answered on 2026-12-12: a Laravel
+   compression gets a codec dependency. (Answered on 2026-12-13: yes,
+   `flate2`, `brotli` and `zstd`, used only when a location sets `compress`;
+   see `doc/COMPRESSION.md`. Answered on 2026-12-12: a Laravel
    response may be sent before the worker's cleanup, opt-in only, as
    `php.respond_before_cleanup`.)
 6. **Whether to publish at all**: a tag, a GitHub release, a `.deb`, an
