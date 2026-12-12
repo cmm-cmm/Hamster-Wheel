@@ -13,7 +13,7 @@ embed-resource = "3.0"
 [dependencies]
 bytes = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

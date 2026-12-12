@@ -1,7 +1,7 @@
 use std::{cmp::Reverse, fmt, path::PathBuf, sync::Arc, time::Duration};
 
 use hyper::{
-    HeaderMap, Request, StatusCode,
+    HeaderMap, Request, StatusCode, Version,
     body::Incoming,
     header::{HOST, HeaderValue},
 };
@@ -237,6 +237,35 @@ impl HostRouter {
         request: &mut Request<B>,
         scope: Option<&CertificateScope>,
     ) -> Result<&Handler, RouteError> {
+        let authorize = |hostname: &str| match scope {
+            Some(scope) if !scope.covers(hostname) => Err(RouteError::Misdirected),
+            _ => Ok(()),
+        };
+        // HTTP/2 carries the authority in `:authority`, which hyper places in
+        // the URI, and a client need not send Host at all. When both are
+        // present they must name the same thing (RFC 9113 section 8.3.1);
+        // treating a mismatch as malformed means a handler never sees a Host
+        // other than the authority that selected its virtual host.
+        if request.version() == Version::HTTP_2
+            && let Some(authority) = request.uri().authority().cloned()
+        {
+            let hostname = parse_authority(authority.as_str())?;
+            let mut values = request.headers().get_all(HOST).iter();
+            if let Some(host) = values.next()
+                && (values.next().is_some()
+                    || !host
+                        .as_bytes()
+                        .eq_ignore_ascii_case(authority.as_str().as_bytes()))
+            {
+                return Err(RouteError::InvalidHost);
+            }
+            let host =
+                HeaderValue::from_str(authority.as_str()).map_err(|_| RouteError::InvalidHost)?;
+            authorize(hostname)?;
+            request.headers_mut().insert(HOST, host);
+            let locations = self.find_hostname(hostname)?;
+            return locations.route(request.uri().path());
+        }
         // HTTP/1.1 still requires exactly one valid Host field for every
         // request. For absolute-form, however, RFC 9112 requires an origin
         // server to ignore that field's identity and use the request-target
@@ -254,11 +283,6 @@ impl HostRouter {
             None
         };
         let received_hostname = request_hostname(request.headers())?;
-
-        let authorize = |hostname: &str| match scope {
-            Some(scope) if !scope.covers(hostname) => Err(RouteError::Misdirected),
-            _ => Ok(()),
-        };
         let locations = if let Some(authority) = target_authority {
             let hostname = parse_authority(authority.as_str())?;
             let host =

@@ -1051,6 +1051,7 @@ fn cgi_params(
         .map_or(host, |(name, _)| name);
     let protocol = match request.version() {
         hyper::Version::HTTP_10 => "HTTP/1.0",
+        hyper::Version::HTTP_2 => "HTTP/2.0",
         _ => "HTTP/1.1",
     };
     let https = connection.scheme().as_str() == "https";

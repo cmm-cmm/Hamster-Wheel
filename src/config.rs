@@ -199,6 +199,8 @@ pub fn control_endpoint(selection: &ConfigSelection) -> Result<Option<String>, C
 struct RawTls {
     listen: String,
     handshake_timeout: Option<u64>,
+    #[serde(default)]
+    http2: bool,
     certificates: Vec<RawCertificate>,
 }
 
@@ -1616,6 +1618,7 @@ fn validate_tls(tls: RawTls, base_directory: &Path) -> Result<TlsSource, ConfigE
     Ok(TlsSource {
         listen,
         handshake_timeout,
+        http2: tls.http2,
         certificates,
     })
 }
@@ -2188,8 +2191,8 @@ fn fingerprint_tls(source: &TlsSource) -> String {
         .collect::<Vec<_>>()
         .join("|");
     format!(
-        "{}|{:?}|{certificates}",
-        source.listen, source.handshake_timeout
+        "{}|{:?}|{}|{certificates}",
+        source.listen, source.handshake_timeout, source.http2
     )
 }
 

@@ -276,7 +276,22 @@ date. Configured certificate/key files can later be reloaded transactionally
 with Ctrl+Break in an attached Windows console, or with the control endpoint
 below on a server that has none; listeners, names and other configuration do
 not reload. TLS 1.2 and 1.3 use rustls's defaults with the aws-lc-rs provider,
-and ALPN advertises only `http/1.1`. See `doc/TLS_V1.md` and
+and ALPN advertises only `http/1.1` unless HTTP/2 is enabled:
+
+```toml
+[server.tls]
+listen = "0.0.0.0:443"
+http2 = true                  # offer h2 by ALPN; default false
+```
+
+With `http2 = true` a client that offers `h2` is served over HTTP/2 and every
+other client over HTTP/1.1. A connection carries at most 128 concurrent
+streams, a header list up to `http1_max_buffer_size`, and is closed after one
+to two `header_read_timeout` with nothing in flight. The request authority
+comes from `:authority`; a `Host` field that disagrees with it is `400`. A PHP
+worker location needs the `protocol.php` shipped with this release, which
+knows HTTP version code 3. Changing the key needs a restart, like the rest of
+the listener. See `doc/HTTP2.md`, `doc/TLS_V1.md` and
 `doc/TLS_CERTIFICATE_RELOAD.md` for the full semantics.
 
 An optional local control endpoint gives a server with no console the graceful

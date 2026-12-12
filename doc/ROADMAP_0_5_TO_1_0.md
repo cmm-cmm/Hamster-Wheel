@@ -400,7 +400,8 @@ Morph remains valuable, but its previous 0.5 placement is rejected.
 
 Static validators, conditional requests and single-range support landed on
 2026-12-12 (doc/CONFIGURATION.md), pulled forward by the owner's goal of
-matching FrankenPHP's file server.
+matching FrankenPHP's file server. Precompressed sidecars (`precompressed`)
+and opt-in HTTP/2 over TLS (`doc/HTTP2.md`) followed the same day.
 
 Other post-1.0 candidates are automatic HTTPS, WebSocket proxying, HTTP/3,
 TransmitFile/sendfile/mmap/cache experiments, advanced proxy policies, service

@@ -59,8 +59,8 @@ Two policies worth stating because they are easy to get wrong:
   path. The counters still move, so the traffic is visible without being a
   lever.
 
-Not covered: HTTP/2 does not exist yet, so none of this has been reviewed for
-it. No fuzzing of the request line, headers or chunked framing has been run.
+Not covered: HTTP/2 (opt-in since 2026-12-12, `doc/HTTP2.md`) has not been
+reviewed; its limits are stated there. No fuzzing of the request line, headers or chunked framing has been run.
 
 ## Forwarding trust
 

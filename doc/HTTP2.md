@@ -1,0 +1,82 @@
+# HTTP/2 over TLS
+
+Status: implemented on `dev` 2026-12-12, opt-in. Owner goal: match the protocol
+support of FrankenPHP/Caddy, which offer HTTP/2 by default.
+
+## What it is
+
+`server.tls.http2 = true` adds `h2` to the TLS listener's ALPN list, ahead of
+`http/1.1`. A client that offers `h2` gets HTTP/2; one that offers only
+`http/1.1`, or no ALPN at all, gets HTTP/1.1 exactly as before. With the key
+absent or false, nothing changes: ALPN offers `http/1.1` only and an h2-only
+client fails the handshake. Cleartext HTTP/2 (h2c, prior knowledge or
+`Upgrade`) is not offered, which matches what browsers use.
+
+Above the connection nothing is new: routing, the access log, metrics, static
+files, the PHP worker, FastCGI and the reverse proxy see the same
+`hyper::Request` they see over HTTP/1.1, with `Version::HTTP_2`.
+
+## Dependency
+
+FACT: hyper's `http2` feature, which brings the `h2` crate (0.4) and its
+small dependencies (`slab`, `fnv`, `tokio-util`, `tracing`). No separate HTTP/2
+implementation was considered: hyper already owns both HTTP/1.1 paths here,
+and `h2` is the implementation hyper, reqwest and tonic ship. `cargo audit`
+is clean with it.
+
+## Authority
+
+HTTP/2 carries the authority in `:authority`, which hyper places in the URI,
+and a client need not send `Host`. The router therefore, for HTTP/2 only:
+
+- uses the URI authority to choose the virtual host and to check the
+  certificate's scope (`421` outside it), exactly as for an HTTP/1.1
+  absolute-form target;
+- accepts a `Host` field only if it is a single field equal, ignoring ASCII
+  case, to `:authority`, and answers `400` otherwise (RFC 9113 section 8.3.1
+  lets a server treat the mismatch as malformed);
+- then sets `Host` to the authority, so handlers, the proxy's
+  `X-Forwarded-Host` and the PHP and FastCGI `HTTP_HOST` see the authority
+  that selected the host.
+
+A request without `:authority` falls back to the HTTP/1.1 rule: exactly one
+valid `Host`.
+
+## Limits
+
+| Limit | Value | Why |
+|---|---|---|
+| Concurrent streams per connection | 128 | RFC 9113 recommends at least 100. Every stream goes through the same admission as an HTTP/1.1 request (body budget, worker queues), so this bounds one connection's share. |
+| Header list size | `http1_max_buffer_size` | One request's header bytes are bounded the same way on both protocols. |
+| Idle connection | closed after one to two `header_read_timeout` with no stream in flight and none begun | HTTP/1.1's header deadline is also its idle limit; hyper's HTTP/2 server has none, so a client could otherwise hold a TLS connection without asking for anything. A stream counts as in flight until its response body is dropped. |
+| Shutdown | GOAWAY, then the same bounded drain as HTTP/1.1 (`header_read_timeout`) | Streams in flight finish; no new ones start. |
+| Reset floods, send buffer | hyper defaults | hyper bounds pending accept resets (20) and locally caused resets (1024), and buffers at most 400 KiB per stream. |
+
+`body_read_timeout`, `write_progress_timeout` and lingering close keep working
+because they sit beneath TLS or in the handlers, not in the HTTP/1.1 engine.
+
+## PHP worker and FastCGI
+
+The worker protocol's request frame gains HTTP version code `3` =
+`HTTP/2.0`, the value FrankenPHP and nginx put in `SERVER_PROTOCOL`. A
+`protocol.php` older than this change rejects code `3` and that request fails,
+so enabling `http2` with a PHP worker location needs the `protocol.php` from
+this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
+
+## Not done
+
+- No HTTP/2 fuzzing, soak or security review yet; that belongs to the 0.9
+  security work. This is why the key is opt-in for now.
+- No server push (deprecated by browsers), no h2c, no HTTP/3.
+- The reverse proxy still speaks HTTP/1.1 to its upstream.
+
+## Tests
+
+- `server::tls_tests::http2_is_negotiated_only_when_enabled_and_multiplexes_requests`:
+  ALPN selection, 32 concurrent streams on one connection, `:authority`
+  routing, Host agreement and mismatch (`400`), `421` outside the certificate.
+- `server::tls_tests::without_http2_enabled_an_h2_only_client_is_refused`.
+- `server::tls_tests::an_idle_http2_connection_is_closed_and_shutdown_sends_goaway`.
+- `http2::tests::idle_waits_for_streams_to_finish_and_for_a_quiet_period`.
+- `tests/configuration.rs`: the key parses, defaults to off.
+- `fixtures/php-worker/protocol_test.php`: code `3` decodes to `HTTP/2.0`.

@@ -2696,6 +2696,7 @@ async fn http_request(
     let http_version = match parts.version {
         Version::HTTP_10 => WorkerHttpVersion::Http10,
         Version::HTTP_11 => WorkerHttpVersion::Http11,
+        Version::HTTP_2 => WorkerHttpVersion::Http2,
         _ => return Err(HttpRequestError::UnsupportedVersion),
     };
     if parts.headers.len() > MAX_HEADERS {

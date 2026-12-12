@@ -18,6 +18,7 @@ const SHUTDOWN: u8 = 4;
 const SHUTDOWN_ACK: u8 = 5;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
+const HTTP_2: u8 = 3;
 const SCHEME_HTTP: u8 = 1;
 const SCHEME_HTTPS: u8 = 2;
 const IPV4: u8 = 4;
@@ -82,6 +83,10 @@ pub(crate) struct WorkerRequest {
 pub(crate) enum WorkerHttpVersion {
     Http10,
     Http11,
+    /// Only over TLS with `server.tls.http2`. A worker library older than
+    /// this code rejects the request frame, so enabling HTTP/2 requires the
+    /// matching `protocol.php`.
+    Http2,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -288,6 +293,7 @@ pub(crate) fn encode_request_frame(
     payload.push(match request.http_version {
         WorkerHttpVersion::Http10 => HTTP_10,
         WorkerHttpVersion::Http11 => HTTP_11,
+        WorkerHttpVersion::Http2 => HTTP_2,
     });
     payload.push(match request.scheme {
         Scheme::Http => SCHEME_HTTP,

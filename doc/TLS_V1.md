@@ -238,9 +238,10 @@ suites and groups, no client authentication. rustls's defaults are kept: a
 256-entry in-memory session cache, TLS 1.3 resumption through it, no stateless
 ticket key, 0-RTT disabled, no key log.
 
-ALPN advertises only `http/1.1`. A client offering ALPN without it (h2 only)
-fails the handshake with rustls's `no_application_protocol`. A client offering
-no ALPN gets HTTP/1.1. No HTTP/2 engine exists, so `h2` is never advertised.
+ALPN advertises only `http/1.1` unless `http2 = true`, which puts `h2` first
+(`doc/HTTP2.md`). A client offering ALPN without any advertised protocol fails
+the handshake with rustls's `no_application_protocol`. A client offering no
+ALPN gets HTTP/1.1.
 
 ## Trusted scheme
 
@@ -292,6 +293,7 @@ throwaway CA from `rcgen` (dev-dependency only):
 | router: 421 after authority validation and before lookup; absolute-form judged by target; cleartext unaffected | `router::tests::a_tls_connection_serves_only_hosts_its_certificate_covers` |
 | without a default, unknown and absent SNI fail the handshake and are counted as rejected | `without_a_default_certificate_an_unknown_or_absent_sni_fails_the_handshake` |
 | ALPN: h2-only refused, h2+http/1.1 selects http/1.1, no ALPN serves HTTP/1.1 | `the_listener_negotiates_http_1_1_or_nothing` |
+| with `http2 = true`: h2 selected, http/1.1 and no ALPN still HTTP/1.1, multiplexing, `:authority` routing (`doc/HTTP2.md`) | `http2_is_negotiated_only_when_enabled_and_multiplexes_requests` |
 | total handshake deadline against a peer trickling a byte every 50 ms; the held admission slot (`max_connections = 1`) frees at the deadline | `a_trickled_handshake_is_dropped_at_its_total_deadline_and_frees_its_slot` |
 | shutdown cancels a handshake with a 30 s deadline at once | `shutdown_cancels_a_pending_handshake_without_waiting_for_its_deadline` |
 | cleartext HTTP on the TLS port never gets an HTTP response; the listener keeps serving | `cleartext_http_sent_to_the_tls_listener_receives_no_http_response` |
