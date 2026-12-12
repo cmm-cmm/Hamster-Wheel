@@ -7,6 +7,7 @@ pub mod admin;
 #[cfg(feature = "profiling")]
 pub mod blocking_profile;
 pub mod body_budget;
+pub mod compression;
 mod conditional;
 pub mod config;
 #[cfg(feature = "profiling")]

@@ -2,8 +2,8 @@
 //! a request may be served instead of the file it named (RFC 9110 sections
 //! 8.4 and 12.5.3).
 //!
-//! Nothing is compressed at request time. A location lists the encodings it
-//! has sidecars for; a request whose `Accept-Encoding` allows one of them gets
+//! Sidecars are never compressed at request time (that is `compress`, in
+//! `compression.rs`). A location lists the encodings it has sidecars for; a request whose `Accept-Encoding` allows one of them gets
 //! the sidecar, if it exists, with `Content-Encoding`. The sidecar goes through
 //! the same opened-handle containment and access checks as any file.
 

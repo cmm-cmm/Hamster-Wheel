@@ -10,9 +10,10 @@ use hyper::{
 #[cfg(test)]
 use crate::body_budget::BodyBudget;
 use crate::{
-    access::AccessPolicy, config::SERVER_NAME, content_coding::Precompressed,
-    fastcgi::FastCgiBackend, php_worker::PhpWorkerPool, proxy::Upstream,
-    response_body::ResponseBody, static_files, static_files::StaticIo, transport::ConnectionInfo,
+    access::AccessPolicy, compression::Compression, config::SERVER_NAME,
+    content_coding::Precompressed, fastcgi::FastCgiBackend, php_worker::PhpWorkerPool,
+    proxy::Upstream, response_body::ResponseBody, static_files, static_files::StaticIo,
+    transport::ConnectionInfo,
 };
 
 pub(crate) type HandlerResponse = Response<ResponseBody>;
@@ -54,6 +55,11 @@ pub enum Handler {
     FastCgi {
         backend: Arc<FastCgiBackend>,
         access: Arc<AccessPolicy>,
+    },
+    /// Any handler above, with runtime compression (doc/COMPRESSION.md).
+    Compressed {
+        inner: Box<Handler>,
+        compression: Compression,
     },
     #[cfg(test)]
     TransportEcho,
@@ -138,8 +144,19 @@ impl Handler {
         Self::FastCgi { backend, access }
     }
 
-    pub(crate) const fn is_filesystem(&self) -> bool {
-        matches!(self, Self::Static { .. } | Self::FastCgi { .. })
+    pub(crate) fn is_filesystem(&self) -> bool {
+        match self {
+            Self::Compressed { inner, .. } => inner.is_filesystem(),
+            handler => matches!(handler, Self::Static { .. } | Self::FastCgi { .. }),
+        }
+    }
+
+    /// Wraps `inner` so its responses are compressed when the request allows.
+    pub fn compressed(inner: Self, compression: Compression) -> Self {
+        Self::Compressed {
+            inner: Box::new(inner),
+            compression,
+        }
     }
 
     #[cfg(test)]
@@ -160,8 +177,9 @@ impl Handler {
         }
     }
 
-    pub const fn kind(&self) -> HandlerKind {
+    pub fn kind(&self) -> HandlerKind {
         match self {
+            Self::Compressed { inner, .. } => inner.kind(),
             Self::Static { .. } => HandlerKind::Static,
             Self::Simple { .. } => HandlerKind::Simple,
             Self::PhpWorker { .. } => HandlerKind::PhpWorker,
@@ -199,6 +217,12 @@ impl Handler {
                 .await
             }
             Self::Simple { status, body } => Ok(simple_response(*status, body)),
+            Self::Compressed { inner, compression } => {
+                let negotiated = compression.negotiate(request.method(), request.headers());
+                let response =
+                    Box::pin(inner.serve(request, connection, body_read_timeout)).await?;
+                Ok(negotiated.apply(response).await)
+            }
             Self::PhpWorker { pool } => Ok(pool
                 .serve_http(request, connection, body_read_timeout)
                 .await),
@@ -249,6 +273,7 @@ impl Handler {
             Self::PhpWorker { .. } => simple_response(StatusCode::OK, "PHP Worker"),
             Self::Proxy { .. } => simple_response(StatusCode::OK, "Proxy"),
             Self::FastCgi { .. } => simple_response(StatusCode::OK, "FastCGI"),
+            Self::Compressed { inner, .. } => inner.profiling_response(),
             #[cfg(test)]
             Self::TransportEcho => simple_response(StatusCode::OK, "Transport Echo"),
             #[cfg(test)]

@@ -9,14 +9,20 @@ worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
 does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--laravel APP] [--respond-before-cleanup] [GROUP ...]
+      [--laravel APP] [--respond-before-cleanup] [--compress] [GROUP ...]
 
-GROUP is static, worker, classic, laravel or all (the default; laravel only
-with --laravel). --laravel names an Octane-enabled Laravel application such as
+GROUP is static, worker, classic, compress, laravel or all (the default;
+laravel only with --laravel). The compress group serves a 32 KiB HTML page
+(the start of doc/CONFIGURATION.md) compressed at request time: Hamster with
+`compress = ["zstd", "br", "gzip"]`, FrankenPHP with `encode zstd br gzip`,
+both asked with Chrome's `Accept-Encoding: gzip, deflate, br, zstd`, so both
+send zstd. --laravel names an Octane-enabled Laravel application such as
 the one prepare_scratch_app.sh builds; the run copies Octane's FrankenPHP
 worker stub into its public/ directory and removes it afterwards.
 --respond-before-cleanup sets php.respond_before_cleanup on Hamster's Laravel
-pool (the order FrankenPHP's Octane worker uses); Laravel rows record it. Build
+pool (the order FrankenPHP's Octane worker uses); Laravel rows record it.
+--compress turns on the same request-time compression for both servers in the
+Laravel cells and sends the same Accept-Encoding; Laravel rows record it. Build
 release first. Ports 8080 and 9101 must be free.
 """
 import argparse
@@ -34,6 +40,8 @@ import linux_http as lh  # noqa: E402
 REPO = lh.REPO
 HAMSTER = f"{REPO}/target/release/hamster-wheel"
 SITE = "http://127.0.0.1:8080, http://localhost:8080"
+ACCEPT = "Accept-Encoding: gzip, deflate, br, zstd"
+TEXT_PAGE_BYTES = 32 * 1024
 
 WORKER = r"""<?php
 
@@ -105,12 +113,26 @@ def caddyfile(global_block, site_block):
     return f"{{\n\tadmin off\n\tauto_https off\n{global_block}}}\n{SITE} {{\n{site_block}}}\n"
 
 
-def frankenphp_configs(directory, laravel):
+def text_root(directory):
+    """A directory holding page.html, 32 KiB of real prose and markup."""
+    root = os.path.join(directory, "text")
+    os.makedirs(root)
+    with open(os.path.join(REPO, "doc", "CONFIGURATION.md"), "rb") as source:
+        page = b"<!doctype html><html><body><pre>\n" + source.read()
+    with open(os.path.join(root, "page.html"), "wb") as handle:
+        handle.write(page[:TEXT_PAGE_BYTES])
+    return root
+
+
+def frankenphp_configs(directory, laravel, compress):
     worker_root = os.path.join(directory, "worker")
     os.makedirs(worker_root)
     write(os.path.join(worker_root, "index.php"), WORKER)
+    encode = "\tencode zstd br gzip\n"
     paths = {
         "static": caddyfile("", f"\troot * {REPO}/public\n\tfile_server\n"),
+        "compress_static": caddyfile(
+            "", f"\troot * {os.path.join(directory, 'text')}\n{encode}\tfile_server\n"),
         "classic": caddyfile("\tfrankenphp {\n\t\tnum_threads 4\n\t}\n",
                              f"\troot * {REPO}/fixtures/php-cgi\n\tphp_server {{\n\t\tindex bench.php\n\t}}\n"),
     }
@@ -126,20 +148,30 @@ def frankenphp_configs(directory, laravel):
             f"\t\t\tfile \"{laravel}/public/frankenphp-worker.php\"\n\t\t\tnum 4\n"
             f"\t\t\tenv APP_BASE_PATH \"{laravel}\"\n\t\t\tenv APP_PUBLIC_PATH \"{laravel}/public\"\n"
             f"\t\t\tenv LARAVEL_OCTANE 1\n{env}\t\t}}\n\t}}\n",
-            f"\troute {{\n\t\troot * \"{laravel}/public\"\n\t\tphp_server {{\n"
+            (encode if compress else "")
+            + f"\troute {{\n\t\troot * \"{laravel}/public\"\n\t\tphp_server {{\n"
             "\t\t\tindex frankenphp-worker.php\n\t\t\ttry_files {path} frankenphp-worker.php\n"
             "\t\t\tresolve_root_symlink\n\t\t}\n\t}\n")
     return {name: write(os.path.join(directory, f"{name}.Caddyfile"), text)
             for name, text in paths.items()}
 
 
-def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup):
+def hamster_compress_config(directory):
+    return write(os.path.join(directory, "compress_static.toml"),
+                 '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\n'
+                 'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "static"\n'
+                 f'root = "{os.path.join(directory, "text")}"\n'
+                 'compress = ["zstd", "br", "gzip"]\n')
+
+
+def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, compress):
     env = "".join(f'{k} = "{v}"\n' for k, v in LARAVEL_ENV.items())
     early = "true" if respond_before_cleanup else "false"
+    encodings = 'compress = ["zstd", "br", "gzip"]\n' if compress else ""
     return write(os.path.join(directory, "laravel.toml"),
                  '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\n'
                  'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "php_worker"\n'
-                 f'[hosts.locations.php]\nexecutable = "{REPO}/php/8.5/php"\n'
+                 f'{encodings}[hosts.locations.php]\nexecutable = "{REPO}/php/8.5/php"\n'
                  f'script = "{REPO}/fixtures/php-worker/laravel_worker.php"\nworkers = 4\n'
                  f'queue_capacity = 64\nrespond_before_cleanup = {early}\n'
                  f'[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
@@ -147,7 +179,7 @@ def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup):
 
 
 def measure(oha, command, environment, path, requests, concurrency, expected, method, body,
-            fastcgi, warmup):
+            fastcgi, warmup, headers=()):
     cgi = None
     if fastcgi:
         cgi_environment = dict(os.environ, PHP_FCGI_CHILDREN="4", PHP_FCGI_MAX_REQUESTS="0")
@@ -160,11 +192,11 @@ def measure(oha, command, environment, path, requests, concurrency, expected, me
     try:
         lh.wait_for_port(8080)
         time.sleep(0.5)
-        lh.load(oha, path, warmup, min(concurrency, 8), method, body)
+        lh.load(oha, path, warmup, min(concurrency, 8), method, body, headers)
         time.sleep(0.3)
         before = lh.cpu_ticks(server.pid)
         cgi_before = lh.cpu_ticks(cgi.pid) if cgi else {}
-        result = lh.load(oha, path, requests, concurrency, method, body)
+        result = lh.load(oha, path, requests, concurrency, method, body, headers)
         after = lh.cpu_ticks(server.pid)
         cgi_after = lh.cpu_ticks(cgi.pid) if cgi else {}
         cpu = sum(v - before.get(p, 0) for p, v in after.items()) / lh.TICK
@@ -192,23 +224,27 @@ def main():
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--laravel")
     parser.add_argument("--respond-before-cleanup", action="store_true")
+    parser.add_argument("--compress", action="store_true")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     laravel = os.path.abspath(args.laravel) if args.laravel else None
     groups = args.groups
     if "all" in groups:
-        groups = ["static", "worker", "classic"] + (["laravel"] if laravel else [])
+        groups = ["static", "worker", "classic", "compress"] + (["laravel"] if laravel else [])
     if "laravel" in groups and not laravel:
         parser.error("the laravel group needs --laravel")
 
     with tempfile.TemporaryDirectory(prefix="hamster-vs-frankenphp-") as directory:
         hamster_configs = lh.configs(directory)
-        caddy = frankenphp_configs(directory, laravel)
+        hamster_configs["compress_static"] = hamster_compress_config(directory)
+        text_root(directory)
+        caddy = frankenphp_configs(directory, laravel, args.compress)
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI)
         stub = None
         if laravel:
             hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini,
-                                                               args.respond_before_cleanup)
+                                                               args.respond_before_cleanup,
+                                                               args.compress)
             stub = os.path.join(laravel, "public", "frankenphp-worker.php")
             if os.path.exists(stub):
                 stub = None  # the application ships its own; leave it alone
@@ -242,6 +278,10 @@ def main():
             ("classic", "classic hello 4 C1", "fcgi", "classic", "/bench.php", 5000, 1, 200),
             ("classic", "classic json 4 C16", "fcgi", "classic", "/bench.php?workload=json",
              10000, 16, 200),
+            ("compress", "compress html 32 KiB zstd C1", "compress_static", "compress_static",
+             "/page.html", 20000, 1, 200),
+            ("compress", "compress html 32 KiB zstd C32", "compress_static", "compress_static",
+             "/page.html", 50000, 32, 200),
             ("laravel", "laravel /login W4 C1", "laravel", "laravel", "/login", 3000, 1, 200),
             ("laravel", "laravel /login W4 C16", "laravel", "laravel", "/login", 10000, 16, 200),
             ("laravel", "laravel welcome W4 C1", "laravel", "laravel", "/", 2000, 1, 200),
@@ -254,6 +294,8 @@ def main():
                 method, body = (rest[0], rest[1]) if rest else ("GET", None)
                 warmup = 200 if group == "classic" else 1000
                 frankenphp_environment = laravel_environment if group == "laravel" else None
+                headers = ((ACCEPT,) if group == "compress"
+                           or (group == "laravel" and args.compress) else ())
                 arms = {"hamster": (hamster(ham), None),
                         "frankenphp": (franken(fr), frankenphp_environment)}
                 rows = {arm: [] for arm in arms}
@@ -262,12 +304,15 @@ def main():
                     rows[arm].append(measure(args.oha, command, environment, path, requests,
                                              concurrency,
                                              expected, method, body,
-                                             group == "classic" and arm == "hamster", warmup))
+                                             group == "classic" and arm == "hamster", warmup,
+                                             headers))
                 for arm, runs in rows.items():
                     runs.sort(key=lambda r: r["rps"])
                     median = runs[len(runs) // 2]
                     extra = ({"respond_before_cleanup": args.respond_before_cleanup}
                              if group == "laravel" and arm == "hamster" else {})
+                    if group == "laravel":
+                        extra["compress"] = args.compress
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) for r in runs],
