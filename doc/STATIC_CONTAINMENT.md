@@ -138,6 +138,14 @@ swapped in after validation does not change the served bytes; a prefix sibling
 (`unix_links_are_decided_on_where_they_resolve`,
 `unix_special_files_and_file_prefixes_are_not_found_without_blocking`).
 
+### Which thread runs it
+
+`static_io` (doc/CONFIGURATION.md) only chooses the thread: the connection's
+runtime thread or Tokio's blocking pool. The open, the containment decision on
+the opened descriptor and the read are the same code either way, and the
+static tests run the link, FIFO and file-prefix cases in both modes. Inline is
+safe from a FIFO because the open is non-blocking.
+
 ## Other Unix targets
 
 macOS and the BSDs canonicalize the opened name for the containment check, the

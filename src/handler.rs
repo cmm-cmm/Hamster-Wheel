@@ -11,7 +11,8 @@ use hyper::{
 use crate::body_budget::BodyBudget;
 use crate::{
     access::AccessPolicy, config::SERVER_NAME, fastcgi::FastCgiBackend, php_worker::PhpWorkerPool,
-    proxy::Upstream, response_body::ResponseBody, static_files, transport::ConnectionInfo,
+    proxy::Upstream, response_body::ResponseBody, static_files, static_files::StaticIo,
+    transport::ConnectionInfo,
 };
 
 pub(crate) type HandlerResponse = Response<ResponseBody>;
@@ -36,6 +37,8 @@ pub enum Handler {
     Static {
         document_root: Arc<PathBuf>,
         access: Arc<AccessPolicy>,
+        /// Decided once per generation by [`StaticIo::runs_inline`].
+        inline: bool,
     },
     Simple {
         status: StatusCode,
@@ -81,9 +84,19 @@ impl Handler {
         document_root: Arc<PathBuf>,
         access: Arc<AccessPolicy>,
     ) -> Self {
+        Self::static_files_with_io(document_root, access, StaticIo::Auto)
+    }
+
+    pub(crate) fn static_files_with_io(
+        document_root: Arc<PathBuf>,
+        access: Arc<AccessPolicy>,
+        io: StaticIo,
+    ) -> Self {
+        let inline = io.runs_inline(&document_root);
         Self::Static {
             document_root,
             access,
+            inline,
         }
     }
 
@@ -162,7 +175,8 @@ impl Handler {
             Self::Static {
                 document_root,
                 access,
-            } => static_files::serve(request, Arc::clone(document_root), access).await,
+                inline,
+            } => static_files::serve(request, Arc::clone(document_root), access, *inline).await,
             Self::Simple { status, body } => Ok(simple_response(*status, body)),
             Self::PhpWorker { pool } => Ok(pool
                 .serve_http(request, connection, body_read_timeout)

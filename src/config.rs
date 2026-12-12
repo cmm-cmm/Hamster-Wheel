@@ -35,6 +35,7 @@ use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
     valid_hostname,
 };
+use crate::static_files::StaticIo;
 use crate::tls::{
     CertificateSource, DEFAULT_HANDSHAKE_TIMEOUT, MAX_HANDSHAKE_TIMEOUT, TlsListener, TlsName,
     TlsSource,
@@ -253,6 +254,7 @@ struct RawLocation {
     path: String,
     handler: String,
     root: Option<PathBuf>,
+    static_io: Option<String>,
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
@@ -832,6 +834,7 @@ fn builtin_raw_config() -> RawConfig {
                     path: "/api".to_owned(),
                     handler: "not_found".to_owned(),
                     root: None,
+                    static_io: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -840,6 +843,7 @@ fn builtin_raw_config() -> RawConfig {
                     path: "/".to_owned(),
                     handler: "static".to_owned(),
                     root: Some(PathBuf::from(DEFAULT_DOCUMENT_ROOT)),
+                    static_io: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -975,6 +979,7 @@ struct ValidatedLocation {
 enum ValidatedHandler {
     Static {
         resolved_root: PathBuf,
+        io: StaticIo,
     },
     NotFound,
     PhpWorker {
@@ -1177,6 +1182,12 @@ pub(crate) fn validate_raw(
                     location.handler
                 )));
             }
+            if location.static_io.is_some() && location.handler != "static" {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.static_io is not valid for handler {:?}",
+                    location.handler
+                )));
+            }
             let handler = match location.handler.as_str() {
                 "static" => {
                     if location.php.is_some() {
@@ -1204,7 +1215,15 @@ pub(crate) fn validate_raw(
                     } else {
                         base_directory.join(root)
                     };
-                    ValidatedHandler::Static { resolved_root }
+                    let io = match location.static_io.as_deref() {
+                        None => StaticIo::Auto,
+                        Some(value) => StaticIo::parse(value).ok_or_else(|| {
+                            ConfigError::Validation(format!(
+                                "{context}.static_io {value:?} is unknown; expected \"auto\", \"inline\", or \"blocking_pool\""
+                            ))
+                        })?,
+                    };
+                    ValidatedHandler::Static { resolved_root, io }
                 }
                 "not_found" => {
                     if location.root.is_some() {
@@ -1776,7 +1795,7 @@ pub(crate) fn compile_validated_from(
         let mut locations = Vec::with_capacity(host.locations.len());
         for (location_index, location) in host.locations.into_iter().enumerate() {
             let handler = match location.handler {
-                ValidatedHandler::Static { resolved_root } => {
+                ValidatedHandler::Static { resolved_root, io } => {
                     let canonical_root = canonical_directory(
                         &resolved_root,
                         &format!(
@@ -1784,9 +1803,10 @@ pub(crate) fn compile_validated_from(
                             host.name
                         ),
                     )?;
-                    Handler::static_files_with_access(
+                    Handler::static_files_with_io(
                         Arc::new(canonical_root),
                         Arc::clone(&host.access),
+                        io,
                     )
                 }
                 ValidatedHandler::FastCgi {
@@ -3001,6 +3021,31 @@ listen = \"127.0.0.1:8080\"{hosts}"
         );
         assert!(runtime.tls().is_none());
         assert_eq!(runtime.http_limits(), HttpLimits::default());
+    }
+
+    #[test]
+    fn static_io_is_a_static_only_choice_of_three() {
+        let current = env::current_dir().unwrap();
+        for value in ["auto", "inline", "blocking_pool"] {
+            let source = minimal(&current).replace(
+                "handler = \"static\"",
+                &format!("handler = \"static\"\nstatic_io = \"{value}\""),
+            );
+            compile_str(&source, Path::new("unused")).unwrap();
+        }
+        let unknown = minimal(&current).replace(
+            "handler = \"static\"",
+            "handler = \"static\"\nstatic_io = \"threads\"",
+        );
+        assert!(matches!(
+            compile_str(&unknown, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("static_io \"threads\" is unknown")
+        ));
+        let elsewhere = "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"not_found\"\nstatic_io = \"inline\"\n";
+        assert!(matches!(
+            compile_str(elsewhere, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("static_io is not valid for handler \"not_found\"")
+        ));
     }
 
     #[test]

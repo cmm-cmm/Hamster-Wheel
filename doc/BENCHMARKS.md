@@ -2692,3 +2692,101 @@ cells turned from 0.76 (18/10, PHP 8.5.11 on both sides, FrankenPHP glibc
 build) to 1.56 here; FastCGI connection reuse (`3c438fe`) and the different
 PHP builds both changed since, so this run does not attribute the swing.
 Laravel was not measured in this run: the host has no prepared application.
+
+### 2026-12-12 — static file work inline on the connection thread (Linux)
+
+Raw: [`linux_static_io_ab_20261212.jsonl`](../benchmarks/results/linux_static_io_ab_20261212.jsonl).
+`benchmarks/linux_http.py static`, three runs per binary, same host as above.
+Base is dev `805ec95` (one blocking-pool task per request). Candidate adds
+`static_io`, default `auto`, which runs the open, the containment check and
+the small read on the connection's runtime thread when the root is on a local
+filesystem; the test root is on ext4, so the candidate ran inline.
+
+A one-off probe before the change (same driver, `not_found` cells as the
+ceiling of the HTTP stack) put the cost: dev served 11,786 / 58,520 RPS at
+C1 / C32, the same code with the blocking-pool hand-off removed served
+21,383 / 118,276, and the `not_found` handler served 25,937 / 184,038. The
+hand-off cost about 55 µs of Hamster CPU per request at C1; the system calls
+themselves fit in the remaining 8 µs over `not_found`.
+
+| Cell | Binary | RPS min / median / max | p50 / p99 ms | Hamster CPU µs/req | RSS MiB |
+|---|---|---|---|---:|---:|
+| static 22 B C1 | base | 11,200 / **11,399** / 11,743 | 0.084 / 0.133 | 85 | 6.0 |
+| | candidate | 19,560 / **19,575** / 20,046 | 0.047 / 0.084 | 28 | 6.3 |
+| static 22 B C32 | base | 47,074 / **48,132** / 59,297 | 0.639 / 1.472 | 54 | 8.3 |
+| | candidate | 95,732 / **102,293** / 113,990 | 0.269 / 1.037 | 23 | 7.1 |
+
+### 2026-12-12 — Hamster static vs FrankenPHP 1.14.1 after `static_io`
+
+Raw: [`frankenphp_linux_static_io_20261212.jsonl`](../benchmarks/results/frankenphp_linux_static_io_20261212.jsonl).
+`benchmarks/frankenphp_linux.py static`, same method and FrankenPHP binary as
+the 1.14.1 run above; Hamster is the `static_io` candidate.
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | p99 ms H / F | CPU µs/req H / F | RSS MiB H / F |
+|---|---:|---:|---:|---|---|---|
+| static 22 B C1 | 20,764 | 12,120 | 1.71 | 0.08 / 0.18 | 27 / 99 | 6 / 70 |
+| static 22 B C32 | 111,167 | 58,874 | 1.89 | 0.97 / 5.21 | 22 / 49 | 7 / 74 |
+
+### 2026-12-12 — PHP worker and Laravel vs FrankenPHP 1.12.0, same PHP 8.5.3
+
+Raw: [`frankenphp_linux_php85_20261212.jsonl`](../benchmarks/results/frankenphp_linux_php85_20261212.jsonl).
+`benchmarks/frankenphp_linux.py worker laravel`, same host and method.
+
+- **Why 1.12.0:** Laravel 12.x does not boot on PHP 8.6 (the embedded PHP of
+  FrankenPHP 1.14.1). PHP 8.6 raises an `E_WARNING` for session handlers
+  without `create_sid()`/`validateId()`, and Laravel turns warnings into
+  exceptions during Octane's worker boot. FrankenPHP 1.12.0 is the newest
+  official static release found with PHP 8.5 (8.5.3, Caddy 2.11.2), SHA-256
+  `6b1d36a1…985a663ff`.
+- **Same PHP on both sides:** Hamster's `php/8.5/php` (git-ignored) was a
+  wrapper running `frankenphp php-cli` from that same binary, so both arms ran
+  PHP 8.5.3 ZTS with the same extensions and the same `php.ini`.
+- **RSS is not comparable in this run:** each Hamster worker process is a whole
+  FrankenPHP binary (Go runtime and Caddy included) used as a PHP CLI, about
+  140 MiB each. With an ordinary PHP CLI the W4 worker cells measured 132 MiB
+  in the 1.14.1 run above.
+- **Laravel:** the scratch application from
+  `fixtures/php-worker/pms/prepare_scratch_app.sh` (Laravel 12, Octane 2,
+  tymon/jwt-auth), no config or route cache on either side. The driver now
+  pins Octane's `MAX_REQUESTS` to 1,000,000 (Octane's FrankenPHP worker script
+  otherwise restarts every 1,000 requests; Hamster's Laravel worker does not
+  recycle on a count) and passes the Laravel environment to the FrankenPHP
+  process too, because releases before 1.14 do not expose worker `env` values
+  through `getenv()`.
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F | p99 ms H / F | CPU µs/req H / F |
+|---|---:|---:|---:|---|---|
+| worker hello W1 C1 | 10,659 | 6,682 | 1.60 | 0.16 / 0.33 | 92 / 188 |
+| worker json W1 C1 | 10,893 | 6,550 | 1.66 | 0.16 / 0.37 | 90 / 190 |
+| worker echo 12 B W1 C1 | 8,631 | 6,719 | 1.28 | 0.17 / 0.30 | 128 / 164 |
+| worker hello W4 C4 | 27,924 | 22,576 | 1.24 | 0.28 / 0.52 | 73 / 104 |
+| worker hello W4 C32 | 41,941 | 29,767 | 1.41 | 1.51 / 3.34 | 53 / 83 |
+| laravel /login W4 C1 | 808 | 902 | 0.90 | 1.61 / 1.79 | 1160 / 1230 |
+| laravel /login W4 C16 | 2,978 | 2,949 | 1.01 | 7.70 / 10.12 | 1157 / 1269 |
+| laravel welcome W4 C1 | 637 | 770 | 0.83 | 2.16 / 2.05 | 1480 / 1465 |
+| laravel welcome W4 C16 | 2,023 | 2,223 | 0.91 | 11.32 / 11.86 | 1562 / 1662 |
+
+Hamster uses less CPU per Laravel request in three of four cells but trails at
+one connection. Hamster's Laravel worker holds the response until Octane's
+cleanup (terminate, sandbox flush, upload removal) has succeeded, so a client
+at C1 waits for cleanup; FrankenPHP's Octane client sends first and cleans up
+after.
+
+**Experiment, not shipped.** Raw:
+[`frankenphp_linux_laravel_early_commit_experiment_20261212.jsonl`](../benchmarks/results/frankenphp_linux_laravel_early_commit_experiment_20261212.jsonl).
+The same run with `laravel_octane_client.php` edited to write the response
+frame as soon as Octane produced it (cleanup after, as FrankenPHP does):
+
+| Cell | Hamster RPS | FrankenPHP RPS | H/F |
+|---|---:|---:|---:|
+| laravel /login W4 C1 | 874 | 852 | 1.03 |
+| laravel /login W4 C16 | 3,837 | 3,209 | 1.20 |
+| laravel welcome W4 C1 | 795 | 677 | 1.17 |
+| laravel welcome W4 C16 | 2,225 | 2,093 | 1.06 |
+
+FrankenPHP's own medians moved by up to 12% between these two runs, so read the
+ratios with that noise. The edit drops the guarantee in the worker's header
+comment: Rust would treat the worker as free once the response arrived, so a
+request sent to it while a cleanup was failing could get a 502. Shipping it
+safely needs a protocol step that tells Rust when cleanup has finished, separately from the response; that is an owner decision and is not
+part of this change.

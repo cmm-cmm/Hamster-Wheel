@@ -25,6 +25,132 @@ const INDEX_FILE: &str = "index.html";
 /// and the memory it holds is bounded by this size.
 const SMALL_FILE: u64 = 64 * 1_024;
 
+/// Where a static request opens, validates and (for a small GET) reads its
+/// file. The work is the same either way; only the thread differs.
+///
+/// Handing it to Tokio's blocking pool costs a thread wake-up and a second
+/// one to resume the connection task. On Linux, with the file in the page
+/// cache, that hand-off measured about three times the cost of the system
+/// calls themselves (doc/BENCHMARKS.md, 2026-12-12). Doing the work on the
+/// connection's own runtime thread removes it, at the price of stalling that
+/// thread while a system call blocks. That is a good trade on a local disk,
+/// where a cold read is bounded, and a bad one on a network or user-space
+/// filesystem, where a call can hang for as long as the server does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaticIo {
+    /// Inline on Linux when the document root is on a local filesystem the
+    /// server recognises; the blocking pool everywhere else.
+    #[default]
+    Auto,
+    /// Always on the connection's runtime thread.
+    Inline,
+    /// Always on Tokio's blocking pool.
+    BlockingPool,
+}
+
+impl StaticIo {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "inline" => Some(Self::Inline),
+            "blocking_pool" => Some(Self::BlockingPool),
+            _ => None,
+        }
+    }
+
+    /// Decides once, when the handler is built for a configuration
+    /// generation, whether requests under `document_root` run inline.
+    pub(crate) fn runs_inline(self, document_root: &Path) -> bool {
+        match self {
+            Self::Inline => true,
+            Self::BlockingPool => false,
+            Self::Auto => on_local_filesystem(document_root),
+        }
+    }
+}
+
+/// Filesystems whose calls complete from the page cache or a local device.
+/// Anything not listed (NFS, CIFS/SMB, FUSE, 9p, Ceph, ...) or not found keeps
+/// the blocking pool.
+#[cfg(target_os = "linux")]
+const LOCAL_FILESYSTEMS: &[&str] = &[
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "ramfs", "overlay", "zfs", "f2fs", "squashfs",
+    "erofs", "bcachefs",
+];
+
+#[cfg(target_os = "linux")]
+fn on_local_filesystem(document_root: &Path) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .ok()
+        .and_then(|table| filesystem_type(&table, document_root))
+        .is_some_and(|kind| LOCAL_FILESYSTEMS.contains(&kind.as_str()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_local_filesystem(_document_root: &Path) -> bool {
+    false
+}
+
+/// The type of the filesystem mounted most specifically over `path`, read
+/// from a `/proc/self/mountinfo` table. Later lines win ties, as a later mount
+/// on the same point hides the earlier one.
+#[cfg(target_os = "linux")]
+fn filesystem_type(table: &str, path: &Path) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for line in table.lines() {
+        let Some((mount, rest)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some(point) = mount.split(' ').nth(4) else {
+            continue;
+        };
+        let Some(kind) = rest.split(' ').next() else {
+            continue;
+        };
+        let point = PathBuf::from(unescape_mount_field(point));
+        if !path.starts_with(&point) {
+            continue;
+        }
+        let depth = point.components().count();
+        if best
+            .as_ref()
+            .is_none_or(|(best_depth, _)| depth >= *best_depth)
+        {
+            best = Some((depth, kind.to_owned()));
+        }
+    }
+    best.map(|(_, kind)| kind)
+}
+
+/// mountinfo writes space, tab, newline and backslash as three-digit octal
+/// escapes.
+#[cfg(target_os = "linux")]
+fn unescape_mount_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\'
+            && index + 3 < bytes.len()
+            && bytes[index + 1..=index + 3]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b))
+        {
+            let value = bytes[index + 1..=index + 3]
+                .iter()
+                .fold(0_u32, |value, digit| value * 8 + u32::from(digit - b'0'));
+            if let Ok(byte) = u8::try_from(value) {
+                out.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PathError {
     InvalidEncoding,
@@ -61,6 +187,7 @@ pub async fn serve(
     request: Request<Incoming>,
     document_root: Arc<PathBuf>,
     access: &AccessPolicy,
+    inline: bool,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
@@ -71,7 +198,14 @@ pub async fn serve(
         return Ok(response);
     }
 
-    Ok(respond(is_head, &document_root, request.uri().path(), access).await)
+    Ok(respond(
+        is_head,
+        &document_root,
+        request.uri().path(),
+        access,
+        inline,
+    )
+    .await)
 }
 
 /// GET and HEAD share one resolution, so they reach the same containment
@@ -82,8 +216,9 @@ async fn respond(
     document_root: &Path,
     uri_path: &str,
     access: &AccessPolicy,
+    inline: bool,
 ) -> Response<ResponseBody> {
-    match resolve_file(document_root, uri_path, !is_head).await {
+    match resolve_file(document_root, uri_path, !is_head, inline).await {
         Ok(file)
             if access.denies_final_path(document_root, &file.path) || is_php_source(&file.path) =>
         {
@@ -133,27 +268,39 @@ async fn resolve_file(
     document_root: &Path,
     uri_path: &str,
     read_small: bool,
+    inline: bool,
 ) -> Result<ResolvedFile, FileError> {
     let relative = relative_request_path(uri_path)?;
+    if inline {
+        return open_and_read(document_root, relative, read_small);
+    }
     let document_root = document_root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let (path, file, length) = open_contained(&document_root, relative)?;
-        if read_small && length <= SMALL_FILE {
-            let (bytes, length) = read_whole(file, length).map_err(map_io_error)?;
-            return Ok(ResolvedFile {
-                path,
-                content: FileContent::Read(bytes),
-                length,
-            });
-        }
-        Ok(ResolvedFile {
+    tokio::task::spawn_blocking(move || open_and_read(&document_root, relative, read_small))
+        .await
+        .map_err(|error| FileError::Io(io::Error::other(error)))?
+}
+
+/// The blocking part of a static request, run on whichever thread
+/// [`StaticIo`] chose.
+fn open_and_read(
+    document_root: &Path,
+    relative: PathBuf,
+    read_small: bool,
+) -> Result<ResolvedFile, FileError> {
+    let (path, file, length) = open_contained(document_root, relative)?;
+    if read_small && length <= SMALL_FILE {
+        let (bytes, length) = read_whole(file, length).map_err(map_io_error)?;
+        return Ok(ResolvedFile {
             path,
-            content: FileContent::Open(tokio::fs::File::from_std(file)),
+            content: FileContent::Read(bytes),
             length,
-        })
+        });
+    }
+    Ok(ResolvedFile {
+        path,
+        content: FileContent::Open(tokio::fs::File::from_std(file)),
+        length,
     })
-    .await
-    .map_err(|error| FileError::Io(io::Error::other(error)))?
 }
 
 /// Reads at most `length` bytes, the size the validated handle reported. A
@@ -768,6 +915,51 @@ mod tests {
             mime_type(Path::new("data.unknown")),
             "application/octet-stream"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_filesystem_type {
+    use std::path::Path;
+
+    use super::{StaticIo, filesystem_type, unescape_mount_field};
+
+    const TABLE: &str = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+30 22 0:26 / /srv rw shared:2 - nfs4 server:/export rw
+31 30 0:27 / /srv/local rw shared:3 - tmpfs tmpfs rw
+32 22 0:28 / /mnt/with\\040space rw shared:4 - fuse.sshfs host: rw
+33 22 0:29 / /srv2 rw shared:5 - xfs /dev/sdb1 rw
+34 22 0:30 / /srv2 rw shared:6 - cifs //host/share rw
+";
+
+    #[test]
+    fn the_most_specific_and_latest_mount_decides() {
+        let kind = |path: &str| filesystem_type(TABLE, Path::new(path));
+        assert_eq!(kind("/var/www").as_deref(), Some("ext4"));
+        assert_eq!(kind("/srv/site").as_deref(), Some("nfs4"));
+        assert_eq!(kind("/srv/local/site").as_deref(), Some("tmpfs"));
+        // A path that only shares a name prefix is not under the mount.
+        assert_eq!(kind("/srv-other").as_deref(), Some("ext4"));
+        assert_eq!(kind("/mnt/with space/x").as_deref(), Some("fuse.sshfs"));
+        // The later mount on the same point hides the earlier one.
+        assert_eq!(kind("/srv2/site").as_deref(), Some("cifs"));
+        assert_eq!(filesystem_type("", Path::new("/")), None);
+    }
+
+    #[test]
+    fn mount_fields_unescape_octal_and_keep_other_backslashes() {
+        assert_eq!(unescape_mount_field("/a\\040b\\011c"), "/a b\tc");
+        assert_eq!(unescape_mount_field("/a\\134b"), "/a\\b");
+        assert_eq!(unescape_mount_field("/a\\9b\\"), "/a\\9b\\");
+    }
+
+    #[test]
+    fn explicit_choices_ignore_the_filesystem() {
+        assert!(StaticIo::Inline.runs_inline(Path::new("/nonexistent")));
+        assert!(!StaticIo::BlockingPool.runs_inline(Path::new("/")));
+        assert_eq!(StaticIo::parse("auto"), Some(StaticIo::Auto));
+        assert_eq!(StaticIo::parse("Auto"), None);
     }
 }
 

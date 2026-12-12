@@ -352,8 +352,9 @@ Required for an edge-capable 1.0:
   the A/B moved C1 from 4,410 to 10,834 RPS and C32 from 14,909 to 61,490 RPS
   on one host, and against FrankenPHP 1.14.1 on that host Hamster now leads at
   C1 (11,587 to 8,483) and trails at C32 (50,420 to 56,592, with a lower p99).
-  The remaining C32 gap is the blocking-pool handoff itself and is the next
-  named item.
+  The remaining C32 gap was the blocking-pool handoff itself. Closed 12/12 by
+  `static_io` (inline file work on local Linux filesystems): C1 20,764 and C32
+  111,167 RPS against FrankenPHP's 12,120 and 58,874 (doc/BENCHMARKS.md).
 
 An origin-only 1.0 may defer TLS and HTTP/2 only if the owner explicitly makes
 an external TLS terminator/load balancer part of the supported deployment

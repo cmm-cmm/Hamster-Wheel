@@ -40,6 +40,33 @@ handler = "static"
 root = "public"
 ```
 
+A static location may also choose where its file work runs, with `static_io`:
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "public"
+# "auto" (default), "inline" or "blocking_pool".
+static_io = "auto"
+```
+
+Each static request opens, validates and, for a GET of at most 64 KiB, reads
+its file in one step. `blocking_pool` runs that step on Tokio's blocking pool,
+which costs two thread hand-offs per request. `inline` runs it on the
+connection's own runtime thread, which removes the hand-offs but stalls that
+thread for as long as a system call blocks. `auto` decides once per
+configuration generation: inline on Linux when the root sits on a local
+filesystem Hamster recognises from `/proc/self/mountinfo` (ext2/3/4, xfs,
+btrfs, tmpfs, ramfs, overlay, zfs, f2fs, squashfs, erofs, bcachefs), and the
+blocking pool on any other filesystem (NFS, SMB/CIFS, FUSE, 9p, Ceph, ...) and
+on every other platform. Larger files always stream from the blocking pool.
+Choose `blocking_pool` for a local disk that can be slow to answer (a spun-down
+or failing drive) and `inline` only for a root you know is local. `static_io`
+on another handler is an error. On Linux, `auto` measured 1.7x the throughput
+of `blocking_pool` at one connection and 2.1x at 32 (doc/BENCHMARKS.md,
+2026-12-12).
+
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:
 

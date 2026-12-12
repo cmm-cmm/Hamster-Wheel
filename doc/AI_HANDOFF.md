@@ -1,6 +1,38 @@
 # AI Handoff
 
-## Current: Linux static path, Linux signals, FrankenPHP 1.14.1 (2026-12-12)
+## Current: static_io, Laravel on Linux, same-PHP FrankenPHP run (2026-12-12, phase 2)
+
+Branch `claude/phase2-static-io-laravel` from `dev` 805ec95.
+
+FACT: the blocking-pool hand-off, not the syscalls, was the static cost on
+Linux (probe: same code inline served 21,383 / 118,276 RPS at C1 / C32 vs
+11,786 / 58,520). New location key `static_io` = `auto` (default) | `inline` |
+`blocking_pool`. `auto` is decided once per generation: inline on Linux when
+`/proc/self/mountinfo` puts the root on a listed local filesystem, pool
+everywhere else (all non-Linux targets included). Large files still stream
+from the pool. Static tests now run both modes. vs FrankenPHP 1.14.1: static
+C1 1.71x, C32 1.89x (p99 0.97 vs 5.21 ms).
+
+FACT: Laravel scratch app builds on Linux (`prepare_scratch_app.sh`); all 11
+Laravel/PMS ignored tests in `php_worker` pass. Laravel 12 does not boot on
+PHP 8.6 (E_WARNING for missing create_sid/validateId), so Laravel is compared
+against FrankenPHP 1.12.0 (PHP 8.5.3) with Hamster running the same PHP
+through `frankenphp php-cli` (RSS not comparable in that run). Driver pins
+Octane MAX_REQUESTS=1000000 and gives FrankenPHP the Laravel env in its
+process environment. Result: worker cells 1.24-1.66x; Laravel C16 /login
+1.01, others 0.83-0.91.
+
+INFERENCE backed by an unshipped experiment: the Laravel C1 gap is the commit
+boundary (response held until cleanup succeeds). Writing the frame early made
+Hamster lead all four Laravel cells (1.03-1.20). Shipping that needs a
+protocol step separating "response" from "cleanup done"; owner decision, not
+done.
+
+Next: owner answer on early commit; phase 3 HTTP features (ETag/304, Range,
+compression, HTTP/2, Early Hints); systemd/process groups; fuzz/soak.
+HAMSTER_PHP_APPS tests still need PHP 8.4+ with php-cgi on this host.
+
+## Previous: Linux static path, Linux signals, FrankenPHP 1.14.1 (2026-12-12)
 
 Owner goal recorded 12/12: finish the plan and beat FrankenPHP on measured,
 repeatable cells. Branch `claude/linux-static-opened-handle` from `dev` 58a2943.
