@@ -1,6 +1,34 @@
 # AI Handoff
 
-## Current: Laravel Windows causal analysis/proposal (2026-11-01)
+## Current: Linux static path, Linux signals, FrankenPHP 1.14.1 (2026-12-12)
+
+Owner goal recorded 12/12: finish the plan and beat FrankenPHP on measured,
+repeatable cells. Branch `claude/linux-static-opened-handle` from `dev` 58a2943.
+
+FACT: non-Windows `resolve_file` is now one blocking task: open (non-blocking
+flag, so a FIFO cannot park a pool thread), fstat, final location from
+`/proc/self/fd/N`, containment on that, small GET read in the same task. Same
+model for `lookup_within` (FastCGI). Other Unix targets canonicalize the opened
+name (pathname model, documented). `NotADirectory` now maps to 404, not 500.
+A/B on one Linux host: static C1 4,410 to 10,834 RPS, C32 14,909 to 61,490.
+
+FACT: SIGTERM drain and SIGUSR1 reload verified on Linux by
+`tests/unix_signals.rs` (real binary, `kill`); ignored PHP case keeps a 1.5 s
+request alive across SIGTERM. `compile_validated` is now profiling-only, so a
+default Linux build has no warnings. Yanked serde/pin-project-lite updated;
+`cargo audit --deny warnings` clean.
+
+FACT: vs FrankenPHP 1.14.1 static (embeds PHP 8.6; Hamster used host PHP
+8.3.6, so PHP cells are not like for like): Hamster leads every cell except
+static C32 (0.89 RPS, lower p99). Gates on Linux: fmt, strict clippy
+(default and all features), bench link, 291 default tests pass; ignored 95
+pass, 19 fail only because HAMSTER_PHP_APPS / HAMSTER_LARAVEL_TEST_PATH
+workspaces were not built on this host. No Windows run in this pass.
+
+Next: static C32 handoff cost; Laravel on Linux with a prepared app and the
+MAX_REQUESTS pin; cold Laravel 504; systemd unit; HTTP/2 (FrankenPHP has it).
+
+## Previous: Laravel Windows causal analysis/proposal (2026-11-01)
 
 Read `doc/LARAVEL_WINDOWS_PERFORMANCE_ANALYSIS_PROPOSAL_20261101.md`.
 Owner asked why Laravel trails FrankenPHP and for a proposal file. Analysis

@@ -340,22 +340,20 @@ Required for an edge-capable 1.0:
   open from it: no fuzzing, no race harness against the containment property,
   no dependency audit, no third-party review, and nothing on Linux beyond
   reading the paths that differ.
-  Filesystem containment has a known opening: off Windows the file is opened by
-  its canonical pathname after the containment check, which
-  `src/static_files.rs` states and which is not qualified against concurrent
-  namespace changes. The
-  Windows path opens a handle and verifies its final location. Qualifying or
-  closing the non-Windows gap belongs in this review, not in a note;
+  Filesystem containment: Windows and (since 12/12/2026) Linux decide on the
+  opened handle's final location and serve that handle. Other Unix targets
+  still open by canonical pathname after the check and are not qualified
+  against concurrent namespace changes;
 - reproducible Windows and Linux release benchmarks with declared saturation
   points rather than best-run headlines;
-- the Linux static-file path, which `doc/LINUX_VERIFICATION.md` measured at
-  268 us of Hamster CPU per request against 26 us for `not_found`, and which
-  `doc/FRANKENPHP_LINUX_COMPARISON.md` measured at 2 to 3.4 times slower than
-  Caddy serving the same file. The stated hypothesis is that the non-Windows
-  `resolve_file` makes four `tokio::fs` calls, each a blocking-pool round trip,
-  where the Windows path resolves in one blocking task. It has not been
-  profiled. This is the largest measured gap to a comparable server and is a
-  named item rather than an observation.
+- the Linux static-file path. It was measured at 268 us of Hamster CPU per
+  request and 2 to 3.4 times slower than Caddy. On 12/12/2026 the non-Windows
+  `resolve_file` became one blocking task with opened-descriptor containment;
+  the A/B moved C1 from 4,410 to 10,834 RPS and C32 from 14,909 to 61,490 RPS
+  on one host, and against FrankenPHP 1.14.1 on that host Hamster now leads at
+  C1 (11,587 to 8,483) and trails at C32 (50,420 to 56,592, with a lower p99).
+  The remaining C32 gap is the blocking-pool handoff itself and is the next
+  named item.
 
 An origin-only 1.0 may defer TLS and HTTP/2 only if the owner explicitly makes
 an external TLS terminator/load balancer part of the supported deployment

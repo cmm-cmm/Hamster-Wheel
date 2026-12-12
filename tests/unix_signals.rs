@@ -1,0 +1,219 @@
+#![cfg(unix)]
+//! Signals delivered to a real server process on Unix.
+//!
+//! `doc/LINUX_VERIFICATION.md` once listed SIGTERM as unhandled, and the
+//! handler added in `96aa0b1` was compiled but never exercised on Linux.
+//! These tests run the built binary, send the signal with `kill`, and read
+//! what the process did from its exit status and its lifecycle log.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    process::{Child, Command},
+    time::timeout,
+};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/signal-tests")
+            .join(format!("{tag}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(directory.join("one")).unwrap();
+        fs::create_dir_all(directory.join("two")).unwrap();
+        fs::write(directory.join("one/index.html"), "one").unwrap();
+        fs::write(directory.join("two/index.html"), "two").unwrap();
+        Self(directory)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn static_config(root: &str) -> String {
+    format!(
+        "[server]\nlisten = \"127.0.0.1:0\"\n\n[server.access_log]\npath = \"log.jsonl\"\n\n\
+         [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n\
+         [[hosts.locations]]\npath = \"/\"\nhandler = \"static\"\nroot = \"{root}\"\n"
+    )
+}
+
+struct Running {
+    child: Child,
+    address: String,
+}
+
+async fn start(config: &Path) -> Running {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hamster-wheel"))
+        .arg("--config")
+        .arg(config)
+        .current_dir(config.parent().unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the server binary should start");
+    let stdout = child.stdout.take().unwrap();
+    let mut lines = BufReader::new(stdout).lines();
+    let address = timeout(Duration::from_secs(20), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some(address) = line.strip_prefix("Hamster Wheel listening on http://") {
+                return address.to_owned();
+            }
+        }
+        panic!("the server exited before listening");
+    })
+    .await
+    .expect("the server should report its listener");
+    // Keep draining stdout so the server never blocks on a full pipe.
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    Running { child, address }
+}
+
+fn signal(child: &Child, name: &str) {
+    let pid = child.id().expect("the server is running");
+    let status = std::process::Command::new("kill")
+        .arg(format!("-{name}"))
+        .arg(pid.to_string())
+        .status()
+        .expect("kill should run");
+    assert!(status.success(), "kill -{name} {pid}");
+}
+
+async fn get(address: &str, target: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let head = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    timeout(Duration::from_secs(15), stream.read_to_string(&mut answer))
+        .await
+        .expect("the server should answer")
+        .unwrap();
+    answer
+}
+
+fn lifecycle(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"lifecycle\""))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn sigterm_drains_and_exits_cleanly() {
+    let scratch = Scratch::new("sigterm");
+    let config = scratch.file("hamster.toml");
+    fs::write(&config, static_config("one")).unwrap();
+    let mut running = start(&config).await;
+
+    assert!(get(&running.address, "/").await.ends_with("one"));
+    signal(&running.child, "TERM");
+    let status = timeout(Duration::from_secs(15), running.child.wait())
+        .await
+        .expect("SIGTERM should end the process")
+        .unwrap();
+    assert!(status.success(), "a drained stop exits 0, got {status}");
+
+    let records = lifecycle(&scratch.file("log.jsonl"));
+    assert!(
+        records
+            .iter()
+            .any(|record| record.contains("\"event\":\"draining\"")
+                && record.contains("\"trigger\":\"sigterm\"")),
+        "{records:#?}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record.contains("\"event\":\"stopped\"")
+                && record.contains("\"graceful\":true")),
+        "{records:#?}"
+    );
+}
+
+#[tokio::test]
+async fn sigusr1_publishes_an_edited_configuration() {
+    let scratch = Scratch::new("sigusr1");
+    let config = scratch.file("hamster.toml");
+    fs::write(&config, static_config("one")).unwrap();
+    let mut running = start(&config).await;
+    assert!(get(&running.address, "/").await.ends_with("one"));
+
+    fs::write(&config, static_config("two")).unwrap();
+    signal(&running.child, "USR1");
+    let published = timeout(Duration::from_secs(10), async {
+        loop {
+            if get(&running.address, "/").await.ends_with("two") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(published.is_ok(), "SIGUSR1 should publish the edited root");
+
+    signal(&running.child, "TERM");
+    let status = timeout(Duration::from_secs(15), running.child.wait())
+        .await
+        .expect("SIGTERM should end the process")
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+#[ignore = "requires the local PHP distribution at php/8.5/php"]
+async fn sigterm_lets_an_accepted_php_request_finish() {
+    let scratch = Scratch::new("sigterm-php");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let config = scratch.file("hamster.toml");
+    fs::write(
+        &config,
+        format!(
+            "[server]\nlisten = \"127.0.0.1:0\"\n\n[server.access_log]\npath = \"log.jsonl\"\n\n\
+             [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\
+             [hosts.locations.php]\nexecutable = \"{}\"\nscript = \"{}\"\nworkers = 1\n",
+            repo.join("php/8.5/php").display(),
+            repo.join("fixtures/php-worker/worker.php").display(),
+        ),
+    )
+    .unwrap();
+    let mut running = start(&config).await;
+
+    let address = running.address.clone();
+    let in_flight = tokio::spawn(async move { get(&address, "/delay?ms=1500").await });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    signal(&running.child, "TERM");
+
+    let answer = in_flight.await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.ends_with("delayed"), "{answer}");
+    let status = timeout(Duration::from_secs(20), running.child.wait())
+        .await
+        .expect("SIGTERM should end the process after the drain")
+        .unwrap();
+    assert!(status.success(), "{status}");
+}

@@ -1733,6 +1733,9 @@ fn register_hostname(
     Ok(())
 }
 
+/// Only the configuration profiling bench compiles a validated configuration
+/// without a source file.
+#[cfg(feature = "profiling")]
 pub(crate) fn compile_validated(validated: ValidatedConfig) -> Result<RuntimeConfig, ConfigError> {
     compile_validated_from(validated, ConfigSelection::BuiltIn, None)
 }

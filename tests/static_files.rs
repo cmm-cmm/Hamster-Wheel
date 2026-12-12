@@ -299,6 +299,83 @@ async fn rejects_traversal_and_reports_missing_files() {
     server.stop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_links_are_decided_on_where_they_resolve() {
+    use std::os::unix::fs::symlink;
+
+    let parent = TestRoot::new();
+    let root = parent.path.join("public");
+    std::fs::create_dir_all(root.join("assets")).expect("document root should be created");
+    std::fs::write(root.join("assets/app.css"), b"body{}").expect("inside file written");
+    std::fs::write(parent.path.join("outside.txt"), b"outside").expect("outside written");
+    std::fs::create_dir(parent.path.join("outside-dir")).expect("outside dir created");
+    std::fs::write(parent.path.join("outside-dir/index.html"), b"outside index")
+        .expect("outside index written");
+    symlink(root.join("assets/app.css"), root.join("inside-link.css")).expect("inside link");
+    symlink(parent.path.join("outside.txt"), root.join("escape.txt")).expect("escape link");
+    symlink(parent.path.join("outside-dir"), root.join("escape-dir")).expect("escape dir link");
+    let server = TestServer::start(root).await;
+
+    let inside = server
+        .request("GET /inside-link.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(inside.starts_with("HTTP/1.1 200 OK\r\n"), "{inside}");
+    assert!(inside.ends_with("body{}"));
+    assert!(inside.contains("content-type: text/css"));
+
+    for path in ["/escape.txt", "/escape-dir/", "/escape-dir/index.html"] {
+        for method in ["GET", "HEAD"] {
+            let response = server
+                .request(&format!(
+                    "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                ))
+                .await;
+            assert!(
+                response.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "{method} {path}: {response}"
+            );
+            assert!(!response.contains("outside"));
+        }
+    }
+
+    server.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_special_files_and_file_prefixes_are_not_found_without_blocking() {
+    let parent = TestRoot::new();
+    let root = parent.path.join("public");
+    std::fs::create_dir(&root).expect("document root should be created");
+    std::fs::write(root.join("style.css"), b"x").expect("file written");
+    let status = std::process::Command::new("mkfifo")
+        .arg(root.join("pipe.txt"))
+        .status()
+        .expect("mkfifo should run");
+    assert!(status.success());
+    let server = TestServer::start(root).await;
+
+    // A FIFO with no writer would block an ordinary open forever.
+    let fifo = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        server.request("GET /pipe.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+    .await
+    .expect("a FIFO must not park the request");
+    assert!(fifo.starts_with("HTTP/1.1 404 Not Found\r\n"), "{fifo}");
+
+    let through_file = server
+        .request("GET /style.css/x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(
+        through_file.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{through_file}"
+    );
+
+    server.stop().await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn rejects_symlink_escape_when_windows_allows_symlink_creation() {
