@@ -87,15 +87,16 @@ them:
 | A. Gates (Linux) | met on the security-review branch of `dev` (PR #32): fmt, both Clippy runs, bench build, audit, 406 tests |
 | A. Ignored suites (Linux) | met on the same branch with PHP 8.3 and Laravel: lib 10, `php_worker` 79, `unix_signals` 2, PHP-FPM 25 |
 | A. Windows | **not met**: no Windows host was available for any 0.9 work; only cross-target Clippy ran |
-| B. Soak | met on Linux, twice: 2026-12-12 (60 minutes, 207 million requests) and 2026-12-13 on `74fdef7` with file logs, rotation, request identifiers, compression, prefork and PHP-FPM on (60 minutes, 61 million requests, no errors, 11 reloads, RSS 17.6 to 19.4 MiB) (`doc/SOAK.md`); Windows not run |
+| B. Soak | met on Linux, twice: 2026-12-12 (60 minutes, 207 million requests) and 2026-12-13 on `74fdef7` with file logs, rotation, request identifiers, compression, prefork and PHP-FPM on (60 minutes, 61 million requests, no errors, 11 reloads, RSS 17.6 to 19.4 MiB) and again on `4a16d17` with a proxy over two origins added, one killed every third cycle (60 minutes, 59.6 million requests, no error outside the proxy, whose 25 failures all fell on requests in hand at a kill) (`doc/SOAK.md`); Windows not run |
 | B. Fuzzing | met: six targets, 20 minutes each on 2026-12-13, no finding in the server; one harness finding fixed (`doc/FUZZING.md`) |
 | B. Packages | met: on `325a27e` the binary, tarball and `.deb` each built twice with the same SHA-256 (`doc/LINUX_PACKAGING.md`); the systemd container check is from 2026-12-12 |
 | B. Security review | met for Linux, HTTP/2, the 2026-12-13 features (three findings, fixed in #26) and the TLS options, body limit and WebSocket (one finding, fixed in #32); the Windows sections are from October |
-| B. Benchmarks | met on 2026-12-13: the full comparison on `5cbc1ad`, and static and worker cells again after #29 to #31 (every cell above 1.5x, no change between builds within noise, `doc/BENCHMARKS.md`); it runs again on the commit that goes to `main` if serving code changes |
+| B. Benchmarks | **not met** since 2026-12-13 afternoon: on `62dc824` against FrankenPHP 1.14.1 every cell is above 1.5x except classic PHP `json` at 4 processes and 16 connections, 1.36x (`doc/BENCHMARKS.md`). The owner chose to keep FastCGI for classic PHP rather than embed PHP, so this cell stays a known gap; the criterion is met again only if the owner accepts it or it rises above 1.5x |
 | C. Owner decisions | license (MIT), version (0.9.0) and runtime compression decided; maintainer, HTTP/2 default and publishing still open |
 
-So `dev` is not ready for `main` today: the Windows run and the owner's
-remaining decisions are missing. Everything else is in place.
+So `dev` is not ready for `main` today: the Windows run, the owner's
+remaining decisions and the classic PHP `json` cell (or the owner's word on
+it) are missing. Everything else is in place.
 
 ## E. How the merge is done
 

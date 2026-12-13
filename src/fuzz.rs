@@ -106,16 +106,71 @@ async fn read_streamed(data: &[u8]) -> Option<(usize, usize)> {
 ///
 /// Both come from the FastCGI backend.
 pub fn fastcgi_response(data: &[u8]) {
-    let mut reader = fastcgi::RecordReader::new(data);
-    let mut context = Context::from_waker(Waker::noop());
-    // A `&[u8]` reader never returns Pending, so every poll completes.
-    while let Poll::Ready(Ok(Some(_))) = reader.poll_record(&mut context) {}
+    let whole = read_records(fastcgi::RecordReader::new(data));
+    // The same bytes again, arriving in pieces whose sizes the first bytes
+    // pick, must come out as the same records and end the same way.
+    let sizes: Vec<usize> = data
+        .iter()
+        .take(8)
+        .map(|byte| usize::from(*byte) * 97 % 20_000 + 1)
+        .collect();
+    let pieces = read_records(fastcgi::RecordReader::new(Pieces {
+        data,
+        sizes,
+        next: 0,
+    }));
+    assert_eq!(whole, pieces, "records depend on how the bytes arrived");
 
     if let Some(end) = fastcgi::head_end(data) {
         assert!(end <= data.len());
         let _ = fastcgi::parse_head(&data[..end]);
     }
     let _ = fastcgi::parse_head(data);
+}
+
+/// Every record a reader yields, then how it ended: `None` for a clean end of
+/// input, the error kind otherwise.
+fn read_records<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: fastcgi::RecordReader<R>,
+) -> (Vec<(u8, Bytes)>, Option<std::io::ErrorKind>) {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut records = Vec::new();
+    // Neither reader ever returns Pending, so every poll completes.
+    loop {
+        match reader.poll_record(&mut context) {
+            Poll::Ready(Ok(Some(record))) => records.push((record.kind, record.content)),
+            Poll::Ready(Ok(None)) => return (records, None),
+            Poll::Ready(Err(error)) => return (records, Some(error.kind())),
+            Poll::Pending => unreachable!("an in-memory reader never waits"),
+        }
+    }
+}
+
+/// Hands out `data` a piece at a time, cycling through `sizes`.
+struct Pieces<'a> {
+    data: &'a [u8],
+    sizes: Vec<usize>,
+    next: usize,
+}
+
+impl tokio::io::AsyncRead for Pieces<'_> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let size = if self.sizes.is_empty() {
+            1
+        } else {
+            self.sizes[self.next % self.sizes.len()]
+        };
+        self.next += 1;
+        let count = size.min(self.data.len()).min(buf.remaining());
+        let (piece, rest) = self.data.split_at(count);
+        buf.put_slice(piece);
+        self.data = rest;
+        Poll::Ready(Ok(()))
+    }
 }
 
 /// Feeds request headers to the conditional, range and content-coding logic.
@@ -401,6 +456,41 @@ mod tests {
             "no index body in {} bytes of HTTP/2 output",
             output.len()
         );
+    }
+
+    /// The FastCGI target compares a one-shot read with a read in pieces; it
+    /// only means something if the pieces really cut records apart and both
+    /// reads yield the records.
+    #[test]
+    fn the_fastcgi_target_reads_records_in_pieces() {
+        let mut data = Vec::new();
+        for (kind, length) in [(6_u8, 40_000_u16), (7, 3), (3, 8)] {
+            data.extend_from_slice(&[1, kind, 0, 1]);
+            data.extend_from_slice(&length.to_be_bytes());
+            data.extend_from_slice(&[5, 0]);
+            data.extend(std::iter::repeat_n(b'x', usize::from(length)));
+            data.extend_from_slice(&[0; 5]);
+        }
+        let (whole, end) = read_records(fastcgi::RecordReader::new(&data[..]));
+        assert_eq!(
+            whole.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [6, 7, 3]
+        );
+        assert_eq!(end, None);
+        let sizes = vec![1, 7, 9_000];
+        let pieces = read_records(fastcgi::RecordReader::new(Pieces {
+            data: &data,
+            sizes,
+            next: 0,
+        }));
+        assert_eq!((whole, end), pieces);
+
+        // Cut inside the last record: both ways end in UnexpectedEof.
+        let cut = &data[..data.len() - 4];
+        let (_, end) = read_records(fastcgi::RecordReader::new(cut));
+        assert_eq!(end, Some(std::io::ErrorKind::UnexpectedEof));
+        fastcgi_response(cut);
+        fastcgi_response(&data);
     }
 
     /// A RESPONSE of 5,000 body bytes sent as four part frames, as
