@@ -421,8 +421,11 @@ retires the generation, because the rest of its parts are unread.
 `hamster_write_frame()` in `protocol.php` splits a large response by itself, so
 a worker script needs no change; it refuses one over the announced size, and
 the bundled adapters answer `500 Response Too Large` before it gets that far.
-The joined response is buffered whole and then sent to the client: this lifts
-the size limit, it is not streaming. The version stays 3: only a worker sends
+Hamster reads each part straight into one buffer, sized once from the body
+length the RESPONSE head declares (a hint only; every part is still checked
+against the limit), and the response body handed to the client is a view into
+that buffer, not a copy. The joined response is buffered whole and then sent
+to the client: this lifts the size limit, it is not streaming. The version stays 3: only a worker sends
 the new kinds, and a worker that never sends them is unchanged.
 
 ### Responding before cleanup (opt-in)
