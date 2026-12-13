@@ -12,7 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::{
     Request, Response, StatusCode, Version,
@@ -888,7 +887,7 @@ impl PhpWorker {
             let request_id = sent.request_id;
             let read = async {
                 let payload = read_message(&mut worker.stdout, limit).await?;
-                let (response, commit) = decode_response_commit(&payload, allow_before_cleanup)?;
+                let (response, commit) = decode_response_commit(payload, allow_before_cleanup)?;
                 if response.request_id != request_id {
                     return Err(ProtocolError::Invalid(format!(
                         "response ID {} does not match request ID {request_id}",
@@ -1747,8 +1746,9 @@ impl PhpWorkerPool {
     ) -> HandlerResponse {
         match http_request(request, connection, body_read_timeout, budget).await {
             Ok(admitted) => {
-                let response =
-                    Response::new(ResponseBody::buffered(Bytes::from(admitted.request.body)));
+                let response = Response::new(ResponseBody::buffered(bytes::Bytes::from(
+                    admitted.request.body,
+                )));
                 if let Some(hold) = hold {
                     tokio::time::sleep(hold).await;
                 }
@@ -3482,7 +3482,7 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
         return Err(format!("invalid final status {}", worker.status));
     }
     let status = StatusCode::from_u16(worker.status).map_err(|error| error.to_string())?;
-    let mut response = Response::new(ResponseBody::buffered(Bytes::from(worker.body)));
+    let mut response = Response::new(ResponseBody::buffered(worker.body));
     *response.status_mut() = status;
     for (raw_name, raw_value) in worker.headers {
         let name = HeaderName::from_bytes(&raw_name).map_err(|error| error.to_string())?;
@@ -4139,21 +4139,21 @@ mod tests {
             request_id: 1,
             status: 99,
             headers: Vec::new(),
-            body: Vec::new(),
+            body: bytes::Bytes::new(),
         };
         assert!(http_response(invalid_status).is_err());
         let invalid_header = WorkerResponse {
             request_id: 1,
             status: 200,
             headers: vec![(b"bad header".to_vec(), b"value".to_vec())],
-            body: Vec::new(),
+            body: bytes::Bytes::new(),
         };
         assert!(http_response(invalid_header).is_err());
         let reserved = WorkerResponse {
             request_id: 1,
             status: 200,
             headers: vec![(b"content-length".to_vec(), b"7".to_vec())],
-            body: Vec::new(),
+            body: bytes::Bytes::new(),
         };
         assert!(http_response(reserved).is_err());
     }
@@ -4169,7 +4169,7 @@ mod tests {
             .execute(&request("GET", "/state", "", Vec::new()))
             .await
             .unwrap();
-        let state = String::from_utf8(empty.body).unwrap();
+        let state = String::from_utf8(empty.body.to_vec()).unwrap();
         assert!(state.contains(&format!("\"pid\":{}", started.pid)));
         assert!(state.contains("\"bootstrap\":1"));
         assert!(state.contains("\"request\":1"));
@@ -4183,7 +4183,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        let inspected = String::from_utf8(inspected.body).unwrap();
+        let inspected = String::from_utf8(inspected.body.to_vec()).unwrap();
         assert!(inspected.contains("\"method\":\"POST\""));
         assert!(inspected.contains("\"uri\":\"/inspect?name=hamster&mode=worker\""));
         assert!(inspected.contains("\"query\":\"name=hamster&mode=worker\""));
@@ -4233,7 +4233,7 @@ mod tests {
             .execute(&request("GET", "/early-mode", "", Vec::new()))
             .await
             .unwrap();
-        assert_eq!(mode.body, b"unset");
+        assert_eq!(mode.body, &b"unset"[..]);
         worker.shutdown().await.unwrap();
 
         config.respond_before_cleanup = true;
@@ -4243,13 +4243,13 @@ mod tests {
             .execute(&request("GET", "/early-mode", "", Vec::new()))
             .await
             .unwrap();
-        assert_eq!(mode.body, b"set");
+        assert_eq!(mode.body, &b"set"[..]);
         // execute() waits for CLEANUP_DONE, so the worker is ready after it.
         let early = worker
             .execute(&request("GET", "/early", "ms=10", Vec::new()))
             .await
             .unwrap();
-        assert_eq!(early.body, b"early");
+        assert_eq!(early.body, &b"early"[..]);
         assert_eq!(worker.state(), WorkerState::Ready);
         worker.shutdown().await.unwrap();
     }
@@ -4269,14 +4269,14 @@ mod tests {
         }
         for task in tasks {
             let response = task.await.unwrap().unwrap();
-            assert_eq!(response.body, b"Hello from PHP");
+            assert_eq!(response.body, &b"Hello from PHP"[..]);
         }
         let state = pool
             .execute(admitted(request("GET", "/state", "", Vec::new())))
             .await
             .unwrap();
         assert!(
-            String::from_utf8(state.body)
+            String::from_utf8(state.body.to_vec())
                 .unwrap()
                 .contains("\"request\":17")
         );
@@ -4422,7 +4422,7 @@ mod tests {
             .execute(&request("GET", "/exit-after-response", "", Vec::new()))
             .await
             .unwrap();
-        assert_eq!(response.body, b"exiting");
+        assert_eq!(response.body, &b"exiting"[..]);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
             worker
@@ -4479,7 +4479,7 @@ mod tests {
         let shutdown_started = Instant::now();
         pool.shutdown().await.unwrap();
         let response = request_task.await.unwrap().unwrap();
-        assert_eq!(response.body, b"delayed");
+        assert_eq!(response.body, &b"delayed"[..]);
         assert!(shutdown_started.elapsed() >= Duration::from_millis(100));
         assert!(pool.pids().is_empty());
     }
@@ -4512,7 +4512,7 @@ mod tests {
         }
         let mut initial_pids = std::collections::HashSet::new();
         while let Some(response) = initial.join_next().await {
-            let body = String::from_utf8(response.unwrap().body).unwrap();
+            let body = String::from_utf8(response.unwrap().body.to_vec()).unwrap();
             initial_pids.insert(json_field(&body, "pid") as u32);
             assert_eq!(json_field(&body, "bootstrap"), 1);
             assert_eq!(json_field(&body, "request"), 1);
@@ -4529,7 +4529,7 @@ mod tests {
                         .execute(admitted(request("GET", "/hello", "", Vec::new())))
                         .await
                         .unwrap();
-                    assert_eq!(response.body, b"Hello from PHP");
+                    assert_eq!(response.body, &b"Hello from PHP"[..]);
                 }
             });
         }
@@ -4554,7 +4554,7 @@ mod tests {
         let mut final_pids = std::collections::HashSet::new();
         let mut final_request_sum = 0_u64;
         while let Some(response) = final_states.join_next().await {
-            let body = String::from_utf8(response.unwrap().body).unwrap();
+            let body = String::from_utf8(response.unwrap().body.to_vec()).unwrap();
             final_pids.insert(json_field(&body, "pid") as u32);
             assert_eq!(json_field(&body, "bootstrap"), 1);
             final_request_sum += json_field(&body, "request");

@@ -3173,3 +3173,31 @@ request in both runs. INFERENCE: part of that is copying the 140 MB body
 several times on its way out (the encoded frame in PHP, each part, the join
 and the decode in Hamster), which can be reduced.
 
+
+### 2026-12-13 — Fewer copies of a large PHP response (Linux)
+
+**Change.** A response sent in `PART` frames is read straight into one buffer
+sized from the length its RESPONSE head declares, instead of through a buffer
+per part that was then copied into a growing one; and the decoded body is a
+view into that buffer (`bytes::Bytes`) instead of a second copy. The PHP side
+is unchanged.
+
+**Method.** The same `/rows` page as the entry above (139,609,930 bytes), the
+Hamster Laravel pool of that entry (4 workers, PHP 8.5.3 from FrankenPHP
+1.12.0, `request_timeout = 120`), one connection. Two release binaries, before
+(dev at 2fd2084) and after, run interleaved for 4 rounds; each round starts the
+server, sends 4 warmup requests, then measures 4 sequential requests: CPU
+seconds of the server process and of its worker processes from `/proc`, and
+wall time. Peak memory is the server process's `VmHWM` after two requests, two
+starts each.
+
+| Binary | Server CPU s per request (4 rounds) | Worker CPU s per request | Wall s per request | Server VmHWM MiB |
+|---|---|---|---|---:|
+| before | 0.290, 0.297, 0.287, 0.300 | 7.00, 6.80, 6.66, 7.86 | 7.29, 7.09, 6.93, 8.12 | 305, 305 |
+| after | 0.147, 0.145, 0.158, 0.158 | 7.10, 7.01, 6.91, 6.89 | 7.33, 7.22, 7.12, 7.10 | 140, 140 |
+
+FACT: the server's CPU per request roughly halved (median 0.294 to 0.153 s)
+and its peak memory fell from 305 to 140 MiB, one copy of the page; both
+binaries sent identical bytes (same MD5). FACT: wall time did not change
+beyond this host's noise (medians 7.19 and 7.17 s), because the worker's PHP
+CPU (about 7 s) is nearly all of it.
