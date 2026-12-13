@@ -10,6 +10,7 @@ use hyper::body::{Body, Frame, SizeHint};
 use tokio::{
     fs::File,
     io::{AsyncRead, ReadBuf},
+    sync::mpsc,
 };
 
 use crate::{compression::CompressBody, fastcgi::FastCgiBody, proxy::ProxyBody};
@@ -36,6 +37,9 @@ pub(crate) enum ResponseBody {
     File(FileBody),
     Proxy(Box<ProxyBody>),
     FastCgi(Box<FastCgiBody>),
+    /// A PHP worker response too large for one frame, passed on part by part
+    /// as the worker writes it (doc/PHP_WORKER.md).
+    Worker(WorkerBody),
     /// Any of the streaming shapes above, compressed (doc/COMPRESSION.md).
     Compressed(Box<CompressBody>),
     /// Frames handed out one per poll, for tests of the streaming wrappers.
@@ -54,6 +58,10 @@ impl ResponseBody {
 
     pub(crate) fn fastcgi(body: FastCgiBody) -> Self {
         Self::FastCgi(Box::new(body))
+    }
+
+    pub(crate) fn worker(body: WorkerBody) -> Self {
+        Self::Worker(body)
     }
 
     pub(crate) fn compressed(body: CompressBody) -> Self {
@@ -94,6 +102,7 @@ impl Body for ResponseBody {
             Self::File(body) => Pin::new(body).poll_frame(cx),
             Self::Proxy(body) => Pin::new(body.as_mut()).poll_frame(cx),
             Self::FastCgi(body) => Pin::new(body.as_mut()).poll_frame(cx),
+            Self::Worker(body) => Pin::new(body).poll_frame(cx),
             Self::Compressed(body) => Pin::new(body.as_mut()).poll_frame(cx),
             #[cfg(test)]
             Self::Frames(frames) => Poll::Ready(frames.pop_front()),
@@ -106,6 +115,7 @@ impl Body for ResponseBody {
             Self::File(body) => body.is_end_stream(),
             Self::Proxy(body) => body.is_end_stream(),
             Self::FastCgi(body) => body.is_end_stream(),
+            Self::Worker(body) => body.is_end_stream(),
             Self::Compressed(body) => body.is_end_stream(),
             #[cfg(test)]
             Self::Frames(frames) => frames.is_empty(),
@@ -118,6 +128,7 @@ impl Body for ResponseBody {
             Self::File(body) => body.size_hint(),
             Self::Proxy(body) => body.size_hint(),
             Self::FastCgi(body) => body.size_hint(),
+            Self::Worker(body) => body.size_hint(),
             Self::Compressed(body) => body.size_hint(),
             #[cfg(test)]
             Self::Frames(_) => SizeHint::default(),
@@ -187,6 +198,90 @@ impl Body for FileBody {
                 self.remaining -= read as u64;
                 self.finished = self.remaining == 0;
                 Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))))
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.finished
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.remaining)
+    }
+}
+
+/// The sending half of a [`WorkerBody`]: the PHP worker task pushes each
+/// piece of the body as it reads it from the pipe.
+pub(crate) type WorkerBodySender = mpsc::UnboundedSender<Result<Bytes, io::Error>>;
+
+/// A PHP response body that is still arriving from its worker.
+///
+/// The channel is unbounded on purpose. The worker task never waits for the
+/// client, so a slow client costs memory, as a buffered response always did,
+/// and never holds a PHP worker; a client that keeps up holds only the pieces
+/// in flight. A client that leaves drops the receiver, and the worker task
+/// reads the rest of the response and throws it away.
+#[derive(Debug)]
+pub(crate) struct WorkerBody {
+    pieces: mpsc::UnboundedReceiver<Result<Bytes, io::Error>>,
+    remaining: u64,
+    finished: bool,
+}
+
+impl WorkerBody {
+    /// A body of exactly `length` bytes and the sender that delivers them.
+    pub(crate) fn channel(length: u64) -> (WorkerBodySender, Self) {
+        let (sender, pieces) = mpsc::unbounded_channel();
+        (
+            sender,
+            Self {
+                pieces,
+                remaining: length,
+                finished: length == 0,
+            },
+        )
+    }
+
+    fn fail(&mut self, error: io::Error) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        self.remaining = 0;
+        self.finished = true;
+        self.pieces.close();
+        Poll::Ready(Some(Err(error)))
+    }
+}
+
+impl Body for WorkerBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if self.finished {
+            return Poll::Ready(None);
+        }
+        match self.pieces.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(piece))) => {
+                let length = piece.len() as u64;
+                if length > self.remaining {
+                    return self.fail(io::Error::other(
+                        "PHP worker sent more body than it declared",
+                    ));
+                }
+                self.remaining -= length;
+                self.finished = self.remaining == 0;
+                Poll::Ready(Some(Ok(Frame::data(piece))))
+            }
+            Poll::Ready(Some(Err(error))) => self.fail(error),
+            Poll::Ready(None) => {
+                let missing = self.remaining;
+                self.fail(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("PHP worker response ended with {missing} body bytes remaining"),
+                ))
             }
         }
     }
@@ -290,6 +385,50 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         assert!(body.is_end_stream());
         assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn worker_body_passes_pieces_on_and_knows_its_length() {
+        let (sender, mut body) = WorkerBody::channel(7);
+        sender.send(Ok(Bytes::from_static(b"abc"))).unwrap();
+        sender.send(Ok(Bytes::from_static(b"defg"))).unwrap();
+        assert_eq!(body.size_hint().exact(), Some(7));
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"abc"));
+        assert_eq!(body.size_hint().exact(), Some(4));
+        let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(second, Bytes::from_static(b"defg"));
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_worker_body_cut_short_is_an_error_not_a_short_response() {
+        let (sender, mut body) = WorkerBody::channel(10);
+        sender.send(Ok(Bytes::from_static(b"short"))).unwrap();
+        drop(sender);
+        body.frame().await.unwrap().unwrap();
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+
+        let (sender, mut body) = WorkerBody::channel(10);
+        sender.send(Err(io::Error::other("worker failed"))).unwrap();
+        assert!(body.frame().await.unwrap().is_err());
+        assert!(body.frame().await.is_none());
+
+        let (sender, mut body) = WorkerBody::channel(2);
+        sender.send(Ok(Bytes::from_static(b"too long"))).unwrap();
+        assert!(body.frame().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_worker_body_tells_its_sender() {
+        let (sender, body) = WorkerBody::channel(3);
+        drop(body);
+        assert!(sender.is_closed());
+        assert!(sender.send(Ok(Bytes::from_static(b"abc"))).is_err());
     }
 
     #[tokio::test]

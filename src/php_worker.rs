@@ -31,12 +31,12 @@ use crate::{
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
     php_protocol::{
-        MAX_HEADERS, ProtocolError, ResponseCommit, WorkerHttpVersion, WorkerRequest,
-        WorkerResponse, decode_cleanup_done, decode_ready, decode_response_commit,
-        decode_shutdown_ack, encode_request_frame, encode_shutdown, read_frame, read_message,
-        write_frame, write_request_frame_tracked,
+        MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, WorkerHttpVersion,
+        WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready, decode_shutdown_ack,
+        encode_request_frame, encode_shutdown, read_frame, read_response, write_frame,
+        write_request_frame_tracked,
     },
-    response_body::ResponseBody,
+    response_body::{ResponseBody, WorkerBody, WorkerBodySender},
     transport::ConnectionInfo,
 };
 
@@ -440,10 +440,31 @@ impl std::error::Error for PhpWorkerError {
 }
 
 /// The result of [`PhpWorker::begin`].
+///
+/// With `pending_body` set, the response's body is still in the pipe:
+/// [`PhpWorker::finish_body`] must read it before the worker does anything
+/// else, cleanup included.
 pub(crate) struct Begun {
     pub response: WorkerResponse,
+    pub pending_body: Option<PendingBody>,
     pub pending_cleanup: Option<PendingCleanup>,
 }
+
+/// The rest of a response sent in parts, which the worker task passes on to
+/// the client's body as it reads it.
+pub(crate) struct PendingBody {
+    sender: WorkerBodySender,
+    first: bytes::Bytes,
+    rest: PartReader,
+    body_length: usize,
+    deadline: Instant,
+    /// Whether the worker is free once the body is read, or still owes
+    /// CLEANUP_DONE.
+    complete: bool,
+}
+
+/// The most read from the pipe into one piece of a streamed body.
+const BODY_PIECE: usize = 1024 * 1024;
 
 /// A response that was sent before the worker's cleanup finished.
 #[derive(Debug)]
@@ -775,7 +796,22 @@ impl PhpWorker {
         &mut self,
         request: &WorkerRequest,
     ) -> Result<WorkerResponse, PhpWorkerError> {
-        let begun = self.begin(request).await?;
+        let mut begun = self.begin(request).await?;
+        if let Some(body) = begun.pending_body {
+            self.finish_body(body).await?;
+            // Nobody reads the body while it is pumped here, so all of it
+            // waits in the channel; join it so tests see one buffer.
+            let mut stream = begun.response.stream.take().expect("a streamed body");
+            let mut joined = Vec::new();
+            while let Some(frame) = stream.frame().await {
+                let data = frame
+                    .map_err(|error| PhpWorkerError::Request(error.to_string()))?
+                    .into_data()
+                    .expect("worker bodies only contain data");
+                joined.extend_from_slice(&data);
+            }
+            begun.response.body = joined.into();
+        }
         if let Some(pending) = begun.pending_cleanup {
             self.finish_cleanup(pending).await?;
         }
@@ -886,15 +922,17 @@ impl PhpWorker {
             };
             let request_id = sent.request_id;
             let read = async {
-                let payload = read_message(&mut worker.stdout, limit).await?;
-                let (response, commit) = decode_response_commit(payload, allow_before_cleanup)?;
-                if response.request_id != request_id {
+                let start = read_response(&mut worker.stdout, limit, allow_before_cleanup).await?;
+                let response_id = match &start {
+                    ResponseStart::Whole(response, _) => response.request_id,
+                    ResponseStart::Parts { head, .. } => head.request_id,
+                };
+                if response_id != request_id {
                     return Err(ProtocolError::Invalid(format!(
-                        "response ID {} does not match request ID {request_id}",
-                        response.request_id
+                        "response ID {response_id} does not match request ID {request_id}"
                     )));
                 }
-                Ok((response, commit))
+                Ok(start)
             };
             match tokio::time::timeout_at(sent.deadline.into(), read).await {
                 Ok(Ok(result)) => Ok(result),
@@ -911,28 +949,118 @@ impl PhpWorker {
             }
         };
 
+        let cleanup = |commit: ResponseCommit| match commit {
+            ResponseCommit::Complete => None,
+            ResponseCommit::CleanupPending => Some(PendingCleanup {
+                request_id: sent.request_id,
+                deadline: sent.deadline,
+            }),
+        };
         match read {
-            Ok((response, ResponseCommit::Complete)) => {
-                if let WorkerSlot::Running(worker) = &mut self.inner {
+            Ok(ResponseStart::Whole(response, commit)) => {
+                if commit == ResponseCommit::Complete
+                    && let WorkerSlot::Running(worker) = &mut self.inner
+                {
                     worker.state = WorkerState::Ready;
                 }
                 Ok(Begun {
                     response,
-                    pending_cleanup: None,
+                    pending_body: None,
+                    pending_cleanup: cleanup(commit),
                 })
             }
-            Ok((response, ResponseCommit::CleanupPending)) => {
-                let request_id = response.request_id;
+            Ok(ResponseStart::Parts {
+                mut head,
+                commit,
+                first,
+                body_length,
+                rest,
+            }) => {
+                // The head goes to the client now; the body follows as the
+                // worker task reads it, so the server never holds all of it.
+                let (sender, body) = WorkerBody::channel(body_length as u64);
+                head.stream = Some(body);
                 Ok(Begun {
-                    response,
-                    pending_cleanup: Some(PendingCleanup {
-                        request_id,
+                    response: head,
+                    pending_body: Some(PendingBody {
+                        sender,
+                        first,
+                        rest,
+                        body_length,
                         deadline: sent.deadline,
+                        complete: commit == ResponseCommit::Complete,
                     }),
+                    pending_cleanup: cleanup(commit),
                 })
             }
             Err(failure) => Err(self.fail_transaction(failure).await),
         }
+    }
+
+    /// Reads the rest of a response sent in parts and passes each piece to
+    /// the client's body.
+    ///
+    /// The response has already been handed to the client, so a failure here
+    /// only cuts its body short and retires the generation, as a failed
+    /// cleanup does. A client that has gone does not stop the read: the rest
+    /// of the response is still in the pipe and is read and dropped, so the
+    /// worker stays in step. The request's execution timeout covers the body
+    /// as it covers the rest of the response.
+    pub(crate) async fn finish_body(&mut self, pending: PendingBody) -> Result<(), PhpWorkerError> {
+        let PendingBody {
+            sender,
+            first,
+            mut rest,
+            body_length,
+            deadline,
+            complete,
+        } = pending;
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            let _ = sender.send(Err(io::Error::other("PHP worker stopped mid-response")));
+            return Err(PhpWorkerError::Request(
+                "worker stopped before finishing its response".to_owned(),
+            ));
+        };
+        let pump = async {
+            let mut passed = first.len();
+            if !first.is_empty() {
+                let _ = sender.send(Ok(first));
+            }
+            while let Some(piece) = rest.next_piece(&mut worker.stdout, BODY_PIECE).await? {
+                passed += piece.len();
+                if passed > body_length {
+                    return Err(ProtocolError::Invalid(format!(
+                        "parts carry more than the {body_length}-byte body the response declares"
+                    )));
+                }
+                // A closed receiver means the client left; keep reading.
+                let _ = sender.send(Ok(piece));
+            }
+            if passed != body_length {
+                return Err(ProtocolError::Invalid(format!(
+                    "parts end {passed} bytes into a {body_length}-byte body"
+                )));
+            }
+            Ok(())
+        };
+        let error = match tokio::time::timeout_at(deadline.into(), pump).await {
+            Ok(Ok(())) => {
+                if complete {
+                    worker.state = WorkerState::Ready;
+                }
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                PhpWorkerError::Request(format!("reading the response body failed: {error}"))
+            }
+            Err(_) => PhpWorkerError::ExecutionTimeout(format!(
+                "response body did not arrive within {} ms",
+                self.timeouts.request.as_millis()
+            )),
+        };
+        let _ = sender.send(Err(io::Error::other(error.to_string())));
+        fail_worker(&mut self.inner, &error.to_string()).await;
+        Err(error)
     }
 
     fn timeout_failure(&self) -> TransactionFailure {
@@ -2321,6 +2449,11 @@ async fn run_worker_generation(
             Ok(begun) => {
                 let request_count = shared.record_success(slot, generation, spawned_at);
                 let _ = job.response_tx.send(Ok(begun.response));
+                if let Some(body) = begun.pending_body
+                    && let Err(error) = worker.finish_body(body).await
+                {
+                    return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                }
                 let recycle_reason = recycle_due(&shared, request_count, spawned_at);
                 if let Some(pending) = begun.pending_cleanup {
                     // The client has its response and PHP is cleaning
@@ -2633,6 +2766,12 @@ async fn drain_and_stop_generation(
             Ok(begun) => {
                 shared.record_success(slot, generation, spawned_at);
                 let _ = job.response_tx.send(Ok(begun.response));
+                if let Some(body) = begun.pending_body
+                    && let Err(error) = worker.finish_body(body).await
+                {
+                    shared.mark_unavailable(slot, generation);
+                    return classify_generation_exit(&error);
+                }
                 if let Some(pending) = begun.pending_cleanup
                     && let Err(error) = worker.finish_cleanup(pending).await
                 {
@@ -3482,7 +3621,11 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
         return Err(format!("invalid final status {}", worker.status));
     }
     let status = StatusCode::from_u16(worker.status).map_err(|error| error.to_string())?;
-    let mut response = Response::new(ResponseBody::buffered(worker.body));
+    let body = match worker.stream {
+        Some(stream) => ResponseBody::worker(stream),
+        None => ResponseBody::buffered(worker.body),
+    };
+    let mut response = Response::new(body);
     *response.status_mut() = status;
     for (raw_name, raw_value) in worker.headers {
         let name = HeaderName::from_bytes(&raw_name).map_err(|error| error.to_string())?;
@@ -4140,6 +4283,7 @@ mod tests {
             status: 99,
             headers: Vec::new(),
             body: bytes::Bytes::new(),
+            stream: None,
         };
         assert!(http_response(invalid_status).is_err());
         let invalid_header = WorkerResponse {
@@ -4147,6 +4291,7 @@ mod tests {
             status: 200,
             headers: vec![(b"bad header".to_vec(), b"value".to_vec())],
             body: bytes::Bytes::new(),
+            stream: None,
         };
         assert!(http_response(invalid_header).is_err());
         let reserved = WorkerResponse {
@@ -4154,6 +4299,7 @@ mod tests {
             status: 200,
             headers: vec![(b"content-length".to_vec(), b"7".to_vec())],
             body: bytes::Bytes::new(),
+            stream: None,
         };
         assert!(http_response(reserved).is_err());
     }

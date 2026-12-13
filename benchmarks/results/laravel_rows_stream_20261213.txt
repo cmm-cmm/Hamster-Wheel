@@ -1,0 +1,112 @@
+Streaming a large PHP response to the client (Linux), 2026-12-13
+Host: 4 vCPU Xeon 2.10 GHz, 16 GB RAM (shared, noisy; compare within a run only).
+Page: GET /rows of the Laravel scratch app, 1,000,000 SQLite rows, 139,609,930 bytes.
+PHP: 8.5.3 from the static FrankenPHP 1.12.0 binary, 4 workers, for both Hamster builds and FrankenPHP.
+before = dev 6dee1f8 (response joined in one buffer, then sent)
+after  = branch stream-large-responses (head sent at once, body passed on in 1 MiB pieces)
+
+memprof.sh: start server, 8 warm-up GETs of /, RSS/PSS idle, sampled every 0.1 s during
+2 sequential /rows, again after; VmHWM per process (first number = the server process).
+ttfb.sh: 2 warm-up /rows, then 3 timed by curl (time_starttransfer, time_total).
+abrows.sh ROUNDS=3 N=3: per server, 4 warm-up /rows, then 3 timed; CPU ticks of the server
+process and of its workers from /proc/PID/stat, divided by N.
+
+==== final run (before vs after with 1 MiB pieces) ====
+== round 1: before (dev 6dee1f8, whole response buffered)
+idle total hamster 708 MiB RSS, 706 MiB PSS  [pid:anon/file/shm] 21711:1/6/0 21716:121/0/53 21717:123/0/53 21718:121/0/53 21720:121/0/53 
+peak total hamster 956 MiB RSS, 955 MiB PSS during 2 sequential /rows
+after total hamster 713 MiB RSS, 711 MiB PSS  21711:1/6/0 21716:121/0/53 21717:123/0/53 21718:121/0/53 21720:124/0/55 
+VmHWM MiB per process: 140 174 176 174 445 
+== round 1: after (this branch, body streamed in 1 MiB pieces)
+idle total hamster 708 MiB RSS, 706 MiB PSS  [pid:anon/file/shm] 24406:1/7/0 24411:121/0/53 24412:122/0/53 24413:121/0/53 24414:121/0/53 
+peak total hamster 937 MiB RSS, 868 MiB PSS during 2 sequential /rows
+after total hamster 717 MiB RSS, 715 MiB PSS  24406:4/7/0 24411:121/0/53 24412:122/0/53 24413:121/0/53 24414:124/0/55 
+VmHWM MiB per process: 12 174 175 175 445 
+== round 2: before (dev 6dee1f8, whole response buffered)
+idle total hamster 706 MiB RSS, 704 MiB PSS  [pid:anon/file/shm] 27006:1/6/0 27011:122/0/53 27012:121/0/53 27013:121/0/53 27015:121/0/53 
+peak total hamster 963 MiB RSS, 966 MiB PSS during 2 sequential /rows
+after total hamster 711 MiB RSS, 709 MiB PSS  27006:1/6/0 27011:122/0/53 27012:121/0/53 27013:121/0/53 27015:124/0/55 
+VmHWM MiB per process: 140 175 174 174 445 
+== round 2: after (this branch, body streamed in 1 MiB pieces)
+idle total hamster 708 MiB RSS, 706 MiB PSS  [pid:anon/file/shm] 29630:1/7/0 29635:121/0/53 29636:121/0/53 29637:121/0/53 29638:121/0/53 
+peak total hamster 858 MiB RSS, 906 MiB PSS during 2 sequential /rows
+after total hamster 717 MiB RSS, 715 MiB PSS  29630:4/7/0 29635:121/0/53 29636:124/0/55 29637:121/0/53 29638:121/0/53 
+VmHWM MiB per process: 12 174 445 174 175 
+== FrankenPHP 1.12.0
+idle total frankenphp 203 MiB RSS, 203 MiB PSS  [pid:anon/file/shm] 32172:150/0/53 
+peak total frankenphp 377 MiB RSS, 399 MiB PSS during 2 sequential /rows
+after total frankenphp 209 MiB RSS, 209 MiB PSS  32172:154/0/55 
+VmHWM MiB per process: 475 
+== time to first byte
+copy round 1: first byte 6.467006 s, total 6.518712 s, 139609930 bytes
+copy round 1: first byte 6.825923 s, total 6.877486 s, 139609930 bytes
+copy round 1: first byte 6.870684 s, total 6.913018 s, 139609930 bytes
+stream1m round 1: first byte 6.483733 s, total 6.712379 s, 139609930 bytes
+stream1m round 1: first byte 6.837267 s, total 7.067640 s, 139609930 bytes
+stream1m round 1: first byte 6.618910 s, total 6.812405 s, 139609930 bytes
+copy round 2: first byte 6.379691 s, total 6.424195 s, 139609930 bytes
+copy round 2: first byte 6.483678 s, total 6.525363 s, 139609930 bytes
+copy round 2: first byte 6.402303 s, total 6.449768 s, 139609930 bytes
+stream1m round 2: first byte 6.393515 s, total 6.583450 s, 139609930 bytes
+stream1m round 2: first byte 6.520167 s, total 6.720217 s, 139609930 bytes
+stream1m round 2: first byte 6.202144 s, total 6.385409 s, 139609930 bytes
+== CPU and wall, interleaved
+copy round 1 server 0.157 s/req workers 6.673 s/req wall 6.893 s/req
+stream1m round 1 server 0.097 s/req workers 7.057 s/req wall 7.231 s/req
+copy round 2 server 0.157 s/req workers 6.570 s/req wall 6.786 s/req
+stream1m round 2 server 0.080 s/req workers 6.393 s/req wall 6.531 s/req
+copy round 3 server 0.153 s/req workers 6.933 s/req wall 7.166 s/req
+stream1m round 3 server 0.083 s/req workers 6.503 s/req wall 6.656 s/req
+DONE
+
+==== piece-size experiment (abrows.sh 2 3 copy stream stream1m) ====
+copy = before, stream = 128 KiB pieces, stream1m = 1 MiB pieces.
+Round 1 of "copy" failed to start (port still held by the previous run) and is left out.
+stream round 1 server 0.207 s/req workers 6.487 s/req wall 6.618 s/req
+stream1m round 1 server 0.077 s/req workers 6.447 s/req wall 6.552 s/req
+copy round 2 server 0.130 s/req workers 6.360 s/req wall 6.560 s/req
+stream round 2 server 0.193 s/req workers 6.337 s/req wall 6.470 s/req
+stream1m round 2 server 0.080 s/req workers 6.273 s/req wall 6.388 s/req
+
+==== first run, 128 KiB pieces (memory and first byte only; its CPU round 3 overlapped a build and is left out) ====
+== round 1: before (dev 6dee1f8, whole response buffered)
+idle total hamster 704 MiB RSS, 702 MiB PSS  [pid:anon/file/shm] 7535:1/6/0 7541:121/0/50 7542:122/0/53 7543:121/0/53 7544:121/0/53 
+peak total hamster 970 MiB RSS, 919 MiB PSS during 2 sequential /rows
+after total hamster 709 MiB RSS, 707 MiB PSS  7535:1/6/0 7541:121/0/50 7542:122/0/53 7543:124/0/55 7544:121/0/53 
+VmHWM MiB per process: 140 171 175 445 174 
+== round 1: after (this branch, body streamed)
+idle total hamster 706 MiB RSS, 705 MiB PSS  [pid:anon/file/shm] 10534:1/7/0 10539:121/0/53 10540:121/0/53 10541:121/0/53 10542:121/0/53 
+peak total hamster 896 MiB RSS, 937 MiB PSS during 2 sequential /rows
+after total hamster 711 MiB RSS, 710 MiB PSS  10534:1/7/0 10539:121/0/53 10540:121/0/53 10541:124/0/55 10542:121/0/53 
+VmHWM MiB per process: 16 174 174 445 174 
+== round 2: before (dev 6dee1f8, whole response buffered)
+idle total hamster 707 MiB RSS, 705 MiB PSS  [pid:anon/file/shm] 13218:1/6/0 13223:121/0/53 13224:121/0/53 13225:121/0/53 13227:121/0/53 
+peak total hamster 959 MiB RSS, 964 MiB PSS during 2 sequential /rows
+after total hamster 711 MiB RSS, 710 MiB PSS  13218:1/6/0 13223:124/0/55 13224:121/0/53 13225:121/0/53 13227:121/0/53 
+VmHWM MiB per process: 140 445 174 175 174 
+== round 2: after (this branch, body streamed)
+idle total hamster 707 MiB RSS, 705 MiB PSS  [pid:anon/file/shm] 15845:1/6/0 15851:122/0/53 15852:121/0/53 15853:121/0/53 15854:121/0/53 
+peak total hamster 911 MiB RSS, 973 MiB PSS during 2 sequential /rows
+after total hamster 712 MiB RSS, 710 MiB PSS  15845:1/6/0 15851:125/0/55 15852:121/0/53 15853:121/0/53 15854:121/0/53 
+VmHWM MiB per process: 18 446 174 174 174 
+== FrankenPHP 1.12.0
+idle total frankenphp 202 MiB RSS, 202 MiB PSS  [pid:anon/file/shm] 18392:149/0/53 
+peak total frankenphp 372 MiB RSS, 396 MiB PSS during 2 sequential /rows
+after total frankenphp 211 MiB RSS, 210 MiB PSS  18392:155/0/55 
+VmHWM MiB per process: 476 
+== time to first byte
+copy round 1: first byte 6.935106 s, total 6.992469 s, 139609930 bytes
+copy round 1: first byte 7.176741 s, total 7.224725 s, 139609930 bytes
+copy round 1: first byte 6.832619 s, total 6.876626 s, 139609930 bytes
+stream round 1: first byte 6.520507 s, total 6.717025 s, 139609930 bytes
+stream round 1: first byte 6.488254 s, total 6.702989 s, 139609930 bytes
+stream round 1: first byte 6.578900 s, total 6.775734 s, 139609930 bytes
+copy round 2: first byte 7.054685 s, total 7.131724 s, 139609930 bytes
+copy round 2: first byte 6.739737 s, total 6.782940 s, 139609930 bytes
+copy round 2: first byte 6.600143 s, total 6.648221 s, 139609930 bytes
+stream round 2: first byte 7.253321 s, total 7.505571 s, 139609930 bytes
+stream round 2: first byte 7.377929 s, total 7.614339 s, 139609930 bytes
+stream round 2: first byte 6.908289 s, total 7.137391 s, 139609930 bytes
+
+==== identity check ====
+after build, one /rows: md5 0f36f61bc4825f6e7cb0f2f6f116fdf9 (same as before builds), content-length: 139609930 in the response head.

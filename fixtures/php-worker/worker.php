@@ -125,6 +125,8 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['body'] = $request['body'];
             break;
         case '/big':
+        case '/big-then-exit':
+        case '/early-big':
             // ?bytes=N: a response of N bytes, for bodies larger than a frame.
             parse_str($request['query'], $query);
             $bytes = (int) ($query['bytes'] ?? 0);
@@ -145,6 +147,15 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         case '/early-wrong-id':
             $response['body'] = 'early';
             break;
+    }
+
+    // /big-then-exit sends only the first part of its response, then dies,
+    // so the client has the head and part of the body when the worker fails.
+    if ($request['path'] === '/big-then-exit') {
+        $payload = hamster_encode_response($response);
+        hamster_write_all($stdout, pack('N', HAMSTER_PART_BYTES + 1) . chr(HAMSTER_PART));
+        hamster_write_all($stdout, substr($payload, 0, HAMSTER_PART_BYTES));
+        exit(44);
     }
 
     // /early* answer first and then "clean up" for ms milliseconds, recording

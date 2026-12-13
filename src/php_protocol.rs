@@ -7,7 +7,7 @@ use std::{
 use bytes::{BufMut, Bytes};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::transport::Scheme;
+use crate::{response_body::WorkerBody, transport::Scheme};
 
 pub(crate) const PROTOCOL_VERSION: u16 = 3;
 pub(crate) const MAX_FRAME_LEN: usize = 8 * 1024 * 1024;
@@ -111,14 +111,16 @@ pub(crate) enum WorkerHttpVersion {
     Http2,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct WorkerResponse {
     pub request_id: u64,
     pub status: u16,
     pub headers: Vec<(Vec<u8>, Vec<u8>)>,
     /// A view into the payload the response arrived in, so a large body is
-    /// never copied out of it.
+    /// never copied out of it. Empty when `stream` carries the body.
     pub body: Bytes,
+    /// The body of a response sent in parts, still arriving from the worker.
+    pub stream: Option<WorkerBody>,
 }
 
 /// A frame write that failed, and how much of it reached the pipe first.
@@ -282,62 +284,6 @@ where
     Ok(())
 }
 
-/// Reads one message: an ordinary frame, or a payload the worker sent as PART
-/// frames ending in a LAST_PART because it is larger than one frame. `limit`
-/// bounds the joined payload; going past it is an error, and the caller must
-/// give the worker up because the rest of its parts are still unread.
-///
-/// Each part is read straight into the joined payload, which is sized once
-/// from the length the RESPONSE inside it declares, so a large body crosses
-/// memory once on its way in.
-pub(crate) async fn read_message<R>(reader: &mut R, limit: usize) -> Result<Vec<u8>, ProtocolError>
-where
-    R: AsyncRead + Unpin,
-{
-    let (mut kind, mut rest) = read_frame_start(reader).await?;
-    if kind != PART && kind != LAST_PART {
-        let mut payload = Vec::with_capacity(rest + 1);
-        payload.push(kind);
-        read_appending(reader, &mut payload, rest).await?;
-        return Ok(payload);
-    }
-    let mut message = Vec::new();
-    loop {
-        let joined = message.len() + rest;
-        if joined > limit {
-            return Err(ProtocolError::MessageTooLarge {
-                length: joined,
-                limit,
-            });
-        }
-        let first = message.is_empty();
-        read_appending(reader, &mut message, rest).await?;
-        if first
-            && let Some(declared) = declared_response_length(&message)
-            && declared > message.len()
-        {
-            // A hint only: the parts that follow are still checked one by
-            // one against `limit`, whatever the RESPONSE claims.
-            message.reserve_exact(declared.min(limit) - message.len());
-        }
-        if kind == LAST_PART {
-            break;
-        }
-        (kind, rest) = read_frame_start(reader).await?;
-        if kind != PART && kind != LAST_PART {
-            return Err(ProtocolError::Invalid(format!(
-                "frame kind {kind} inside a message sent in parts"
-            )));
-        }
-    }
-    if message.is_empty() {
-        return Err(ProtocolError::Invalid(
-            "message sent in parts is empty".to_owned(),
-        ));
-    }
-    Ok(message)
-}
-
 /// The full length a RESPONSE (or RESPONSE_BEFORE_CLEANUP) payload declares,
 /// read from its head, when that head is whole in `prefix`.
 fn declared_response_length(prefix: &[u8]) -> Option<usize> {
@@ -356,6 +302,191 @@ fn declared_response_length(prefix: &[u8]) -> Option<usize> {
     }
     let body = decoder.u32().ok()? as usize;
     decoder.position.checked_add(body)
+}
+
+/// How much of a message sent in parts is read before its head is looked
+/// for. The head of a RESPONSE is its status and headers, so this is almost
+/// always enough, and more is read only for a head that is not.
+const HEAD_CHUNK: usize = 64 * 1024;
+
+/// The start of a response, as [`read_response`] found it.
+pub(crate) enum ResponseStart {
+    /// A response that fitted in one frame, read and decoded whole.
+    Whole(WorkerResponse, ResponseCommit),
+    /// A response sent in parts: its head, with an empty body, the first
+    /// bytes of the body, and the rest still in the pipe behind `rest`.
+    Parts {
+        head: WorkerResponse,
+        commit: ResponseCommit,
+        first: Bytes,
+        body_length: usize,
+        rest: PartReader,
+    },
+}
+
+/// Reads a response. One that fits in one frame is read and decoded whole,
+/// exactly as [`decode_response_commit`] decodes it. One sent in
+/// parts is read only up to its head, so the caller can pass its body on
+/// piece by piece instead of holding all of it.
+///
+/// `limit` bounds the whole message; a response sent in parts that declares
+/// more is refused before its body is read.
+pub(crate) async fn read_response<R>(
+    reader: &mut R,
+    limit: usize,
+    allow_before_cleanup: bool,
+) -> Result<ResponseStart, ProtocolError>
+where
+    R: AsyncRead + Unpin,
+{
+    let (kind, rest) = read_frame_start(reader).await?;
+    if kind != PART && kind != LAST_PART {
+        let mut payload = Vec::with_capacity(rest + 1);
+        payload.push(kind);
+        read_appending(reader, &mut payload, rest).await?;
+        let (response, commit) = decode_response_commit(payload, allow_before_cleanup)?;
+        return Ok(ResponseStart::Whole(response, commit));
+    }
+    let mut parts = PartReader::new(kind, rest, limit)?;
+    let mut prefix = Vec::new();
+    let total = loop {
+        if let Some(total) = declared_response_length(&prefix) {
+            break total;
+        }
+        if let Some(&kind) = prefix.first()
+            && kind != RESPONSE
+            && kind != RESPONSE_BEFORE_CLEANUP
+        {
+            // Not a response at all; say so in the usual words.
+            decode_response_commit(prefix, allow_before_cleanup)?;
+            return Err(ProtocolError::Invalid(
+                "message sent in parts is not a response".to_owned(),
+            ));
+        }
+        if !parts.read_into(reader, &mut prefix, HEAD_CHUNK).await? {
+            if prefix.is_empty() {
+                return Err(ProtocolError::Invalid(
+                    "message sent in parts is empty".to_owned(),
+                ));
+            }
+            let (response, commit) = decode_response_commit(prefix, allow_before_cleanup)?;
+            return Ok(ResponseStart::Whole(response, commit));
+        }
+    };
+    if total > limit {
+        return Err(ProtocolError::MessageTooLarge {
+            length: total,
+            limit,
+        });
+    }
+    if prefix.len() > total {
+        return Err(ProtocolError::Invalid(format!(
+            "parts carry more than the {total} bytes the response declares"
+        )));
+    }
+    let mut decoder = Decoder::new(&prefix);
+    let commit = if allow_before_cleanup && prefix[0] == RESPONSE_BEFORE_CLEANUP {
+        decoder.expect_kind(RESPONSE_BEFORE_CLEANUP, "RESPONSE_BEFORE_CLEANUP")?;
+        ResponseCommit::CleanupPending
+    } else {
+        decoder.expect_kind(RESPONSE, "RESPONSE")?;
+        ResponseCommit::Complete
+    };
+    let (head, body_length) = decode_response_head(&mut decoder)?;
+    let body_start = decoder.position;
+    let first = Bytes::from(prefix).slice(body_start..);
+    Ok(ResponseStart::Parts {
+        head: head.with_body(Bytes::new()),
+        commit,
+        first,
+        body_length,
+        rest: parts,
+    })
+}
+
+/// The unread rest of a message sent in parts, read piece by piece.
+#[derive(Debug)]
+pub(crate) struct PartReader {
+    /// Bytes of the current part still in the pipe.
+    left: usize,
+    /// Whether the current part is the LAST_PART.
+    last: bool,
+    /// Bytes of the message read so far.
+    read: usize,
+    limit: usize,
+}
+
+impl PartReader {
+    fn new(kind: u8, rest: usize, limit: usize) -> Result<Self, ProtocolError> {
+        if rest > limit {
+            return Err(ProtocolError::MessageTooLarge {
+                length: rest,
+                limit,
+            });
+        }
+        Ok(Self {
+            left: rest,
+            last: kind == LAST_PART,
+            read: 0,
+            limit,
+        })
+    }
+
+    /// Appends up to `max` more bytes of the message to `out`, and returns
+    /// false once the message has ended.
+    async fn read_into<R>(
+        &mut self,
+        reader: &mut R,
+        out: &mut Vec<u8>,
+        max: usize,
+    ) -> Result<bool, ProtocolError>
+    where
+        R: AsyncRead + Unpin,
+    {
+        while self.left == 0 {
+            if self.last {
+                return Ok(false);
+            }
+            let (kind, rest) = read_frame_start(reader).await?;
+            if kind != PART && kind != LAST_PART {
+                return Err(ProtocolError::Invalid(format!(
+                    "frame kind {kind} inside a message sent in parts"
+                )));
+            }
+            let joined = self.read + rest;
+            if joined > self.limit {
+                return Err(ProtocolError::MessageTooLarge {
+                    length: joined,
+                    limit: self.limit,
+                });
+            }
+            self.last = kind == LAST_PART;
+            self.left = rest;
+        }
+        let count = self.left.min(max);
+        read_appending(reader, out, count).await?;
+        self.left -= count;
+        self.read += count;
+        Ok(true)
+    }
+
+    /// The next piece of the message, at most `max` bytes, or `None` once it
+    /// has ended.
+    pub(crate) async fn next_piece<R>(
+        &mut self,
+        reader: &mut R,
+        max: usize,
+    ) -> Result<Option<Bytes>, ProtocolError>
+    where
+        R: AsyncRead + Unpin,
+    {
+        let mut piece = Vec::new();
+        if self.read_into(reader, &mut piece, max).await? {
+            Ok(Some(Bytes::from(piece)))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 pub(crate) fn decode_ready(payload: &[u8]) -> Result<ReadyFrame, ProtocolError> {
@@ -560,6 +691,7 @@ impl ResponseHead {
             status: self.status,
             headers: self.headers,
             body,
+            stream: None,
         }
     }
 }
@@ -576,6 +708,15 @@ pub(crate) fn decode_cleanup_done(payload: &[u8]) -> Result<u64, ProtocolError> 
 fn decode_response_fields(
     mut decoder: Decoder<'_>,
 ) -> Result<(ResponseHead, Range<usize>), ProtocolError> {
+    let (head, length) = decode_response_head(&mut decoder)?;
+    decoder.bytes(length)?;
+    let end = decoder.position;
+    decoder.finish()?;
+    Ok((head, end - length..end))
+}
+
+/// Decodes a response's fields up to and including its body length.
+fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usize), ProtocolError> {
     let request_id = decoder.u64()?;
     let status = decoder.u16()?;
     let header_count = decoder.u16()? as usize;
@@ -588,16 +729,14 @@ fn decode_response_fields(
     for _ in 0..header_count {
         headers.push((decoder.bytes_u16()?.to_vec(), decoder.bytes_u32()?.to_vec()));
     }
-    let length = decoder.bytes_u32()?.len();
-    let end = decoder.position;
-    decoder.finish()?;
+    let length = decoder.u32()? as usize;
     Ok((
         ResponseHead {
             request_id,
             status,
             headers,
         },
-        end - length..end,
+        length,
     ))
 }
 
@@ -839,46 +978,61 @@ mod tests {
         frame
     }
 
-    #[tokio::test]
-    async fn a_message_sent_in_parts_is_joined_back_into_one_payload() {
-        let payload: Vec<u8> = (0..MAX_FRAME_LEN * 2 + 10).map(|i| i as u8).collect();
-        let cut = MAX_FRAME_LEN - 1;
-        let mut wire = framed(PART, &payload[..cut]);
-        wire.extend(framed(PART, &payload[cut..cut * 2]));
-        wire.extend(framed(LAST_PART, &payload[cut * 2..]));
-        // An ordinary frame after it is read as its own message.
-        wire.extend(framed(CLEANUP_DONE, &7_u64.to_be_bytes()));
-        let mut reader = &wire[..];
-
-        let joined = read_message(&mut reader, payload.len()).await.unwrap();
-        assert!(joined == payload, "the parts must join into the payload");
-        let next = read_message(&mut reader, payload.len()).await.unwrap();
-        assert_eq!(decode_cleanup_done(&next).unwrap(), 7);
+    /// What [`read_response`] and the pieces after it gave.
+    struct Read {
+        response: WorkerResponse,
+        commit: ResponseCommit,
+        /// Whether the body came in pieces after the head.
+        streamed: bool,
+        piece_lengths: Vec<usize>,
+        body: Vec<u8>,
     }
 
-    #[tokio::test]
-    async fn a_message_in_parts_fails_past_its_limit_or_with_a_foreign_frame() {
-        let mut wire = framed(PART, &[1; 100]);
-        wire.extend(framed(LAST_PART, &[2; 100]));
-        assert!(matches!(
-            read_message(&mut &wire[..], 150).await,
-            Err(ProtocolError::MessageTooLarge {
-                length: 200,
-                limit: 150
-            })
-        ));
-
-        let mut wire = framed(PART, &[1; 10]);
-        wire.extend(framed(RESPONSE, &[2; 10]));
-        assert!(matches!(
-            read_message(&mut &wire[..], 1000).await,
-            Err(ProtocolError::Invalid(message)) if message.contains("inside a message")
-        ));
-
-        assert!(matches!(
-            read_message(&mut &framed(LAST_PART, &[])[..], 1000).await,
-            Err(ProtocolError::Invalid(message)) if message.contains("empty")
-        ));
+    /// Reads a response and, when it came in parts, all of its body, as the
+    /// worker task does.
+    async fn read_all<R>(reader: &mut R, limit: usize, allow: bool) -> Result<Read, ProtocolError>
+    where
+        R: AsyncRead + Unpin,
+    {
+        match read_response(reader, limit, allow).await? {
+            ResponseStart::Whole(response, commit) => {
+                let body = response.body.to_vec();
+                Ok(Read {
+                    response,
+                    commit,
+                    streamed: false,
+                    piece_lengths: Vec::new(),
+                    body,
+                })
+            }
+            ResponseStart::Parts {
+                head,
+                commit,
+                first,
+                body_length,
+                mut rest,
+            } => {
+                let mut body = first.to_vec();
+                let mut piece_lengths = vec![first.len()];
+                while let Some(piece) = rest.next_piece(reader, 128 * 1024).await? {
+                    piece_lengths.push(piece.len());
+                    body.extend_from_slice(&piece);
+                }
+                if body.len() != body_length {
+                    return Err(ProtocolError::Invalid(format!(
+                        "parts end {} bytes into a {body_length}-byte body",
+                        body.len()
+                    )));
+                }
+                Ok(Read {
+                    response: head,
+                    commit,
+                    streamed: true,
+                    piece_lengths,
+                    body,
+                })
+            }
+        }
     }
 
     fn large_response(id: u64, body_len: usize) -> Vec<u8> {
@@ -910,26 +1064,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_large_response_is_read_into_one_buffer_and_its_body_is_not_copied() {
+    async fn a_response_sent_in_parts_comes_as_its_head_then_its_body_in_pieces() {
         let body_len = MAX_FRAME_LEN * 2 + 12_345;
         let payload = large_response(5, body_len);
-        let wire = in_parts(&payload);
+        let mut wire = in_parts(&payload);
+        // An ordinary frame after it is read as its own message.
+        wire.extend(framed(CLEANUP_DONE, &7_u64.to_be_bytes()));
+        let mut reader = &wire[..];
 
-        let joined = read_message(&mut &wire[..], 512 << 20).await.unwrap();
-        assert!(joined == payload, "the parts must join into the payload");
-        // Sized once, from the length the RESPONSE head declares.
-        assert_eq!(joined.capacity(), payload.len());
-
-        let body_at = joined.len() - body_len;
-        let base = joined.as_ptr();
-        let (response, commit) = decode_response_commit(joined, false).unwrap();
-        assert_eq!(commit, ResponseCommit::Complete);
-        assert_eq!(response.request_id, 5);
+        let read = read_all(&mut reader, 512 << 20, false).await.unwrap();
+        assert!(read.streamed);
+        assert_eq!(read.commit, ResponseCommit::Complete);
+        assert_eq!(read.response.request_id, 5);
+        assert_eq!(read.response.status, 200);
         assert_eq!(
-            response.headers,
+            read.response.headers,
             [(b"content-type".to_vec(), b"text/html".to_vec())]
         );
-        assert_eq!(response.body, &payload[payload.len() - body_len..]);
+        assert!(read.response.body.is_empty());
+        assert!(read.body == payload[payload.len() - body_len..]);
+        // Only the head's first read and bounded pieces are ever held.
+        assert!(read.piece_lengths[0] < HEAD_CHUNK);
+        assert!(
+            read.piece_lengths[1..]
+                .iter()
+                .all(|&n| n > 0 && n <= 128 * 1024)
+        );
+
+        let next = read_frame(&mut reader).await.unwrap();
+        assert_eq!(decode_cleanup_done(&next).unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_response_in_one_frame_is_read_whole_and_its_body_is_not_copied() {
+        let payload = large_response(9, 1000);
+        let wire = framed(payload[0], &payload[1..]);
+        let read = read_all(&mut &wire[..], 1 << 20, false).await.unwrap();
+        assert!(!read.streamed);
+        assert_eq!(read.response.request_id, 9);
+        assert_eq!(read.body, payload[payload.len() - 1000..]);
+
+        let body_at = payload.len() - 1000;
+        let base = payload.as_ptr();
+        let (response, _) = decode_response_commit(payload, false).unwrap();
         assert_eq!(
             response.body.as_ptr(),
             base.wrapping_add(body_at),
@@ -938,27 +1115,93 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_declared_length_is_only_a_hint_for_reading_parts() {
-        // A head that claims far more than the limit does not raise the
-        // limit, and one that claims less does not cut the parts short.
-        let mut claims_more = large_response(1, 10);
-        let at = claims_more.len() - 14;
-        claims_more[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
-        let joined = read_message(&mut &framed(LAST_PART, &claims_more)[..], 1000)
-            .await
-            .unwrap();
-        assert_eq!(joined, claims_more);
-        assert!(joined.capacity() <= 1000);
-        assert!(decode_response_commit(joined, false).is_err());
+    async fn a_response_before_cleanup_in_parts_is_accepted_only_when_asked_for() {
+        let mut payload = large_response(4, MAX_FRAME_LEN + 10);
+        payload[0] = RESPONSE_BEFORE_CLEANUP;
+        let wire = in_parts(&payload);
+        let read = read_all(&mut &wire[..], 512 << 20, true).await.unwrap();
+        assert!(read.streamed);
+        assert_eq!(read.commit, ResponseCommit::CleanupPending);
+        assert!(matches!(
+            read_all(&mut &wire[..], 512 << 20, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("expected RESPONSE")
+        ));
+    }
 
+    #[tokio::test]
+    async fn a_message_in_parts_fails_past_its_limit_or_with_a_foreign_frame() {
+        // A head that declares more than the limit is refused before its body
+        // is read, even when the parts that would carry it never come.
+        let payload = large_response(1, MAX_FRAME_LEN * 3);
+        let wire = in_parts(&payload);
+        let first_part = MAX_FRAME_LEN + 4;
+        assert!(matches!(
+            read_response(&mut &wire[..first_part], MAX_FRAME_LEN * 2, false).await,
+            Err(ProtocolError::MessageTooLarge { limit, .. }) if limit == MAX_FRAME_LEN * 2
+        ));
+        // So is a first part longer than the limit, before it is read.
+        assert!(matches!(
+            read_response(&mut &framed(PART, &[1; 100])[..4 + 1], 50, false).await,
+            Err(ProtocolError::MessageTooLarge {
+                length: 100,
+                limit: 50
+            })
+        ));
+        // And parts that run past the limit, whatever the head says.
         let mut claims_less = large_response(1, 10);
         let at = claims_less.len() - 14;
         claims_less[at..at + 4].copy_from_slice(&2_u32.to_be_bytes());
-        let mut wire = framed(PART, &claims_less[..20]);
-        wire.extend(framed(LAST_PART, &claims_less[20..]));
-        let joined = read_message(&mut &wire[..], 1000).await.unwrap();
-        assert_eq!(joined, claims_less);
-        assert!(decode_response_commit(joined, false).is_err());
+        let mut wire = framed(PART, &claims_less[..30]);
+        wire.extend(framed(PART, &[0; 100]));
+        assert!(matches!(
+            read_all(&mut &wire[..], 120, false).await,
+            Err(ProtocolError::MessageTooLarge { limit: 120, .. })
+        ));
+
+        let mut wire = framed(PART, &large_response(1, 10)[..30]);
+        wire.extend(framed(RESPONSE, &[2; 10]));
+        assert!(matches!(
+            read_all(&mut &wire[..], 1000, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("inside a message")
+        ));
+
+        assert!(matches!(
+            read_response(&mut &framed(LAST_PART, &[])[..], 1000, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("empty")
+        ));
+        assert!(matches!(
+            read_response(&mut &framed(LAST_PART, &[CLEANUP_DONE; 9])[..], 1000, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("expected RESPONSE")
+        ));
+    }
+
+    #[tokio::test]
+    async fn parts_that_disagree_with_the_declared_length_are_an_error() {
+        // A head that claims more than the parts carry: the body ends short.
+        let mut claims_more = large_response(1, 10);
+        let at = claims_more.len() - 14;
+        claims_more[at..at + 4].copy_from_slice(&100_u32.to_be_bytes());
+        assert!(matches!(
+            read_all(&mut &framed(LAST_PART, &claims_more)[..], 1000, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("parts end")
+        ));
+
+        // A head that claims less than one read already holds.
+        let mut claims_less = large_response(1, 10);
+        let at = claims_less.len() - 14;
+        claims_less[at..at + 4].copy_from_slice(&2_u32.to_be_bytes());
+        assert!(matches!(
+            read_all(&mut &framed(LAST_PART, &claims_less)[..], 1000, false).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("more than")
+        ));
+
+        // A head that is never whole is decoded as a whole message and fails.
+        let short = large_response(1, 10);
+        assert!(
+            read_all(&mut &framed(LAST_PART, &short[..12])[..], 1000, false)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -967,19 +1210,19 @@ mod tests {
         for cut in [3, 5, 100, MAX_FRAME_LEN + 2, wire.len() - 1] {
             assert!(
                 matches!(
-                    read_message(&mut &wire[..cut], 512 << 20).await,
+                    read_all(&mut &wire[..cut], 512 << 20, false).await,
                     Err(ProtocolError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof
                 ),
                 "cut at {cut}"
             );
         }
         assert!(matches!(
-            read_message(&mut &[0, 0, 0, 0, RESPONSE][..], 100).await,
+            read_response(&mut &[0, 0, 0, 0, RESPONSE][..], 100, false).await,
             Err(ProtocolError::Invalid(message)) if message == "empty frame"
         ));
         let frame = framed(CLEANUP_DONE, &7_u64.to_be_bytes());
         assert!(matches!(
-            read_message(&mut &frame[..frame.len() - 1], 100).await,
+            read_response(&mut &frame[..frame.len() - 1], 100, false).await,
             Err(ProtocolError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof
         ));
     }

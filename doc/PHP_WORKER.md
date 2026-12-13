@@ -427,11 +427,22 @@ the two, so the body is never copied into one frame string and the worker
 holds a large page once instead of twice. The bundled adapters do this.
 `hamster_write_frame()` refuses a response over the announced size, and
 the bundled adapters answer `500 Response Too Large` before it gets that far.
-Hamster reads each part straight into one buffer, sized once from the body
-length the RESPONSE head declares (a hint only; every part is still checked
-against the limit), and the response body handed to the client is a view into
-that buffer, not a copy. The joined response is buffered whole and then sent
-to the client: this lifts the size limit, it is not streaming. The version stays 3: only a worker sends
+Hamster does not join the parts. It reads the first part only until the
+RESPONSE head is whole, sends the status and headers to the client with a
+`Content-Length` from the body length the head declares, and passes the body
+on in pieces of at most 1 MiB as it reads them. A head that declares more
+than the limit is refused before its body is read, and every part is still
+checked against the limit. The worker task never waits for the client: the
+pieces go through an unbounded channel, so a slow client costs memory, as a
+buffered response always did, while one that keeps up holds only what is in
+flight. A client that leaves drops the channel, and the worker task reads the
+rest of the parts and throws them away, so the pipe stays in step and the
+worker serves its next request. If the worker fails or times out in the
+middle, the client's response ends short of its `Content-Length`, never as a
+complete-looking response, and the generation is retired. With
+`respond_before_cleanup`, `CLEANUP_DONE` is read after the last part, as
+before. A response that fits in one frame is read and sent whole, its body a
+view into the frame. The version stays 3: only a worker sends
 the new kinds, and a worker that never sends them is unchanged.
 
 ### Responding before cleanup (opt-in)
@@ -478,7 +489,7 @@ FrankenPHP's Octane worker orders the same steps. The worker library helpers are
 `hamster_send_cleanup_done()` in `protocol.php`.
 
 The complete request is buffered in one frame, and the complete response in one
-frame or, above 8 MiB, in parts joined before sending. Header order and
+frame or, above 8 MiB, in parts passed on to the client as they arrive. Header order and
 duplicates are preserved, and values and bodies are binary-safe. The prototype
 accepts at most 128 headers and a 1 MiB HTTP request body. There is no
 streaming, multiplexing, or compression in the protocol.
