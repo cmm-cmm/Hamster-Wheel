@@ -3835,3 +3835,8 @@ instructions but few cycles with AVX stores. With the process CPU split by
 difference is the second connection per request (to `php-cgi`) and the
 queueing of 16 clients onto 4 backend slots. A Unix socket to `php-cgi`
 measured the same as TCP (three interleaved pairs: 49-56 µs against 50-61 µs).
+
+**Correction to the instruction totals above (FACT).** The 144.1 M reading
+was taken at `-c 16` while the 216.4 M one was at `-c 4`. Measured again at
+`-c 4`, the same load as before, the total after the change is 135.5 M, a
+37% reduction, which matches the 80.3 M of `memset` removed.
