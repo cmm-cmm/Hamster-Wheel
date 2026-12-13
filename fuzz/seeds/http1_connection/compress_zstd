@@ -1,0 +1,13 @@
+GET /text/page.html HTTP/1.1
+Host: localhost
+Accept-Encoding: zstd, br;q=0.9, gzip;q=0.1
+
+HEAD /text/small.txt HTTP/1.1
+Host: localhost
+Accept-Encoding: gzip
+
+GET /text/page.html HTTP/1.1
+Host: localhost
+Accept-Encoding: br
+Range: bytes=0-9
+

@@ -17,6 +17,7 @@ use hyper::{HeaderMap, Method, header, header::HeaderValue};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
+    compression::{Compression, DEFAULT_MIN_LENGTH},
     conditional::{self, RangeDecision, Validators},
     config::RuntimeConfig,
     content_coding::{Encoding, Precompressed},
@@ -34,6 +35,58 @@ pub fn worker_frames(data: &[u8]) {
     let _ = php_protocol::decode_response_commit(data.to_vec(), true);
     let _ = php_protocol::decode_cleanup_done(data);
     let _ = php_protocol::decode_shutdown_ack(data);
+    let _ = php_protocol::decode_zygote_ready(data);
+    let _ = php_protocol::decode_forked(data);
+}
+
+/// The most a streamed response may declare in [`worker_stream`]: small
+/// enough that a refusal path is reached, large enough for many pieces.
+const STREAM_LIMIT: usize = 64 * 1024;
+/// The piece size [`worker_stream`] reads the rest of a body with, so one
+/// input crosses several part frames and several pieces.
+const STREAM_PIECE: usize = 1_000;
+
+/// Reads one response from `data` the way a PHP worker's pipe is read:
+/// [`php_protocol::read_response`], then the rest of a body sent in parts,
+/// piece by piece.
+///
+/// Besides panics, a body that ends cleanly with a length other than the
+/// one its head declared is a finding: the server would send a client a
+/// `Content-Length` that does not match the bytes.
+pub fn worker_stream(data: &[u8]) {
+    let _ = runtime().block_on(read_streamed(data));
+}
+
+/// The declared and the delivered body length of a response sent in parts,
+/// or `None` when `data` is not one or an error ended it.
+async fn read_streamed(data: &[u8]) -> Option<(usize, usize)> {
+    let mut reader = data;
+    let start = php_protocol::read_response(&mut reader, STREAM_LIMIT, true)
+        .await
+        .ok()?;
+    let php_protocol::ResponseStart::Parts {
+        first,
+        body_length,
+        mut rest,
+        ..
+    } = start
+    else {
+        return None;
+    };
+    assert!(body_length <= STREAM_LIMIT, "declared {body_length}");
+    assert!(
+        first.len() <= body_length,
+        "first {} of {body_length}",
+        first.len()
+    );
+    let mut total = first.len();
+    while let Some(piece) = rest.next_piece(&mut reader, STREAM_PIECE).await.ok()? {
+        assert!(piece.len() <= STREAM_PIECE, "piece of {}", piece.len());
+        total += piece.len();
+        assert!(total <= body_length, "{total} of {body_length}");
+    }
+    assert_eq!(total, body_length, "body ended early without an error");
+    Some((body_length, total))
 }
 
 /// Reads FastCGI records from a byte stream and parses a CGI response head.
@@ -103,6 +156,11 @@ pub fn request_headers(data: &[u8]) {
     let all = [Encoding::Brotli, Encoding::Zstd, Encoding::Gzip];
     if let Some(precompressed) = Precompressed::new(&all) {
         let _ = precompressed.candidates(&headers);
+    }
+    if let Some(compression) = Compression::new(&all, DEFAULT_MIN_LENGTH) {
+        for method in [Method::GET, Method::HEAD] {
+            let _ = compression.negotiate(&method, &headers);
+        }
     }
 }
 
@@ -196,7 +254,8 @@ struct Fixture {
 
 /// A configuration with the paths a request can take without a backend
 /// process: static files (plain, precompressed, ranges, a directory index,
-/// a symlink out of the root), a denied prefix and a not-found location.
+/// a symlink out of the root), files compressed at request time, a denied
+/// prefix and a not-found location.
 fn fixture() -> Arc<Fixture> {
     static FIXTURE: OnceLock<Arc<Fixture>> = OnceLock::new();
     Arc::clone(FIXTURE.get_or_init(|| {
@@ -210,6 +269,18 @@ fn fixture() -> Arc<Fixture> {
         std::fs::write(public.join("app.js"), "console.log(1)").unwrap();
         std::fs::write(public.join("app.js.gz"), [0x1f, 0x8b, 0, 0]).unwrap();
         std::fs::write(public.join("app.js.br"), [0x0b, 0x02]).unwrap();
+        // A root of its own for the compressing location, holding nothing
+        // the containment check looks for. The files sit both where a
+        // prefix-stripping and a prefix-keeping mapping would look.
+        for dir in ["compressed", "compressed/text"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+            std::fs::write(
+                base.join(dir).join("page.html"),
+                "<p>compressible</p>".repeat(200),
+            )
+            .unwrap();
+            std::fs::write(base.join(dir).join("small.txt"), "small").unwrap();
+        }
         std::fs::write(
             public.join("secret.php"),
             [b"<?php // ", PHP_SOURCE].concat(),
@@ -234,6 +305,12 @@ aliases = ["127.0.0.1", "example.test"]
 [[hosts.locations]]
 path = "/api"
 handler = "not_found"
+
+[[hosts.locations]]
+path = "/text"
+handler = "static"
+root = "compressed"
+compress = ["zstd", "br", "gzip"]
 
 [[hosts.locations]]
 path = "/"
@@ -270,6 +347,17 @@ mod tests {
         let gz = http1("GET /app.js HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n");
         assert!(gz.contains("content-encoding: gzip"), "{gz}");
 
+        let compressed = serve(
+            Bytes::from_static(
+                b"GET /text/page.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: zstd, gzip\r\n\r\n",
+            ),
+            false,
+        );
+        let head = String::from_utf8_lossy(&compressed).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        assert!(head.contains("content-encoding: zstd"), "{head}");
+        assert!(head.contains("vary: accept-encoding"), "{head}");
+
         for target in [
             "/link/escaped.txt",
             "/../outside/escaped.txt",
@@ -297,6 +385,44 @@ mod tests {
             "no index body in {} bytes of HTTP/2 output",
             output.len()
         );
+    }
+
+    /// A RESPONSE of 5,000 body bytes sent as four part frames, as
+    /// `fixtures/php-worker/protocol.php` sends a large one. Also the seed in
+    /// `fuzz/seeds/worker_stream/`.
+    fn streamed_response() -> Vec<u8> {
+        let mut payload = vec![3_u8];
+        payload.extend_from_slice(&1_u64.to_be_bytes());
+        payload.extend_from_slice(&200_u16.to_be_bytes());
+        payload.extend_from_slice(&1_u16.to_be_bytes());
+        payload.extend_from_slice(&12_u16.to_be_bytes());
+        payload.extend_from_slice(b"content-type");
+        payload.extend_from_slice(&9_u32.to_be_bytes());
+        payload.extend_from_slice(b"text/html");
+        payload.extend_from_slice(&5_000_u32.to_be_bytes());
+        payload.extend((0..5_000_u32).map(|i| (i % 251) as u8));
+        let mut wire = Vec::new();
+        let pieces: Vec<&[u8]> = payload.chunks(1_500).collect();
+        for (index, piece) in pieces.iter().enumerate() {
+            let kind = if index + 1 == pieces.len() { 9 } else { 8 };
+            wire.extend_from_slice(&u32::try_from(piece.len() + 1).unwrap().to_be_bytes());
+            wire.push(kind);
+            wire.extend_from_slice(piece);
+        }
+        wire
+    }
+
+    /// `worker_stream` reaches the parts path and reads a whole body; a
+    /// body cut short is refused, not delivered as complete.
+    #[test]
+    fn worker_stream_reads_a_body_sent_in_parts() {
+        let wire = streamed_response();
+        assert_eq!(
+            runtime().block_on(read_streamed(&wire)),
+            Some((5_000, 5_000))
+        );
+        assert_eq!(runtime().block_on(read_streamed(&wire[..4_000])), None);
+        worker_stream(&wire);
     }
 
     /// The first finding of `http2_connection`: SETTINGS with an initial
