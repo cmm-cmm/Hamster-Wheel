@@ -99,7 +99,18 @@ if ($strayBoot !== '') {
 hamster_disable_application_stdout();
 
 $stdin = hamster_open_worker_stdin();
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout, static function () use ($kernel): void {
+    // A Doctrine connection opened while the kernel booted belongs to the
+    // prefork parent; closing it here makes the forked worker reconnect.
+    $container = method_exists($kernel, 'getContainer') ? $kernel->getContainer() : null;
+    if ($container !== null && $container->initialized('doctrine')) {
+        foreach ($container->get('doctrine')->getConnections() as $connection) {
+            if (method_exists($connection, 'close')) {
+                $connection->close();
+            }
+        }
+    }
+});
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

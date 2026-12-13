@@ -27,9 +27,11 @@ TICK = os.sysconf("SC_CLK_TCK")
 FASTCGI_PORT = 9101
 
 
-def configs(directory):
+def configs(directory, prefork=False):
     head = '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\naliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\n'
     php = '[hosts.locations.php]\nexecutable = "{php}"\nscript = "{script}"\nworkers = {workers}\nqueue_capacity = 64\n'
+    if prefork:
+        php += 'prefork = true\n'
     files = {
         "static": head + f'handler = "static"\nroot = "{REPO}/public"\n',
         "simple": head + 'handler = "not_found"\n',
@@ -92,6 +94,18 @@ def cpu_ticks(root):
             ticks[pid] = table[pid][1]
             pending.extend(children.get(pid, []))
     return ticks
+
+
+def pss_kib(pid):
+    """Proportional set size: shared pages split among the processes sharing them."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as handle:
+            for line in handle:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
 
 
 def rss_kib(pid):

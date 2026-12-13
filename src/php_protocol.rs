@@ -29,6 +29,14 @@ const CLEANUP_DONE: u8 = 7;
 /// any size up to `php.max_response_size` can cross the 8 MiB frame limit.
 const PART: u8 = 8;
 const LAST_PART: u8 = 9;
+// php.prefork (Linux): the process that booted the application answers
+// ZYGOTE_READY, then forks a worker for each FORK and answers FORKED.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const ZYGOTE_READY: u8 = 10;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const FORK: u8 = 11;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const FORKED: u8 = 12;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
@@ -490,20 +498,60 @@ impl PartReader {
 }
 
 pub(crate) fn decode_ready(payload: &[u8]) -> Result<ReadyFrame, ProtocolError> {
+    decode_ready_kind(payload, READY, "READY")
+}
+
+/// The READY of a prefork parent (`php.prefork`). A script that answers a
+/// plain READY instead does not know how to fork its workers, and is told so.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn decode_zygote_ready(payload: &[u8]) -> Result<ReadyFrame, ProtocolError> {
+    if payload.first() == Some(&READY) {
+        return Err(ProtocolError::Invalid(
+            "php.prefork is on but the worker script answered READY; it must call \
+             hamster_ready() from the protocol.php shipped with this version"
+                .to_owned(),
+        ));
+    }
+    decode_ready_kind(payload, ZYGOTE_READY, "ZYGOTE_READY")
+}
+
+fn decode_ready_kind(payload: &[u8], kind: u8, name: &str) -> Result<ReadyFrame, ProtocolError> {
     let mut decoder = Decoder::new(payload);
-    decoder.expect_kind(READY, "READY")?;
+    decoder.expect_kind(kind, name)?;
     let version = decoder.u16()?;
     if version != PROTOCOL_VERSION {
         return Err(ProtocolError::Invalid(format!(
-            "unsupported READY protocol version {version}"
+            "unsupported {name} protocol version {version}"
         )));
     }
     let pid = decoder.u32()?;
     if pid == 0 {
-        return Err(ProtocolError::Invalid("READY PID is zero".to_owned()));
+        return Err(ProtocolError::Invalid(format!("{name} PID is zero")));
     }
     decoder.finish()?;
     Ok(ReadyFrame { pid })
+}
+
+/// Asks a prefork parent to fork a worker that connects to `socket`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn encode_fork(socket: &[u8]) -> Result<Vec<u8>, ProtocolError> {
+    let length = u16::try_from(socket.len())
+        .map_err(|_| ProtocolError::Invalid("FORK socket path is too long".to_owned()))?;
+    let mut output = Vec::with_capacity(3 + socket.len());
+    output.push(FORK);
+    push_u16(&mut output, length);
+    output.extend_from_slice(socket);
+    Ok(output)
+}
+
+/// The PID of the worker a prefork parent forked, or `None` when its fork failed.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn decode_forked(payload: &[u8]) -> Result<Option<u32>, ProtocolError> {
+    let mut decoder = Decoder::new(payload);
+    decoder.expect_kind(FORKED, "FORKED")?;
+    let pid = decoder.u32()?;
+    decoder.finish()?;
+    Ok((pid != 0).then_some(pid))
 }
 
 /// Bodies up to this size are copied into the frame's head, so the whole
@@ -867,6 +915,52 @@ mod tests {
             _ => panic!("unexpected endpoint family"),
         };
         SocketAddr::new(address, decoder.u16().unwrap())
+    }
+
+    #[test]
+    fn a_prefork_parent_announces_itself_with_its_own_ready_kind() {
+        let mut frame = vec![ZYGOTE_READY];
+        frame.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        frame.extend_from_slice(&4242u32.to_be_bytes());
+        assert_eq!(decode_zygote_ready(&frame).unwrap().pid, 4242);
+
+        // A script written for plain pipes cannot fork, so the error has to
+        // name the call that fixes it rather than a bare kind mismatch.
+        frame[0] = READY;
+        let error = decode_zygote_ready(&frame).unwrap_err().to_string();
+        assert!(error.contains("hamster_ready()"), "{error}");
+
+        frame[0] = ZYGOTE_READY;
+        frame[1..3].copy_from_slice(&(PROTOCOL_VERSION + 1).to_be_bytes());
+        assert!(decode_zygote_ready(&frame).is_err());
+
+        let mut zero = vec![ZYGOTE_READY];
+        zero.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        zero.extend_from_slice(&0u32.to_be_bytes());
+        assert!(decode_zygote_ready(&zero).is_err());
+        // A plain worker must not accept the parent's announcement either.
+        let mut parent = vec![ZYGOTE_READY];
+        parent.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        parent.extend_from_slice(&7u32.to_be_bytes());
+        assert!(decode_ready(&parent).is_err());
+    }
+
+    #[test]
+    fn fork_requests_carry_the_socket_path_and_answers_carry_the_pid() {
+        assert_eq!(
+            encode_fork(b"/tmp/w1.sock").unwrap(),
+            [&[FORK, 0, 12][..], b"/tmp/w1.sock"].concat()
+        );
+        assert!(encode_fork(&vec![b'a'; usize::from(u16::MAX) + 1]).is_err());
+
+        assert_eq!(
+            decode_forked(&[FORKED, 0, 0, 0x10, 0x92]).unwrap(),
+            Some(4242)
+        );
+        assert_eq!(decode_forked(&[FORKED, 0, 0, 0, 0]).unwrap(), None);
+        assert!(decode_forked(&[FORKED, 0, 0, 1]).is_err());
+        assert!(decode_forked(&[FORKED, 0, 0, 0, 1, 9]).is_err());
+        assert!(decode_forked(&[READY, 0, 0, 0, 1]).is_err());
     }
 
     fn sample_request() -> WorkerRequest {

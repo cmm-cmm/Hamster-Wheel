@@ -506,6 +506,41 @@ fn respond_before_cleanup_is_off_unless_configured_and_cannot_come_from_env() {
 }
 
 #[test]
+fn prefork_is_off_unless_configured_linux_only_and_cannot_come_from_env() {
+    let temporary = TestDirectory::new();
+    std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
+    std::fs::write(temporary.path.join("worker.php"), "<?php").unwrap();
+    let base = "\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/php\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = \"php.exe\"\nscript = \"worker.php\"\n";
+
+    let runtime = config::compile_str(&not_found_config(base), &temporary.path).unwrap();
+    assert!(!runtime.php_worker().unwrap().prefork());
+
+    let source = not_found_config(&format!("{base}prefork = true\n"));
+    let compiled = config::compile_str(&source, &temporary.path);
+    if cfg!(target_os = "linux") {
+        assert!(compiled.unwrap().php_worker().unwrap().prefork());
+    } else {
+        match compiled {
+            Err(ConfigError::Validation(message)) => {
+                assert!(message.contains("only on Linux"), "{message}");
+            }
+            other => panic!("expected a validation error, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    // The worker script reads this variable; only the configuration key may set it.
+    let source = not_found_config(&format!(
+        "{base}\n[hosts.locations.php.env]\nHAMSTER_PREFORK = \"1\"\n"
+    ));
+    match config::compile_str(&source, &temporary.path) {
+        Err(ConfigError::Validation(message)) => {
+            assert!(message.contains("php.prefork"), "{message}");
+        }
+        other => panic!("expected a validation error, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
 fn rejects_missing_and_invalid_php_worker_configuration() {
     let temporary = TestDirectory::new();
     std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();

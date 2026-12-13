@@ -44,6 +44,9 @@ root = "/usr/share/hamster-wheel/public"
 # workers = 4
 # request_timeout = 30
 # startup_timeout = 30
+# # Boot the application once and fork the workers from it, so they share its
+# # memory. Needs the pcntl extension; code changes then need a reload.
+# prefork = true
 #
 # [hosts.locations.php.env]
 # HAMSTER_LARAVEL_PATH = "/var/www/my-app"

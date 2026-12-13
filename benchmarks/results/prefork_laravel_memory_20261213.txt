@@ -1,0 +1,23 @@
+## before (dev 2ba107b, spawned workers)
+idle total hamster 706 MiB RSS, 704 MiB PSS  [pid:anon/file/shm] 1026:1/6/0 1030:121/0/53 1032:121/0/53 1033:121/0/53 1034:121/0/53 
+rows 200 139609930
+rows 200 139609930
+peak total hamster 965 MiB RSS, 965 MiB PSS during 2 sequential /rows
+after total hamster 714 MiB RSS, 712 MiB PSS  1026:4/6/0 1030:124/0/55 1032:121/0/53 1033:121/0/53 1034:121/0/53 
+VmHWM MiB per process: 11 446 174 174 174 
+
+## after (php.prefork = true)
+idle total hamster 747 MiB RSS, 197 MiB PSS  [pid:anon/file/shm] 3771:1/7/0 3776:120/0/50 3796:120/0/20 3797:121/0/23 3798:120/0/20 3799:120/0/20 
+rows 200 139609930
+rows 200 139609930
+peak total hamster 1017 MiB RSS, 408 MiB PSS during 2 sequential /rows
+after total hamster 755 MiB RSS, 204 MiB PSS  3771:2/7/0 3776:120/0/50 3796:120/0/20 3797:124/0/26 3798:120/0/20 3799:120/0/20 
+VmHWM MiB per process: 14 171 141 416 141 141 
+
+## FrankenPHP 1.12.0
+idle total frankenphp 202 MiB RSS, 202 MiB PSS  [pid:anon/file/shm] 6757:149/0/53 
+rows 200 139609930
+rows 200 139609930
+peak total frankenphp 437 MiB RSS, 460 MiB PSS during 2 sequential /rows
+after total frankenphp 210 MiB RSS, 210 MiB PSS  6757:155/0/55 
+VmHWM MiB per process: 476 

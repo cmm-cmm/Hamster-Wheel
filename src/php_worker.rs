@@ -4,11 +4,13 @@ use std::{
     future::pending,
     io,
     path::PathBuf,
-    process::Stdio,
+    pin::Pin,
+    process::{ExitStatus, Stdio},
     sync::{
         Arc, Mutex as StdMutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -19,7 +21,7 @@ use hyper::{
     header::{HeaderName, HeaderValue, SERVER},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Mutex, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
@@ -154,6 +156,9 @@ pub struct PhpWorkerConfig {
     /// A response larger than one frame arrives in parts; a worker that goes
     /// past this ceiling fails its request and is replaced.
     pub max_response_size: usize,
+    /// Boots the application once and forks the workers from that process
+    /// (`php.prefork`, Linux only). See `php_prefork`.
+    pub prefork: bool,
 }
 
 /// Default `php.max_response_size`: 512 MiB. A response larger than one
@@ -168,6 +173,7 @@ impl Default for PhpWorkerConfig {
             env: BTreeMap::new(),
             respond_before_cleanup: false,
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
+            prefork: false,
         }
     }
 }
@@ -183,6 +189,10 @@ pub const RESPOND_BEFORE_CLEANUP_ENV: &str = "HAMSTER_RESPOND_BEFORE_CLEANUP";
 /// Always set from the configuration; `php.env` cannot set it.
 pub const MAX_RESPONSE_SIZE_ENV: &str = "HAMSTER_MAX_RESPONSE_SIZE";
 
+/// The variable that tells a worker script to boot once and fork its workers
+/// (`php.prefork`). Set only for the prefork parent; `php.env` cannot set it.
+pub const PREFORK_ENV: &str = "HAMSTER_PREFORK";
+
 /// Redacts environment values. Operators put database and cache credentials in
 /// `php.env`, so a derived `Debug` would put them in whatever log or panic
 /// message first formats a configuration. Names stay visible because they are
@@ -196,6 +206,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("env", &RedactedEnv(&self.env))
             .field("respond_before_cleanup", &self.respond_before_cleanup)
             .field("max_response_size", &self.max_response_size)
+            .field("prefork", &self.prefork)
             .finish()
     }
 }
@@ -526,6 +537,10 @@ pub struct PhpWorker {
     /// name once more than one application can be served.
     label: Arc<str>,
     inner: WorkerSlot,
+    /// The pool's prefork parent under `php.prefork`: the worker is forked
+    /// from it instead of spawned.
+    #[cfg(target_os = "linux")]
+    zygote: Option<Arc<crate::php_prefork::Zygote>>,
 }
 
 enum WorkerSlot {
@@ -536,13 +551,163 @@ enum WorkerSlot {
 }
 
 struct RunningWorker {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
-    stderr_task: JoinHandle<()>,
+    child: WorkerProcess,
+    stdin: WorkerInput,
+    stdout: WorkerOutput,
+    /// Drains the process's standard error. A forked worker writes to its
+    /// prefork parent's, which the parent's own task drains.
+    stderr_task: Option<JoinHandle<()>>,
     pid: u32,
     next_request_id: u64,
     state: WorkerState,
+}
+
+impl RunningWorker {
+    async fn stderr_drained(&mut self) {
+        if let Some(task) = self.stderr_task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+/// The worker's process: one Hamster spawned, or one forked by a prefork
+/// parent and watched through a pidfd.
+enum WorkerProcess {
+    Spawned(Child),
+    #[cfg(target_os = "linux")]
+    Forked(crate::php_prefork::ForkedProcess),
+}
+
+/// How a worker's process ended, as far as Hamster can tell. A forked
+/// worker's status goes to its prefork parent.
+struct ExitReport(Option<ExitStatus>);
+
+impl ExitReport {
+    fn success(&self) -> bool {
+        self.0.is_none_or(|status| status.success())
+    }
+}
+
+impl fmt::Display for ExitReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(status) => write!(formatter, "{status}"),
+            None => formatter.write_str("unknown (a forked worker reports to its prefork parent)"),
+        }
+    }
+}
+
+impl WorkerProcess {
+    async fn wait(&mut self) -> io::Result<ExitReport> {
+        match self {
+            Self::Spawned(child) => child.wait().await.map(|status| ExitReport(Some(status))),
+            #[cfg(target_os = "linux")]
+            Self::Forked(process) => process.wait().await.map(ExitReport),
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitReport>> {
+        match self {
+            Self::Spawned(child) => child
+                .try_wait()
+                .map(|status| status.map(|status| ExitReport(Some(status)))),
+            #[cfg(target_os = "linux")]
+            Self::Forked(process) => process
+                .try_wait()
+                .map(|exited| exited.then_some(ExitReport(None))),
+        }
+    }
+
+    async fn terminate(&mut self) {
+        match self {
+            Self::Spawned(child) => terminate_child(child).await,
+            #[cfg(target_os = "linux")]
+            Self::Forked(process) => {
+                let _ = process.kill();
+                let _ = process.wait().await;
+            }
+        }
+    }
+}
+
+/// The worker's protocol input: its standard input, or a forked worker's
+/// connection.
+enum WorkerInput {
+    Pipe(ChildStdin),
+    #[cfg(target_os = "linux")]
+    Socket(tokio::net::unix::OwnedWriteHalf),
+}
+
+/// The worker's protocol output: its standard output, or a forked worker's
+/// connection.
+enum WorkerOutput {
+    Pipe(ChildStdout),
+    #[cfg(target_os = "linux")]
+    Socket(tokio::net::unix::OwnedReadHalf),
+}
+
+impl AsyncWrite for WorkerInput {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Pipe(pipe) => Pin::new(pipe).poll_write(context, buffer),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => Pin::new(socket).poll_write(context, buffer),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Pipe(pipe) => Pin::new(pipe).poll_write_vectored(context, buffers),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => Pin::new(socket).poll_write_vectored(context, buffers),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Pipe(pipe) => pipe.is_write_vectored(),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => socket.is_write_vectored(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Pipe(pipe) => Pin::new(pipe).poll_flush(context),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => Pin::new(socket).poll_flush(context),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Pipe(pipe) => Pin::new(pipe).poll_shutdown(context),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => Pin::new(socket).poll_shutdown(context),
+        }
+    }
+}
+
+impl AsyncRead for WorkerOutput {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Pipe(pipe) => Pin::new(pipe).poll_read(context, buffer),
+            #[cfg(target_os = "linux")]
+            Self::Socket(socket) => Pin::new(socket).poll_read(context, buffer),
+        }
+    }
 }
 
 impl PhpWorker {
@@ -556,7 +721,63 @@ impl PhpWorker {
             timeouts,
             label,
             inner: WorkerSlot::Starting,
+            #[cfg(target_os = "linux")]
+            zygote: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn use_zygote(&mut self, zygote: Option<Arc<crate::php_prefork::Zygote>>) {
+        self.zygote = zygote;
+    }
+
+    /// Starts this worker as a fork of the pool's prefork parent.
+    #[cfg(target_os = "linux")]
+    async fn start_forked(
+        &mut self,
+        zygote: &crate::php_prefork::Zygote,
+        spawn_gate: Option<&SpawnGate>,
+        shutdown_phase: Option<&mut watch::Receiver<ServingPhase>>,
+        started: Instant,
+    ) -> Result<WorkerStart, PhpWorkerError> {
+        if spawn_gate.is_some_and(|gate| !gate.is_serving()) {
+            return Err(PhpWorkerError::Startup(
+                "pool shutdown started before process spawn".to_owned(),
+            ));
+        }
+        let fork = zygote.fork(self.timeouts.startup);
+        let forked = match shutdown_phase {
+            Some(shutdown_phase) => tokio::select! {
+                forked = fork => forked,
+                () = wait_for_shutdown_phase(shutdown_phase) => {
+                    Err("pool shutdown interrupted replacement bootstrap".to_owned())
+                }
+            },
+            None => fork.await,
+        };
+        let forked = match forked {
+            Ok(forked) => forked,
+            Err(message) => {
+                self.inner = WorkerSlot::Unavailable(message.clone());
+                return Err(PhpWorkerError::Startup(message));
+            }
+        };
+        let (stdout, stdin) = forked.stream.into_split();
+        let report = WorkerStart {
+            pid: forked.pid,
+            elapsed: started.elapsed(),
+            label: Arc::clone(&self.label),
+        };
+        self.inner = WorkerSlot::Running(Box::new(RunningWorker {
+            child: WorkerProcess::Forked(forked.process),
+            stdin: WorkerInput::Socket(stdin),
+            stdout: WorkerOutput::Socket(stdout),
+            stderr_task: None,
+            pid: forked.pid,
+            next_request_id: 1,
+            state: WorkerState::Ready,
+        }));
+        Ok(report)
     }
 
     /// Builds a worker whose READY and transaction deadlines come from its
@@ -619,47 +840,13 @@ impl PhpWorker {
         })?;
 
         let started = Instant::now();
-        let mut command = Command::new(&self.config.executable);
-        command
-            .arg(&self.config.script)
-            .envs(&self.config.env)
-            .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // A console delivers Ctrl+C and Ctrl+Break to every process attached
-        // to it, and php.exe ends on either. Sharing Hamster's console would
-        // let the key press that asks Hamster to stop (Ctrl+C) or to reload
-        // certificates (Ctrl+Break) kill every worker mid-request, before the
-        // drain and SHUTDOWN that are the pool's actual stop path. The worker
-        // gets its own windowless console instead: its stdio are pipes and it
-        // needs no console of Hamster's, and unlike DETACHED_PROCESS this
-        // still gives console programs the application starts a console to
-        // inherit rather than a new visible window each.
-        if self.config.respond_before_cleanup {
-            command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
-        }
-        command.env(
-            MAX_RESPONSE_SIZE_ENV,
-            self.config.max_response_size.to_string(),
-        );
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        // Linux has no Job Object. Without this a worker in the middle of a
-        // request outlives a Hamster that was killed (SIGKILL, OOM killer,
-        // crash) until that request ends; an idle worker already exits on
-        // EOF from its stdin. See `parent_death`.
         #[cfg(target_os = "linux")]
-        {
-            let parent = std::process::id();
-            // SAFETY: the closure runs in the forked child before exec and
-            // calls only `prctl` and `getppid`, which are async-signal-safe,
-            // and builds its error without allocating.
-            unsafe {
-                command.pre_exec(move || parent_death::arm(parent));
-            }
+        if let Some(zygote) = self.zygote.clone() {
+            return self
+                .start_forked(&zygote, spawn_gate, shutdown_phase, started)
+                .await;
         }
+        let mut command = worker_command(&self.config);
         let mut child = if let Some(spawn_gate) = spawn_gate {
             let phase = spawn_gate
                 .phase
@@ -746,10 +933,10 @@ impl PhpWorker {
             label: Arc::clone(&self.label),
         };
         self.inner = WorkerSlot::Running(Box::new(RunningWorker {
-            child,
-            stdin,
-            stdout,
-            stderr_task,
+            child: WorkerProcess::Spawned(child),
+            stdin: WorkerInput::Pipe(stdin),
+            stdout: WorkerOutput::Pipe(stdout),
+            stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
             state: WorkerState::Ready,
@@ -1261,13 +1448,13 @@ impl PhpWorker {
 
         match worker.child.try_wait() {
             Ok(Some(_)) => {
-                let _ = worker.stderr_task.await;
+                worker.stderr_drained().await;
                 return Ok(());
             }
             Ok(None) => {}
             Err(error) => {
-                terminate_child(&mut worker.child).await;
-                let _ = worker.stderr_task.await;
+                worker.child.terminate().await;
+                worker.stderr_drained().await;
                 return Err(PhpWorkerError::Shutdown(format!(
                     "cannot inspect worker process: {error}"
                 )));
@@ -1286,11 +1473,11 @@ impl PhpWorker {
 
         match graceful {
             Ok(Ok(status)) if status.success() => {
-                let _ = worker.stderr_task.await;
+                worker.stderr_drained().await;
                 Ok(())
             }
             Ok(Ok(status)) => {
-                let _ = worker.stderr_task.await;
+                worker.stderr_drained().await;
                 Err(PhpWorkerError::Shutdown(format!(
                     "worker exited with status {status}"
                 )))
@@ -1301,16 +1488,16 @@ impl PhpWorker {
                     .shutdown
                     .saturating_sub(shutdown_started.elapsed());
                 if matches!(timeout(remaining, worker.child.wait()).await, Ok(Ok(_))) {
-                    let _ = worker.stderr_task.await;
+                    worker.stderr_drained().await;
                     return Ok(());
                 }
-                terminate_child(&mut worker.child).await;
-                let _ = worker.stderr_task.await;
+                worker.child.terminate().await;
+                worker.stderr_drained().await;
                 Err(PhpWorkerError::Shutdown(error.to_string()))
             }
             Err(_) => {
-                terminate_child(&mut worker.child).await;
-                let _ = worker.stderr_task.await;
+                worker.child.terminate().await;
+                worker.stderr_drained().await;
                 Err(PhpWorkerError::Shutdown(format!(
                     "timeout after {} ms; worker was killed",
                     self.timeouts.shutdown.as_millis()
@@ -1318,6 +1505,52 @@ impl PhpWorker {
             }
         }
     }
+}
+
+/// The command that starts a worker: its script, environment, pipes and
+/// process settings. A prefork parent is the same command with
+/// [`PREFORK_ENV`] added.
+pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
+    let mut command = Command::new(&config.executable);
+    command
+        .arg(&config.script)
+        .envs(&config.env)
+        .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
+        .env_remove(PREFORK_ENV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // A console delivers Ctrl+C and Ctrl+Break to every process attached
+    // to it, and php.exe ends on either. Sharing Hamster's console would
+    // let the key press that asks Hamster to stop (Ctrl+C) or to reload
+    // certificates (Ctrl+Break) kill every worker mid-request, before the
+    // drain and SHUTDOWN that are the pool's actual stop path. The worker
+    // gets its own windowless console instead: its stdio are pipes and it
+    // needs no console of Hamster's, and unlike DETACHED_PROCESS this
+    // still gives console programs the application starts a console to
+    // inherit rather than a new visible window each.
+    if config.respond_before_cleanup {
+        command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
+    }
+    command.env(MAX_RESPONSE_SIZE_ENV, config.max_response_size.to_string());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    // Linux has no Job Object. Without this a worker in the middle of a
+    // request outlives a Hamster that was killed (SIGKILL, OOM killer,
+    // crash) until that request ends; an idle worker already exits on
+    // EOF from its stdin. See `parent_death`.
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id();
+        // SAFETY: the closure runs in the forked child before exec and
+        // calls only `prctl` and `getppid`, which are async-signal-safe,
+        // and builds its error without allocating.
+        unsafe {
+            command.pre_exec(move || parent_death::arm(parent));
+        }
+    }
+    command
 }
 
 pub struct PhpWorkerPool {
@@ -1352,6 +1585,9 @@ struct PoolShared {
     /// fetch that observed the crossing.
     outage_since_ms: AtomicU64,
     started: Instant,
+    /// The prefork parent the workers are forked from (`php.prefork`).
+    #[cfg(target_os = "linux")]
+    zygote: Option<Arc<crate::php_prefork::Zygote>>,
 }
 
 enum PoolLifecycle {
@@ -1507,6 +1743,13 @@ async fn cleanup_startup_workers(workers: Vec<Option<(PhpWorker, WorkerStart)>>)
 
 impl PhpWorkerPool {
     pub fn new(config: PhpWorkerPoolConfig) -> Self {
+        #[cfg(target_os = "linux")]
+        let zygote = config.worker.prefork.then(|| {
+            Arc::new(crate::php_prefork::Zygote::new(
+                config.worker.clone(),
+                Arc::clone(&config.label),
+            ))
+        });
         let workers = config.workers;
         let worker_configs = vec![config.worker.clone(); workers];
         let slots = (0..workers)
@@ -1530,12 +1773,16 @@ impl PhpWorkerPool {
                 recycle_owner: AtomicUsize::new(0),
                 outage_since_ms: AtomicU64::new(0),
                 started: Instant::now(),
+                #[cfg(target_os = "linux")]
+                zygote,
             }),
         }
     }
 
     #[cfg(test)]
     fn with_worker_configs(worker_configs: Vec<PhpWorkerConfig>, queue_capacity: usize) -> Self {
+        #[cfg(target_os = "linux")]
+        let zygote = None;
         let workers = worker_configs.len();
         let config = PhpWorkerPoolConfig {
             worker: worker_configs[0].clone(),
@@ -1569,6 +1816,8 @@ impl PhpWorkerPool {
                 recycle_owner: AtomicUsize::new(0),
                 outage_since_ms: AtomicU64::new(0),
                 started: Instant::now(),
+                #[cfg(target_os = "linux")]
+                zygote,
             }),
         }
     }
@@ -1607,6 +1856,11 @@ impl PhpWorkerPool {
 
     pub fn respond_before_cleanup(&self) -> bool {
         self.shared.config.worker.respond_before_cleanup
+    }
+
+    /// Whether workers are forked from one booted prefork parent (Linux only).
+    pub fn prefork(&self) -> bool {
+        self.shared.config.worker.prefork
     }
 
     pub fn pids(&self) -> Vec<u32> {
@@ -1648,6 +1902,16 @@ impl PhpWorkerPool {
             *lifecycle = PoolLifecycle::Starting;
         }
 
+        #[cfg(target_os = "linux")]
+        if let Some(zygote) = &self.shared.zygote
+            && let Err(message) = zygote.start(self.shared.config.startup_timeout).await
+        {
+            *self.shared.lifecycle.lock().await = PoolLifecycle::Stopped;
+            return Err(PhpWorkerError::Startup(format!(
+                "prefork parent: {message}"
+            )));
+        }
+
         let mut startup = JoinSet::new();
         for (index, config) in self.shared.worker_configs.iter().cloned().enumerate() {
             let shared = Arc::clone(&self.shared);
@@ -1658,6 +1922,8 @@ impl PhpWorkerPool {
                     shared.config.request_timeout,
                     Arc::clone(&shared.config.label),
                 );
+                #[cfg(target_os = "linux")]
+                worker.use_zygote(shared.zygote.clone());
                 let result = worker.start_guarded(&shared.spawn_gate, None).await;
                 (index, worker, result)
             });
@@ -1683,7 +1949,8 @@ impl PhpWorkerPool {
         }
 
         if let Some(error) = first_error {
-            let cleanup_errors = cleanup_startup_workers(workers).await;
+            let mut cleanup_errors = cleanup_startup_workers(workers).await;
+            cleanup_errors.extend(self.stop_zygote().await);
             *self.shared.lifecycle.lock().await = PoolLifecycle::Stopped;
             return if cleanup_errors.is_empty() {
                 Err(error)
@@ -1696,7 +1963,8 @@ impl PhpWorkerPool {
         }
 
         if !self.shared.spawn_gate.is_serving() {
-            let cleanup_errors = cleanup_startup_workers(workers).await;
+            let mut cleanup_errors = cleanup_startup_workers(workers).await;
+            cleanup_errors.extend(self.stop_zygote().await);
             *self.shared.lifecycle.lock().await = PoolLifecycle::Stopped;
             let error =
                 PhpWorkerError::Startup("worker pool shutdown started during startup".to_owned());
@@ -1774,6 +2042,7 @@ impl PhpWorkerPool {
             self.shared.spawn_gate.begin_shutdown();
             let _ = shutdown_tx.send(());
             let _ = supervisor.await;
+            let _ = self.stop_zygote().await;
             return Err(PhpWorkerError::Startup(
                 "worker pool shutdown started during startup".to_owned(),
             ));
@@ -1804,12 +2073,31 @@ impl PhpWorkerPool {
             let _ = shutdown_tx.send(());
         }
 
-        match runtime.supervisor.await {
+        let result = match runtime.supervisor.await {
             Ok(result) => result,
             Err(error) => Err(PhpWorkerError::Shutdown(format!(
                 "lifecycle supervisor failed: {error}"
             ))),
+        };
+        // The workers have stopped; their prefork parent goes last.
+        match (result, self.stop_zygote().await) {
+            (Ok(()), Some(message)) => Err(PhpWorkerError::Shutdown(message)),
+            (result, _) => result,
         }
+    }
+
+    /// Stops the prefork parent, if this pool has one, and says what went
+    /// wrong if it did not stop cleanly.
+    async fn stop_zygote(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(zygote) = &self.shared.zygote {
+            return zygote
+                .shutdown(SHUTDOWN_TIMEOUT)
+                .await
+                .err()
+                .map(|message| format!("prefork parent: {message}"));
+        }
+        None
     }
 
     pub(crate) async fn serve_http(
@@ -2837,6 +3125,8 @@ async fn replacement_generation_task(mut spec: GenerationSpec) -> GenerationExit
         spec.shared.config.request_timeout,
         Arc::clone(&spec.shared.config.label),
     );
+    #[cfg(target_os = "linux")]
+    worker.use_zygote(spec.shared.zygote.clone());
     match worker
         .start_guarded(&spec.shared.spawn_gate, Some(&mut spec.phase_rx))
         .await
@@ -3401,8 +3691,8 @@ async fn dispatcher_task(
 async fn fail_worker(inner: &mut WorkerSlot, reason: &str) {
     let slot = std::mem::replace(inner, WorkerSlot::Unavailable(reason.to_owned()));
     if let WorkerSlot::Running(mut worker) = slot {
-        terminate_child(&mut worker.child).await;
-        let _ = worker.stderr_task.await;
+        worker.child.terminate().await;
+        worker.stderr_drained().await;
     }
 }
 
@@ -3419,7 +3709,10 @@ async fn startup_io_context(child: &mut Child, error: ProtocolError) -> String {
     }
 }
 
-fn spawn_stderr_drain(mut stderr: tokio::process::ChildStderr, label: Arc<str>) -> JoinHandle<()> {
+pub(crate) fn spawn_stderr_drain(
+    mut stderr: tokio::process::ChildStderr,
+    label: Arc<str>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = [0_u8; 4096];
         loop {
@@ -3854,6 +4147,7 @@ mod tests {
             ]),
             respond_before_cleanup: false,
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
+            prefork: false,
         };
 
         let rendered = format!("{config:?}");

@@ -17,6 +17,8 @@ declare(strict_types=1);
  *   stream_factory         Psr\Http\Message\StreamFactoryInterface
  *   uploaded_file_factory  Psr\Http\Message\UploadedFileFactoryInterface
  *   reset (optional)       callable run after every request
+ *   after_fork (optional)  callable run in each worker forked under
+ *                          php.prefork, to drop connections opened at boot
  *
  * The application object is reused for every request. Anything it keeps
  * between requests beyond what `reset` clears is shared by the next request;
@@ -81,11 +83,15 @@ $reset = $application['reset'] ?? null;
 if ($reset !== null && ! is_callable($reset)) {
     hamster_psr15_fail("the entry file's 'reset' must be callable");
 }
+$afterFork = $application['after_fork'] ?? null;
+if ($afterFork !== null && ! is_callable($afterFork)) {
+    hamster_psr15_fail("the entry file's 'after_fork' must be callable");
+}
 
 hamster_disable_application_stdout();
 
 $stdin = hamster_open_worker_stdin();
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout, $afterFork === null ? null : static fn () => $afterFork());
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

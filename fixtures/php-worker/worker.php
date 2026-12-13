@@ -13,7 +13,7 @@ if ($stdout === false) {
     exit(2);
 }
 
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     $kind = ord($frame[0]);
@@ -75,6 +75,9 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
                 'pid' => getmypid(),
                 'bootstrap' => $application->bootstrapCount,
                 'request' => $application->requestCount,
+                'boot_pid' => $application->bootPid,
+                'parent' => function_exists('posix_getppid') ? posix_getppid() : 0,
+                'random' => mt_rand(),
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             break;
         case '/json':
