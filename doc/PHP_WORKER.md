@@ -314,8 +314,9 @@ Application adapters (2026-09-28): besides the Laravel Octane adapter,
 `psr15_worker.php` any PSR-15 handler through an entry file. All of them share
 `adapter_support.php` (SAPI-equivalent request reconstruction, upload
 temporaries, headers Hamster owns) and `httpfoundation.php`. A response whose
-frame would exceed 8 MiB is answered `500 Response Too Large` by the adapter
-and the worker keeps serving; previously the failed write killed the worker
+frame would exceed 8 MiB (since 2026-12-13: `php.max_response_size`, see
+"Responses larger than a frame") is answered `500 Response Too Large` by the
+adapter and the worker keeps serving; previously the failed write killed the worker
 and the server answered 502. What persistent workers can and cannot run, and
 the applications verified, are in `doc/PHP_APPLICATION_COMPATIBILITY.md`.
 
@@ -404,6 +405,25 @@ Message kinds are:
   it as a protocol error and retires the generation.
 - `CLEANUP_DONE (7)`: request ID `u64`. Sent after `RESPONSE_BEFORE_CLEANUP`
   once the request's cleanup has succeeded.
+- `PART (8)` and `LAST_PART (9)`: the next slice of a `RESPONSE` or
+  `RESPONSE_BEFORE_CLEANUP` payload too large for one frame (see below).
+
+### Responses larger than a frame
+
+A worker whose encoded response is over 8 MiB sends it as `PART` frames
+followed by one `LAST_PART`. Each carries, after its kind byte, the next slice
+of the payload the single frame would have held; joined in order, the slices are
+that payload, kind byte first. No other frame may come between them. Hamster
+joins them up to the pool's `php.max_response_size` (default 512 MiB), which
+the worker learns from `HAMSTER_MAX_RESPONSE_SIZE`; going past it, a stray
+frame between parts or an empty message fails the request with `502` and
+retires the generation, because the rest of its parts are unread.
+`hamster_write_frame()` in `protocol.php` splits a large response by itself, so
+a worker script needs no change; it refuses one over the announced size, and
+the bundled adapters answer `500 Response Too Large` before it gets that far.
+The joined response is buffered whole and then sent to the client: this lifts
+the size limit, it is not streaming. The version stays 3: only a worker sends
+the new kinds, and a worker that never sends them is unchanged.
 
 ### Responding before cleanup (opt-in)
 
@@ -448,10 +468,11 @@ FrankenPHP's Octane worker orders the same steps. The worker library helpers are
 `hamster_respond_before_cleanup()`, `hamster_before_cleanup()` and
 `hamster_send_cleanup_done()` in `protocol.php`.
 
-The complete request or response is buffered in one frame. Header order and
+The complete request is buffered in one frame, and the complete response in one
+frame or, above 8 MiB, in parts joined before sending. Header order and
 duplicates are preserved, and values and bodies are binary-safe. The prototype
-accepts at most 128 headers and a 1 MiB HTTP request body. There is no streaming,
-chunking, multiplexing, or compression.
+accepts at most 128 headers and a 1 MiB HTTP request body. There is no
+streaming, multiplexing, or compression in the protocol.
 
 ## HTTP Mapping and Validation
 

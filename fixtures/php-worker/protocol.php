@@ -15,6 +15,13 @@ const HAMSTER_SHUTDOWN_ACK = 5;
 // The server keeps the worker busy in between and rejects both kinds otherwise.
 const HAMSTER_RESPONSE_BEFORE_CLEANUP = 6;
 const HAMSTER_CLEANUP_DONE = 7;
+// A response larger than one frame goes as PART frames ending in a LAST_PART.
+// Each carries the next slice of the RESPONSE payload after its kind byte;
+// the server joins the slices back into one payload, up to its
+// php.max_response_size (HAMSTER_MAX_RESPONSE_SIZE).
+const HAMSTER_PART = 8;
+const HAMSTER_LAST_PART = 9;
+const HAMSTER_PART_BYTES = HAMSTER_MAX_FRAME - 1;
 
 /** @return resource */
 function hamster_open_worker_stdin()
@@ -103,6 +110,10 @@ function hamster_read_frame($stream): ?string
 function hamster_write_frame($stream, string $payload): void
 {
     $length = strlen($payload);
+    if ($length > HAMSTER_MAX_FRAME && hamster_is_response($payload)) {
+        hamster_write_parts($stream, $payload);
+        return;
+    }
     if ($length < 1 || $length > HAMSTER_MAX_FRAME) {
         throw new RuntimeException("invalid output frame length {$length}");
     }
@@ -114,6 +125,40 @@ function hamster_write_frame($stream, string $payload): void
     // cheaper for a large frame. Rust reads the prefix on its own anyway.
     hamster_write_all($stream, pack('N', $length));
     hamster_write_all($stream, $payload);
+}
+
+function hamster_is_response(string $payload): bool
+{
+    $kind = ord($payload[0]);
+    return $kind === HAMSTER_RESPONSE || $kind === HAMSTER_RESPONSE_BEFORE_CLEANUP;
+}
+
+/** Writes a RESPONSE payload larger than one frame as PART frames. */
+function hamster_write_parts($stream, string $payload): void
+{
+    $length = strlen($payload);
+    if ($length > hamster_max_response_size()) {
+        throw new RuntimeException("response of {$length} bytes exceeds the server's limit");
+    }
+    for ($offset = 0; $offset < $length; $offset += HAMSTER_PART_BYTES) {
+        $size = min(HAMSTER_PART_BYTES, $length - $offset);
+        $kind = $offset + $size === $length ? HAMSTER_LAST_PART : HAMSTER_PART;
+        hamster_write_all($stream, pack('N', $size + 1) . chr($kind));
+        hamster_write_all($stream, substr($payload, $offset, $size));
+    }
+}
+
+/**
+ * The largest response payload the server accepts. A server that predates
+ * PART frames does not set the variable, and accepts one frame.
+ */
+function hamster_max_response_size(): int
+{
+    $configured = getenv('HAMSTER_MAX_RESPONSE_SIZE');
+    if ($configured === false || ! ctype_digit($configured)) {
+        return HAMSTER_MAX_FRAME;
+    }
+    return max(HAMSTER_MAX_FRAME, (int) $configured);
 }
 
 /** Frames this large are written as prefix and payload, without a copy. */

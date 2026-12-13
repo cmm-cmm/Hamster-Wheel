@@ -559,7 +559,7 @@ async fn protocol_php_decoder_passes_adversarial_checks() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"19 checks passed\n");
+    assert_eq!(output.stdout, b"26 checks passed\n");
 }
 
 #[tokio::test]
@@ -3750,6 +3750,66 @@ async fn startup_timeout_admits_a_bootstrap_slower_than_the_default_budget() {
     );
     let response = server.request(&close_request("/")).await;
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    server.stop().await;
+}
+
+/// A response larger than one 8 MiB protocol frame reaches the client whole,
+/// sent by the worker in parts; one past `max_response_size` fails only its
+/// own request, and the pool goes on serving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_response_larger_than_a_frame_arrives_whole_up_to_its_limit() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
+    let source = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = 1\nqueue_capacity = 8\nrequest_timeout = 30\nmax_response_size = 16777216\n",
+        toml_literal(&executable),
+        toml_literal(&script)
+    );
+    let runtime = Arc::new(
+        config::compile_str(&source, Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("config compiles"),
+    );
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+
+    const BYTES: usize = 12_000_000;
+    let response = server
+        .request(&close_request(&format!("/big?bytes={BYTES}")))
+        .await;
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response head")
+        + 4;
+    let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("content-length: {BYTES}\r\n")),
+        "{head}"
+    );
+    let body = &response[split..];
+    assert_eq!(body.len(), BYTES);
+    let pattern = b"0123456789abcdef";
+    assert!(
+        body.iter()
+            .enumerate()
+            .all(|(index, byte)| *byte == pattern[index % 16]),
+        "the parts must arrive in order and whole"
+    );
+
+    // Past the ceiling the worker refuses to send it; that generation is
+    // replaced and the next request is served.
+    let refused = server.request(&close_request("/big?bytes=20000000")).await;
+    assert!(
+        refused.starts_with(b"HTTP/1.1 502 "),
+        "{}",
+        String::from_utf8_lossy(&refused[..40])
+    );
+    wait_for_pool(pool, |snapshot| snapshot.live_workers == 1).await;
+    let small = server.request(&close_request("/big?bytes=10")).await;
+    assert!(small.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(small.ends_with(b"0123456789"));
     server.stop().await;
 }
 

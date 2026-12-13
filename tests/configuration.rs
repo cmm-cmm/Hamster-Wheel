@@ -416,6 +416,10 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "request_timeout = 3601",
         "startup_timeout = 0",
         "startup_timeout = 301",
+        // Below one frame it would refuse responses a frame already carries.
+        "max_response_size = 8388607",
+        "max_response_size = 4294967297",
+        "env = { HAMSTER_MAX_RESPONSE_SIZE = \"1\" }",
     ] {
         let source = not_found_config(&format!("{base}{field}\n"));
         assert!(matches!(
@@ -442,6 +446,14 @@ fn validates_php_pool_worker_and_queue_bounds() {
         pool.startup_timeout(),
         std::time::Duration::from_secs(5),
         "an unset startup_timeout keeps the historical READY budget"
+    );
+
+    assert_eq!(pool.max_response_size(), 512 * 1024 * 1024);
+    let source = not_found_config(&format!("{base}max_response_size = 8388608\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert_eq!(
+        runtime.php_worker().unwrap().max_response_size(),
+        8 * 1024 * 1024
     );
 
     let source = not_found_config(&format!("{base}startup_timeout = 120\n"));

@@ -34,8 +34,8 @@ use crate::{
     php_protocol::{
         MAX_HEADERS, ProtocolError, ResponseCommit, WorkerHttpVersion, WorkerRequest,
         WorkerResponse, decode_cleanup_done, decode_ready, decode_response_commit,
-        decode_shutdown_ack, encode_request_frame, encode_shutdown, read_frame, write_frame,
-        write_request_frame_tracked,
+        decode_shutdown_ack, encode_request_frame, encode_shutdown, read_frame, read_message,
+        write_frame, write_request_frame_tracked,
     },
     response_body::ResponseBody,
     transport::ConnectionInfo,
@@ -136,7 +136,7 @@ const POOL_OUTAGE_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// crash-looping pool from bouncing one job between dead generations.
 const MAX_NOT_STARTED_REDISPATCHES: u8 = 1;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PhpWorkerConfig {
     pub executable: PathBuf,
     pub script: PathBuf,
@@ -151,12 +151,38 @@ pub struct PhpWorkerConfig {
     /// reports the cleanup done, so no request reaches a generation whose
     /// cleanup has not finished.
     pub respond_before_cleanup: bool,
+    /// Largest response, in bytes, the worker may send (`php.max_response_size`).
+    /// A response larger than one frame arrives in parts; a worker that goes
+    /// past this ceiling fails its request and is replaced.
+    pub max_response_size: usize,
+}
+
+/// Default `php.max_response_size`: 512 MiB. A response larger than one
+/// protocol frame (8 MiB) is collected from parts up to this size.
+pub const DEFAULT_MAX_RESPONSE_SIZE: usize = 512 * 1024 * 1024;
+
+impl Default for PhpWorkerConfig {
+    fn default() -> Self {
+        Self {
+            executable: PathBuf::new(),
+            script: PathBuf::new(),
+            env: BTreeMap::new(),
+            respond_before_cleanup: false,
+            max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
+        }
+    }
 }
 
 /// The variable that tells a worker script it may answer before its cleanup.
 /// Set only from `php.respond_before_cleanup` and removed otherwise, so an
 /// inherited or `php.env` value cannot turn the mode on by itself.
 pub const RESPOND_BEFORE_CLEANUP_ENV: &str = "HAMSTER_RESPOND_BEFORE_CLEANUP";
+
+/// The variable that tells a worker script how large a response the pool
+/// accepts (`php.max_response_size`), so an adapter can answer 500 for a
+/// response it cannot send instead of sending it and losing its generation.
+/// Always set from the configuration; `php.env` cannot set it.
+pub const MAX_RESPONSE_SIZE_ENV: &str = "HAMSTER_MAX_RESPONSE_SIZE";
 
 /// Redacts environment values. Operators put database and cache credentials in
 /// `php.env`, so a derived `Debug` would put them in whatever log or panic
@@ -170,6 +196,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("script", &self.script)
             .field("env", &RedactedEnv(&self.env))
             .field("respond_before_cleanup", &self.respond_before_cleanup)
+            .field("max_response_size", &self.max_response_size)
             .finish()
     }
 }
@@ -593,6 +620,10 @@ impl PhpWorker {
         if self.config.respond_before_cleanup {
             command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
         }
+        command.env(
+            MAX_RESPONSE_SIZE_ENV,
+            self.config.max_response_size.to_string(),
+        );
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         // Linux has no Job Object. Without this a worker in the middle of a
@@ -847,6 +878,7 @@ impl PhpWorker {
     /// request's cleanup.
     async fn receive_response(&mut self, sent: SentRequest) -> Result<Begun, PhpWorkerError> {
         let allow_before_cleanup = self.config.respond_before_cleanup;
+        let limit = self.config.max_response_size;
         let read = {
             let WorkerSlot::Running(worker) = &mut self.inner else {
                 return Err(PhpWorkerError::Request(
@@ -855,7 +887,7 @@ impl PhpWorker {
             };
             let request_id = sent.request_id;
             let read = async {
-                let payload = read_frame(&mut worker.stdout).await?;
+                let payload = read_message(&mut worker.stdout, limit).await?;
                 let (response, commit) = decode_response_commit(&payload, allow_before_cleanup)?;
                 if response.request_id != request_id {
                     return Err(ProtocolError::Invalid(format!(
@@ -1440,6 +1472,10 @@ impl PhpWorkerPool {
 
     pub fn max_worker_age(&self) -> Option<Duration> {
         self.shared.config.max_worker_age
+    }
+
+    pub fn max_response_size(&self) -> usize {
+        self.shared.config.worker.max_response_size
     }
 
     pub fn respond_before_cleanup(&self) -> bool {
@@ -3674,6 +3710,7 @@ mod tests {
                 ("DB_PASSWORD".to_owned(), "hunter2".to_owned()),
             ]),
             respond_before_cleanup: false,
+            max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
         };
 
         let rendered = format!("{config:?}");

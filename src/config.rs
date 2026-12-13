@@ -241,6 +241,11 @@ pub const fn default_runtime_threads(cpus: usize, php_workers: usize) -> usize {
 /// a typo from asking the OS for a million threads.
 const MAX_THREADS: usize = 1024;
 
+/// `php.max_response_size` is at least one frame, so it never refuses a
+/// response that fits in one, and at most 4 GiB.
+const MIN_PHP_MAX_RESPONSE_SIZE: u64 = crate::php_protocol::MAX_FRAME_LEN as u64;
+const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
 const fn default_max_connections() -> usize {
     DEFAULT_MAX_CONNECTIONS
 }
@@ -338,6 +343,9 @@ struct RawPhpWorker {
     /// See `doc/PHP_WORKER.md`; off unless configured.
     #[serde(default)]
     respond_before_cleanup: bool,
+    /// Ceiling on one response, in bytes. A response larger than one protocol
+    /// frame arrives in parts; this bounds what Hamster will collect.
+    max_response_size: Option<u64>,
 }
 
 const fn default_php_workers() -> usize {
@@ -1056,6 +1064,7 @@ enum ValidatedHandler {
         max_worker_age: Option<Duration>,
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
+        max_response_size: usize,
     },
     Proxy {
         upstream_host: String,
@@ -1422,12 +1431,35 @@ pub(crate) fn validate_raw(
                                 "{context}.php.env name {name:?} must not contain \"=\" or NUL"
                             )));
                         }
+                        if name == crate::php_worker::MAX_RESPONSE_SIZE_ENV {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.env must not set {name}; use {context}.php.max_response_size"
+                            )));
+                        }
                         if name == crate::php_worker::RESPOND_BEFORE_CLEANUP_ENV {
                             return Err(ConfigError::Validation(format!(
                                 "{context}.php.env must not set {name}; use {context}.php.respond_before_cleanup"
                             )));
                         }
                     }
+                    let max_response_size = match php.max_response_size {
+                        None => crate::php_worker::DEFAULT_MAX_RESPONSE_SIZE,
+                        Some(size)
+                            if (MIN_PHP_MAX_RESPONSE_SIZE..=MAX_PHP_MAX_RESPONSE_SIZE)
+                                .contains(&size) =>
+                        {
+                            usize::try_from(size).map_err(|_| {
+                                ConfigError::Validation(format!(
+                                    "{context}.php.max_response_size {size} does not fit this platform"
+                                ))
+                            })?
+                        }
+                        Some(_) => {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_response_size must be between {MIN_PHP_MAX_RESPONSE_SIZE} and {MAX_PHP_MAX_RESPONSE_SIZE} bytes"
+                            )));
+                        }
+                    };
                     for (name, value) in &php.env {
                         if value.contains('\0') {
                             return Err(ConfigError::Validation(format!(
@@ -1446,6 +1478,7 @@ pub(crate) fn validate_raw(
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
+                        max_response_size,
                     }
                 }
                 "proxy" => {
@@ -1975,6 +2008,7 @@ pub(crate) fn compile_validated_from(
                     max_worker_age,
                     env,
                     respond_before_cleanup,
+                    max_response_size,
                 } => {
                     let executable = canonical_file(
                         &executable,
@@ -1996,7 +2030,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}",
                         executable.display(),
                         script.display()
                     );
@@ -2017,6 +2051,7 @@ pub(crate) fn compile_validated_from(
                                 script,
                                 env,
                                 respond_before_cleanup,
+                                max_response_size,
                             },
                             label,
                             workers,

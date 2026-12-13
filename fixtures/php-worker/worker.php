@@ -124,6 +124,13 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/big':
+            // ?bytes=N: a response of N bytes, for bodies larger than a frame.
+            parse_str($request['query'], $query);
+            $bytes = (int) ($query['bytes'] ?? 0);
+            $response['headers'] = [['content-type', 'application/octet-stream']];
+            $response['body'] = substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes);
+            break;
         case '/delay':
             $response['body'] = 'delayed';
             break;
