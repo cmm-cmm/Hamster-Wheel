@@ -3324,3 +3324,56 @@ error or an unexpected status in either run, and `/rows` returned the same
 INFERENCE: the throughput differences between the two runs are this host's
 noise; the Laravel cells, bound by PHP's own CPU time, stay near 1.0x
 FrankenPHP with or without prefork, so the option changes memory, not speed.
+
+## 2026-12-13 — Prefork pool under faults; per-request future size
+
+**Method.** `benchmarks/fault_soak_linux.sh 600`, release builds, four forked
+workers with `request_timeout = 1`, `max_requests = 300` and
+`max_worker_age = 20`. For ten minutes: `/hello` on 16 connections, one
+`/crash` every 10 s, one `/delay?ms=1500` a second (killed by the timeout), a
+forked worker killed with SIGKILL every 20 s and the prefork parent every
+60 s. Before is dev at 1ebee65 with the change below to `Handler::serve`;
+after adds the failure-history fix. Raw output:
+`benchmarks/results/prefork_fault_soak_20261213.txt`.
+
+| 10 minutes | Before | After |
+|---|---:|---:|
+| `/hello` rps | 7,040 | 17,883 |
+| `/hello` 200 / 502 | 4,224,296 / 5 | 10,729,999 / 13 |
+| 503 on any route | 257 | 0 |
+| Highest consecutive failures on a slot | 14 | 4 |
+| "no live worker" log lines | 6 | 0 |
+| Five `/hello` after the load | 503 x5, 0 workers | 200 x5 |
+| Server RSS, max | 9.2 MB | 9.0 MB |
+| Server descriptors, max | 41 | 42 |
+| Workers and socket directories left after SIGTERM | 0, 0 | 0, 0 |
+
+FACT: before, a slot's failure history was forgiven only once one generation
+had stayed READY for 15 s; with `max_requests` under load and timeouts every
+second no generation did, so the rare counted failures added up, slots
+reached the cooldown band (14 consecutive failures) and the run ended with no
+live worker and the next one two minutes away. FACT: after, history is
+forgiven 15 s after the first READY following the last counted failure; the
+highest count was 4, no slot entered the cooldown and `/hello` kept its rate.
+FACT: server RSS and descriptors stayed flat in both runs. The 502s on
+`/hello` are requests in flight on a worker that was killed.
+
+A server killed with SIGKILL left its socket directory in `/tmp` (seen once
+on this host). The directory is now held with `flock`, and the next server
+that starts a prefork pool removes this user's unlocked ones older than a
+minute; checked by killing a server, ageing its directory and starting
+another. The PHP processes of a killed server exited within two seconds.
+
+**Per-request future.** `Handler::serve` was as large as its largest branch
+(FastCGI 2,848 bytes, proxy 1,952), so every PHP request's future was
+4,712 bytes and hyper copies it as it stores and polls it. Boxing the two
+network branches makes it 3,144 bytes. Under callgrind (one worker, 5,000
+`/hello` at C1) the server ran 195.1 M instructions against 197.7 M, 1.3%
+fewer, and `memcpy` 20.7 M against 23.1 M. Boxing the whole request future
+as well added a `malloc` and saved nothing, so it was left out. An A/B with
+`cpu.sh` (three rounds, W4 prefork, 100,000 requests): C4 22,796 against
+23,517 rps for the build before, C32 36,021 against 36,251. INFERENCE: no
+throughput change outside this host's noise; the server's ~54 µs of CPU per
+request is mostly kernel time (sockets, pipes, context switches between
+processes), so the hello W4 C4 cell stays near 1.45-1.48x FrankenPHP and the
+Laravel cells near 1.0x, where PHP itself spends 1.4-1.7 ms per request.

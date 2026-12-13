@@ -226,15 +226,21 @@ impl Handler {
             Self::PhpWorker { pool } => Ok(pool
                 .serve_http(request, connection, body_read_timeout)
                 .await),
+            // Boxed: these two futures are several times the size of the PHP
+            // worker's, and every request's future is as large as the largest
+            // branch, so leaving them inline makes each PHP or static request
+            // copy kilobytes it never uses as hyper moves the future.
             Self::Proxy { upstream } => {
-                Ok(crate::proxy::serve(upstream, request, connection).await)
+                Ok(Box::pin(crate::proxy::serve(upstream, request, connection)).await)
             }
-            Self::FastCgi { backend, access } => {
-                Ok(
-                    crate::fastcgi::serve(backend, access, request, connection, body_read_timeout)
-                        .await,
-                )
-            }
+            Self::FastCgi { backend, access } => Ok(Box::pin(crate::fastcgi::serve(
+                backend,
+                access,
+                request,
+                connection,
+                body_read_timeout,
+            ))
+            .await),
             #[cfg(test)]
             Self::TransportEcho => Ok(transport_response(connection)),
             #[cfg(test)]

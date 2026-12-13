@@ -56,7 +56,7 @@ pub(crate) struct Zygote {
     config: PhpWorkerConfig,
     label: Arc<str>,
     /// Holds the sockets the forked workers connect to; made by [`Self::start`].
-    directory: OnceLock<PathBuf>,
+    directory: OnceLock<SocketDirectory>,
     next_socket: AtomicU64,
     parent: Mutex<Option<Parent>>,
 }
@@ -103,7 +103,7 @@ impl Zygote {
                 format!("cannot create a directory for worker sockets: {error}")
             })?;
             if let Err(directory) = self.directory.set(directory) {
-                let _ = std::fs::remove_dir(directory);
+                let _ = std::fs::remove_dir(&directory.path);
             }
         }
         let mut slot = self.parent.lock().await;
@@ -124,7 +124,7 @@ impl Zygote {
             .directory
             .get()
             .ok_or_else(|| "the prefork parent was not started".to_owned())?;
-        let socket = directory.join(format!(
+        let socket = directory.path.join(format!(
             "w{}.sock",
             self.next_socket.fetch_add(1, Ordering::Relaxed)
         ));
@@ -328,7 +328,7 @@ impl Zygote {
 impl Drop for Zygote {
     fn drop(&mut self) {
         if let Some(directory) = self.directory.get() {
-            let _ = std::fs::remove_dir_all(directory);
+            let _ = std::fs::remove_dir_all(&directory.path);
         }
     }
 }
@@ -341,27 +341,120 @@ impl Drop for RemoveOnDrop<'_> {
     }
 }
 
+/// The directory a pool's worker sockets are made in.
+///
+/// It stays locked (`flock`) for as long as the pool holds it. A server that
+/// was killed cannot remove its directory, but the kernel drops its lock, so
+/// the next server to start can tell an abandoned directory from a live one,
+/// also one that belongs to a server in another PID namespace sharing `/tmp`,
+/// which its process ID could not show.
+struct SocketDirectory {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+/// Prefix of every socket directory, followed by the server's process ID.
+const DIRECTORY_PREFIX: &str = "hamster-prefork-";
+/// An unlocked directory younger than this is left alone: another server may
+/// have just made it and not locked it yet.
+const ABANDONED_AFTER: Duration = Duration::from_secs(60);
+
 /// A fresh directory that only this user can enter, for the pool's sockets.
-fn private_directory() -> io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+/// The first one a process makes also clears the directories that killed
+/// servers left behind.
+fn private_directory() -> io::Result<SocketDirectory> {
+    static CLEARED: std::sync::Once = std::sync::Once::new();
     let base = std::env::temp_dir();
+    CLEARED.call_once(|| remove_abandoned_directories(&base, ABANDONED_AFTER));
+    private_directory_in(&base)
+}
+
+fn private_directory_in(base: &Path) -> io::Result<SocketDirectory> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos());
     let mut last_error = None;
     for _ in 0..16 {
-        let directory = base.join(format!(
-            "hamster-prefork-{}-{}-{nanos:08x}",
+        let path = base.join(format!(
+            "{DIRECTORY_PREFIX}{}-{}-{nanos:08x}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
-            Ok(()) => return Ok(directory),
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {
+                let lock = match lock_directory(&path) {
+                    Ok(Some(lock)) => lock,
+                    Ok(None) => {
+                        let _ = std::fs::remove_dir(&path);
+                        return Err(io::Error::other(
+                            "a new socket directory was already locked",
+                        ));
+                    }
+                    Err(error) => {
+                        let _ = std::fs::remove_dir(&path);
+                        return Err(error);
+                    }
+                };
+                return Ok(SocketDirectory { path, _lock: lock });
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last_error = Some(error),
             Err(error) => return Err(error),
         }
     }
     Err(last_error.unwrap_or_else(|| io::Error::other("no free socket directory name")))
+}
+
+/// Takes the directory's lock without waiting: `None` when a live server
+/// holds it.
+fn lock_directory(path: &Path) -> io::Result<Option<std::fs::File>> {
+    let directory = std::fs::File::open(path)?;
+    // SAFETY: a valid open descriptor and two flag bits.
+    if unsafe { flock(directory.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+        return Ok(Some(directory));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(EWOULDBLOCK) {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
+/// Removes socket directories under `base` that this user owns, that no live
+/// server holds locked and that are at least `min_age` old. Anything that is
+/// not such a directory (a file, a link, another user's directory) is left
+/// alone, and so is every error: this is housekeeping, not a start condition.
+fn remove_abandoned_directories(base: &Path, min_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    // SAFETY: takes no arguments and cannot fail.
+    let user = unsafe { geteuid() };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.as_bytes().starts_with(DIRECTORY_PREFIX.as_bytes()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() || std::os::unix::fs::MetadataExt::uid(&metadata) != user {
+            continue;
+        }
+        let old_enough = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= min_age);
+        if !old_enough {
+            continue;
+        }
+        if let Ok(Some(_lock)) = lock_directory(&path) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
@@ -377,9 +470,15 @@ struct PollFd {
     revents: c_short,
 }
 
+const LOCK_EX: c_int = 2;
+const LOCK_NB: c_int = 4;
+const EWOULDBLOCK: i32 = 11;
+
 unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
+    fn flock(fd: c_int, operation: c_int) -> c_int;
+    fn geteuid() -> u32;
 }
 
 /// A worker Hamster did not spawn itself, watched through a pidfd. The
@@ -488,12 +587,81 @@ mod tests {
     fn each_pool_gets_its_own_private_directory() {
         let first = private_directory().expect("first");
         let second = private_directory().expect("second");
-        assert_ne!(first, second);
+        assert_ne!(first.path, second.path);
         let mode = std::os::unix::fs::PermissionsExt::mode(
-            &std::fs::metadata(&first).expect("metadata").permissions(),
+            &std::fs::metadata(&first.path)
+                .expect("metadata")
+                .permissions(),
         );
         assert_eq!(mode & 0o777, 0o700);
-        std::fs::remove_dir(first).expect("remove");
-        std::fs::remove_dir(second).expect("remove");
+        std::fs::remove_dir(&first.path).expect("remove");
+        std::fs::remove_dir(&second.path).expect("remove");
+    }
+
+    fn scratch_base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "hamster-abandoned-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).expect("scratch base");
+        base
+    }
+
+    fn age(path: &Path, by: Duration) {
+        let then = std::time::SystemTime::now() - by;
+        std::fs::File::open(path)
+            .expect("open directory")
+            .set_modified(then)
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn a_directory_left_by_a_killed_server_is_removed_and_a_live_one_kept() {
+        let base = scratch_base("kept-removed");
+        // Left by a server that was killed: unlocked, old, with a socket file
+        // still in it.
+        let abandoned = base.join(format!("{DIRECTORY_PREFIX}999999-0-00000000"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&abandoned)
+            .expect("abandoned");
+        std::fs::write(abandoned.join("w0.sock"), b"").expect("leftover");
+        age(&abandoned, Duration::from_secs(3600));
+        // A live pool's directory, just as old.
+        let live = private_directory_in(&base).expect("live");
+        age(&live.path, Duration::from_secs(3600));
+        // Unlocked but new: another server may be about to lock it.
+        let young = base.join(format!("{DIRECTORY_PREFIX}999998-0-00000000"));
+        std::fs::create_dir(&young).expect("young");
+        // Not a directory, and not ours to judge.
+        let file = base.join(format!("{DIRECTORY_PREFIX}file"));
+        std::fs::write(&file, b"x").expect("file");
+        let link = base.join(format!("{DIRECTORY_PREFIX}link"));
+        std::os::unix::fs::symlink(&abandoned, &link).expect("link");
+
+        remove_abandoned_directories(&base, Duration::from_secs(60));
+
+        assert!(!abandoned.exists(), "the abandoned directory is removed");
+        assert!(live.path.is_dir(), "a locked directory is kept");
+        assert!(young.is_dir(), "a new directory is kept");
+        assert!(file.is_file(), "a file is not touched");
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "a link is not touched"
+        );
+        drop(live);
+        std::fs::remove_dir_all(&base).expect("clean up");
+    }
+
+    #[test]
+    fn a_directory_is_locked_while_its_pool_holds_it_and_free_after() {
+        let base = scratch_base("lock");
+        let directory = private_directory_in(&base).expect("directory");
+        assert!(lock_directory(&directory.path).expect("try").is_none());
+        let path = directory.path.clone();
+        drop(directory);
+        assert!(lock_directory(&path).expect("try").is_some());
+        std::fs::remove_dir_all(&base).expect("clean up");
     }
 }
