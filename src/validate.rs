@@ -150,6 +150,13 @@ pub fn report(config: &RuntimeConfig) -> String {
         );
     }
 
+    if let Some(redirect) = config.router().cleartext_redirect() {
+        let _ = writeln!(out, "redirect_cleartext={}", redirect.description());
+    }
+    for (label, target) in config.redirects() {
+        let _ = writeln!(out, "redirect={} {}", single_line(label), target);
+    }
+
     // What validation did not do. Stating it is the difference between a
     // report an operator can rely on and one that invites a wrong conclusion.
     out.push_str("not_checked=listener_bind,log_write,worker_startup,backend_reachability\n");

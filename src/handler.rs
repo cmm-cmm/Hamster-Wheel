@@ -4,7 +4,7 @@ use bytes::Bytes;
 use hyper::{
     Request, Response, StatusCode,
     body::Incoming,
-    header::{CONTENT_TYPE, HeaderValue, SERVER},
+    header::{CONTENT_TYPE, HeaderName, HeaderValue, SERVER},
 };
 
 #[cfg(test)]
@@ -12,9 +12,12 @@ use crate::body_budget::BodyBudget;
 use crate::{
     access::AccessPolicy, compression::Compression, config::SERVER_NAME,
     content_coding::Precompressed, fastcgi::FastCgiBackend, php_worker::PhpWorkerPool,
-    proxy::Upstream, response_body::ResponseBody, static_files, static_files::StaticIo,
-    transport::ConnectionInfo,
+    proxy::Upstream, redirect::Redirect, response_body::ResponseBody, static_files,
+    static_files::StaticIo, transport::ConnectionInfo,
 };
+
+/// Response headers a location sets (`headers` in its configuration).
+pub(crate) type LocationHeaders = Arc<[(HeaderName, HeaderValue)]>;
 
 pub(crate) type HandlerResponse = Response<ResponseBody>;
 
@@ -25,6 +28,7 @@ pub enum HandlerKind {
     PhpWorker,
     Proxy,
     FastCgi,
+    Redirect,
     #[cfg(test)]
     TransportEcho,
     #[cfg(test)]
@@ -56,10 +60,17 @@ pub enum Handler {
         backend: Arc<FastCgiBackend>,
         access: Arc<AccessPolicy>,
     },
+    Redirect(Arc<Redirect>),
     /// Any handler above, with runtime compression (doc/COMPRESSION.md).
     Compressed {
         inner: Box<Handler>,
         compression: Compression,
+    },
+    /// Any handler above, with the location's own response headers set on
+    /// every response it gives.
+    WithHeaders {
+        inner: Box<Handler>,
+        headers: LocationHeaders,
     },
     #[cfg(test)]
     TransportEcho,
@@ -146,7 +157,9 @@ impl Handler {
 
     pub(crate) fn is_filesystem(&self) -> bool {
         match self {
-            Self::Compressed { inner, .. } => inner.is_filesystem(),
+            Self::Compressed { inner, .. } | Self::WithHeaders { inner, .. } => {
+                inner.is_filesystem()
+            }
             handler => matches!(handler, Self::Static { .. } | Self::FastCgi { .. }),
         }
     }
@@ -157,6 +170,19 @@ impl Handler {
             inner: Box::new(inner),
             compression,
         }
+    }
+
+    /// Wraps `inner` so every response carries `headers`, replacing any
+    /// value the handler or application set.
+    pub fn with_headers(inner: Self, headers: LocationHeaders) -> Self {
+        Self::WithHeaders {
+            inner: Box::new(inner),
+            headers,
+        }
+    }
+
+    pub fn redirect(redirect: Redirect) -> Self {
+        Self::Redirect(Arc::new(redirect))
     }
 
     #[cfg(test)]
@@ -179,7 +205,8 @@ impl Handler {
 
     pub fn kind(&self) -> HandlerKind {
         match self {
-            Self::Compressed { inner, .. } => inner.kind(),
+            Self::Compressed { inner, .. } | Self::WithHeaders { inner, .. } => inner.kind(),
+            Self::Redirect(_) => HandlerKind::Redirect,
             Self::Static { .. } => HandlerKind::Static,
             Self::Simple { .. } => HandlerKind::Simple,
             Self::PhpWorker { .. } => HandlerKind::PhpWorker,
@@ -217,6 +244,16 @@ impl Handler {
                 .await
             }
             Self::Simple { status, body } => Ok(simple_response(*status, body)),
+            Self::Redirect(redirect) => Ok(redirect.respond(&request)),
+            Self::WithHeaders { inner, headers } => {
+                let mut response =
+                    Box::pin(inner.serve(request, connection, body_read_timeout)).await?;
+                let target = response.headers_mut();
+                for (name, value) in headers.iter() {
+                    target.insert(name.clone(), value.clone());
+                }
+                Ok(response)
+            }
             Self::Compressed { inner, compression } => {
                 let negotiated = compression.negotiate(request.method(), request.headers());
                 let response =
@@ -279,7 +316,10 @@ impl Handler {
             Self::PhpWorker { .. } => simple_response(StatusCode::OK, "PHP Worker"),
             Self::Proxy { .. } => simple_response(StatusCode::OK, "Proxy"),
             Self::FastCgi { .. } => simple_response(StatusCode::OK, "FastCGI"),
-            Self::Compressed { inner, .. } => inner.profiling_response(),
+            Self::Compressed { inner, .. } | Self::WithHeaders { inner, .. } => {
+                inner.profiling_response()
+            }
+            Self::Redirect(_) => simple_response(StatusCode::PERMANENT_REDIRECT, "Redirect"),
             #[cfg(test)]
             Self::TransportEcho => simple_response(StatusCode::OK, "Transport Echo"),
             #[cfg(test)]

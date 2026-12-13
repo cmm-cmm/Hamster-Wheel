@@ -29,6 +29,7 @@ listen = "0.0.0.0:80"
 [server.tls]                          # doc/TLS_V1.md
 listen = "0.0.0.0:443"
 http2 = true
+redirect_cleartext = true             # port 80 answers 308 to https://
 [[server.tls.certificates]]
 cert = "/etc/hamster-wheel/tls/site.pem"
 key = "/etc/hamster-wheel/tls/site.key"
@@ -187,7 +188,10 @@ Hamster does not trust `X-Forwarded-For` or `X-Forwarded-Proto` from clients.
 PHP sees the load balancer's address as `REMOTE_ADDR` and receives the
 forwarded headers as ordinary request headers, so configure the application's
 own trusted-proxy setting (Laravel's `TrustProxies`, for example) for the
-balancer's addresses. Set `trust_incoming = true` in `[server.request_id]` only
+balancer's addresses. When the balancer terminates TLS and forwards
+cleartext, leave `redirect_cleartext` off and let the balancer redirect: Hamster
+cannot tell a forwarded HTTPS request from a plain one, so it would redirect
+every request. Set `trust_incoming = true` in `[server.request_id]` only
 when the balancer sets the header itself.
 
 ## Checklist
@@ -196,6 +200,8 @@ when the balancer sets the header itself.
 - [ ] The admin listener is on loopback or a management network.
 - [ ] Log paths are writable by the service user, and rotation is set.
 - [ ] `/ready` is wired to the load balancer or orchestrator.
+- [ ] Cleartext goes to HTTPS: `redirect_cleartext = true`, or the balancer
+      redirects (see above).
 - [ ] `docker stop -t` or `TimeoutStopSec` covers the slowest request.
 - [ ] `max_body_memory`, `max_connections` and the PHP `workers` and
       `queue_capacity` fit the machine's memory.

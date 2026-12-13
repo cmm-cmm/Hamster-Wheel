@@ -1629,3 +1629,149 @@ fn rejects_unusable_server_log_and_request_id_values() {
         assert!(error.contains(expected), "{section}: {error}");
     }
 }
+
+fn location_config(location: &str) -> String {
+    format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\n{location}\n"
+    )
+}
+
+#[test]
+fn rejects_unusable_redirect_and_location_header_values() {
+    for (location, expected) in [
+        (
+            "handler = \"redirect\"",
+            "locations[0].redirect is required for handler \"redirect\"",
+        ),
+        (
+            "handler = \"redirect\"\n[hosts.locations.redirect]\nto = \"https://{host}\"\nstatus = 200",
+            "locations[0].redirect.status 200 is not a redirect",
+        ),
+        (
+            "handler = \"redirect\"\n[hosts.locations.redirect]\nto = \"//evil.example\"",
+            "must start with https://, http:// or a single /",
+        ),
+        (
+            "handler = \"redirect\"\ncompress = [\"gzip\"]\n[hosts.locations.redirect]\nto = \"/\"",
+            "compress is not valid for handler \"redirect\"",
+        ),
+        (
+            "handler = \"redirect\"\nroot = \"public\"\n[hosts.locations.redirect]\nto = \"/\"",
+            "root is not valid for handler \"redirect\"",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.redirect]\nto = \"/\"",
+            "redirect is not valid for handler \"not_found\"",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]",
+            "headers lists no header",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]\nContent-Length = \"1\"",
+            "\"Content-Length\" is a header the server itself manages",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]\nVary = \"Cookie\"",
+            "\"Vary\" is a header the server itself manages",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]\n\"Bad Name\" = \"x\"",
+            "\"Bad Name\" is not a header name",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]\nX-A = \"1\"\nx-a = \"2\"",
+            "names \"x-a\" twice",
+        ),
+        (
+            "handler = \"not_found\"\n[hosts.locations.headers]\nX-A = \"line\\nbreak\"",
+            "headers.X-A: the value must be visible ASCII",
+        ),
+    ] {
+        let message = validation_message(&location_config(location));
+        assert!(message.contains(expected), "{location}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn redirect_cleartext_sends_known_hosts_to_https_and_nothing_else() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    let certificates = certificate_table("site", "[\"localhost\"]", "");
+    let runtime = config::compile_str(
+        &tls_config(
+            Some("127.0.0.1:8080"),
+            "redirect_cleartext = true",
+            &certificates,
+        ),
+        &directory.path,
+    )
+    .expect("redirect_cleartext with a cleartext listener should compile");
+    let server = TestServer::start(runtime).await;
+
+    let moved = server
+        .request("GET /a/b?x=1 HTTP/1.1\r\nHost: LocalHost:8080\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(
+        moved.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"),
+        "{moved}"
+    );
+    assert!(
+        moved.contains("\r\nlocation: https://localhost:8443/a/b?x=1\r\n"),
+        "the TLS port is not 443, so the Location names it: {moved}"
+    );
+    // Routing still decides which hosts exist and what is malformed.
+    let unknown = server
+        .request("GET / HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
+    assert!(
+        !unknown.to_ascii_lowercase().contains("location:"),
+        "{unknown}"
+    );
+    let malformed = server
+        .request("GET / HTTP/1.1\r\nHost: bad host\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(malformed.starts_with("HTTP/1.1 400 "), "{malformed}");
+    server.stop().await;
+}
+
+#[test]
+fn rejects_redirects_that_cannot_work_with_tls() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    let certificates = certificate_table("site", "[\"localhost\"]", "");
+    let without_listener = validation_message_in(
+        &tls_config(None, "redirect_cleartext = true", &certificates),
+        &directory.path,
+    );
+    assert!(
+        without_listener.contains("server.tls.redirect_cleartext needs server.listen"),
+        "{without_listener}"
+    );
+    // A location that sends every path to HTTPS on the same host would
+    // answer HTTPS requests with themselves, because both listeners route
+    // through the same hosts.
+    let looping = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n[server.tls]\nlisten = \"127.0.0.1:8443\"\n\
+         {certificates}\n[[hosts]]\nname = \"localhost\"\n[[hosts.locations]]\npath = \"/\"\n\
+         handler = \"redirect\"\n[hosts.locations.redirect]\nto = \"https://{{host}}:8443\"\n"
+    );
+    let message = validation_message_in(&looping, &directory.path);
+    assert!(
+        message.contains("would also answer HTTPS requests")
+            && message.contains("server.tls.redirect_cleartext"),
+        "{message}"
+    );
+    // The same target to another port, or without the path, is not a loop.
+    let elsewhere = looping.replace("{host}:8443", "{host}:9443");
+    config::compile_str(&elsewhere, &directory.path).expect("another port is not a loop");
+}
+
+fn validation_message_in(source: &str, directory: &Path) -> String {
+    match config::compile_str(source, directory) {
+        Err(ConfigError::Validation(message)) => message,
+        Err(other) => panic!("expected a validation error, got {other}"),
+        Ok(_) => panic!("expected a validation error, the configuration compiled"),
+    }
+}

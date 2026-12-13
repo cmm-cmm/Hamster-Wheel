@@ -168,6 +168,66 @@ max_response_size = 536870912
 HAMSTER_LARAVEL_PATH = "www/pms"
 ```
 
+A `redirect` location answers every request with a redirect, on both
+listeners. The usual uses are a moved path and a `[[hosts]]` block for a
+domain that moved:
+
+```toml
+[[hosts]]
+name = "old.example"
+
+[[hosts.locations]]
+path = "/"
+handler = "redirect"
+
+[hosts.locations.redirect]
+to = "https://{host}"     # required; here https://new.example would also do
+status = 308              # 301, 302, 303, 307 or 308 (default)
+keep_path = true          # default: append the request's path and query
+```
+
+To send cleartext HTTP to HTTPS on this server, use
+`server.tls.redirect_cleartext` (below), not a location: both listeners route
+through the same hosts and locations, so a location that redirects every path
+to the same host over HTTPS would also answer the HTTPS requests, each with a
+redirect to itself. With `[server.tls]` present, validation refuses a
+`redirect` whose `to` is `https://{host}`, or `https://{host}:<the TLS
+port>`, with `keep_path`, and names `redirect_cleartext` instead.
+
+`to` is `https://` or `http://` with a host, or a path starting with a single
+`/`; anything else, including a protocol-relative `//host`, is refused.
+`{host}` may appear once, as the host of an absolute target, and is replaced
+by the request's host name, lowercased and without its port. It is safe to
+reflect: routing has already matched that name against the host's `name` and
+`aliases`, and a request for any other host is a 404 that never reaches this
+handler. With `keep_path` the whole request path, this location's prefix
+included, and its query are appended, so `to` may not carry a query or
+fragment of its own; a trailing `/` on `to` is dropped so the path is not
+doubled. `root`, `php`, `proxy`, `fastcgi`, `compress` and `precompressed` are
+refused on a redirect location. 308 and 307 keep a POST a POST; 301 and 302
+let clients turn it into a GET. `--validate` prints one
+`redirect=<host><path> <status> <to>` line per location.
+
+Any location may set response headers:
+
+```toml
+[hosts.locations.headers]
+Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+X-Content-Type-Options = "nosniff"
+Cache-Control = "public, max-age=86400"
+```
+
+Each is set on every response the location gives, its own 404s and
+errors included, after compression, and replaces a value the handler or the
+application set (a `Server` entry replaces Hamster's). Headers the server
+manages are refused: `Connection`, `Content-Encoding`, `Content-Length`,
+`Content-Range`, `Date`, `Keep-Alive`, `Location`, `Proxy-Connection`, `TE`,
+`Trailer`, `Transfer-Encoding`, `Upgrade` and `Vary`. So are an empty table,
+a name given twice in different case, and a value that is not visible ASCII,
+spaces or tabs. A request that matches no location, or a host-wide
+`deny_paths`/`deny_names` 404, does not carry them. Both `redirect` and
+`headers` may change on reload.
+
 A reverse-proxy location forwards to one HTTP/1.1 upstream. Only `upstream`
 is required; the other fields show their defaults:
 
@@ -273,7 +333,21 @@ default = true                # at most one; used for no or unknown SNI
 ```
 
 `server.listen` becomes optional when `[server.tls]` is present, so a server
-can be HTTPS-only; with neither, validation fails. Both listeners serve every
+can be HTTPS-only; with neither, validation fails.
+
+`redirect_cleartext = true` in `[server.tls]` answers every cleartext request
+to a configured host with `308 Permanent Redirect` to the same host over HTTPS:
+`https://<host><path and query>`, with `:<port>` after the host when the TLS
+listener's port is not 443. The host is the routed one, lowercased and without
+the cleartext port. Routing runs first, so an unknown host still gets 404, a
+malformed one 400 and a path traversal 403, and no `Location` ever names a
+host this server does not serve; a path a location denies is redirected, and
+HTTPS denies it. It needs `server.listen` (validation says so otherwise),
+defaults to `false`, and a reload may turn it on or off. `--validate` prints
+`redirect_cleartext=308 https://{host}:<port> +path` when it is on. Requests
+that arrive over HTTPS are served as usual. Behind a load balancer that
+terminates TLS and forwards cleartext, leave it off: every request would
+arrive as cleartext and be redirected forever. Both listeners serve every
 host and share `max_connections`, the HTTP limits and the router. A TLS
 connection that has not finished its handshake occupies a connection slot, and
 `handshake_timeout` is a total deadline from accept, not an inactivity timer.

@@ -12,7 +12,7 @@ use crate::{
     handler::{HandlerResponse, simple_response},
     static_files::{PathError, decode_segments},
     tls::CertificateScope,
-    transport::ConnectionInfo,
+    transport::{ConnectionInfo, Scheme},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +166,9 @@ impl VirtualHost {
 
 pub struct HostRouter {
     hosts: Vec<VirtualHost>,
+    /// Answers every cleartext request to a configured host with a redirect
+    /// to HTTPS instead of routing it (`server.tls.redirect_cleartext`).
+    cleartext_redirect: Option<Arc<crate::redirect::Redirect>>,
 }
 
 impl HostRouter {
@@ -180,7 +183,10 @@ impl HostRouter {
                 ));
             }
         }
-        Ok(Self { hosts })
+        Ok(Self {
+            hosts,
+            cleartext_redirect: None,
+        })
     }
 
     pub fn default_static(document_root: Arc<PathBuf>) -> Result<Self, RouterBuildError> {
@@ -195,6 +201,18 @@ impl HostRouter {
             VirtualHost::new("localhost", Arc::clone(&locations))?,
             VirtualHost::new("127.0.0.1", locations)?,
         ])
+    }
+
+    pub(crate) fn with_cleartext_redirect(
+        mut self,
+        redirect: Option<Arc<crate::redirect::Redirect>>,
+    ) -> Self {
+        self.cleartext_redirect = redirect;
+        self
+    }
+
+    pub(crate) fn cleartext_redirect(&self) -> Option<&crate::redirect::Redirect> {
+        self.cleartext_redirect.as_deref()
     }
 
     pub fn find_host(&self, headers: &HeaderMap) -> Result<&LocationRouter, RouteError> {
@@ -221,7 +239,20 @@ impl HostRouter {
         body_read_timeout: Duration,
         scope: Option<&CertificateScope>,
     ) -> Result<HandlerResponse, std::convert::Infallible> {
-        let handler = match self.route_request(&mut request, scope) {
+        let routed = self.route_request(&mut request, scope);
+        if connection.scheme() == Scheme::Http
+            && let Some(redirect) = &self.cleartext_redirect
+        {
+            // Only after routing accepted the host, so an unknown or malformed
+            // host is refused exactly as it would be over HTTPS, and the
+            // Location never names a host this server does not serve. A
+            // location that denies the path still redirects: HTTPS denies it.
+            return Ok(match routed {
+                Ok(_) | Err(RouteError::Denied) => redirect.respond(&request),
+                Err(error) => simple_response(error.status(), error.message()),
+            });
+        }
+        let handler = match routed {
             Ok(handler) => handler,
             Err(error) => return Ok(simple_response(error.status(), error.message())),
         };
@@ -327,6 +358,11 @@ fn request_hostname(headers: &HeaderMap) -> Result<&str, RouteError> {
 
 fn parse_host(value: &HeaderValue) -> Result<&str, RouteError> {
     let authority = value.to_str().map_err(|_| RouteError::InvalidHost)?;
+    parse_authority(authority)
+}
+
+/// The host name of an authority that routing has accepted, without its port.
+pub(crate) fn hostname_of(authority: &str) -> Result<&str, RouteError> {
     parse_authority(authority)
 }
 
