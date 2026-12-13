@@ -507,6 +507,18 @@ const UPSTREAM_SERIES: &[(&str, &str, &str, UpstreamPick)] = &[
         "counter",
         |snapshot| snapshot.websocket_upgrades,
     ),
+    (
+        "hamster_proxy_failovers_total",
+        "Requests moved to another upstream after a connect failure",
+        "counter",
+        |snapshot| snapshot.failovers,
+    ),
+    (
+        "hamster_proxy_upstream_down",
+        "1 while the upstream is skipped after a connect failure",
+        "gauge",
+        |snapshot| u64::from(snapshot.down),
+    ),
 ];
 
 type FastCgiPick = fn(&crate::fastcgi::FastCgiSnapshot) -> u64;

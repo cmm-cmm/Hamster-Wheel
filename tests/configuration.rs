@@ -1948,3 +1948,76 @@ fn client_certificates_beside_plain_http_need_a_redirect_or_an_explicit_opt_in()
         );
     }
 }
+
+#[test]
+fn several_upstreams_compile_into_one_labelled_member_each() {
+    let runtime = config::compile_str(
+        &proxy_config(
+            "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]\nfail_timeout = 30",
+        ),
+        Path::new("."),
+    )
+    .expect("two upstreams compile");
+    let labels: Vec<_> = runtime
+        .upstreams()
+        .iter()
+        .map(|upstream| (upstream.label().to_owned(), upstream.address().port()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("localhost/api[0]".to_owned(), 3000),
+            ("localhost/api[1]".to_owned(), 3001)
+        ]
+    );
+    // One entry in `upstreams` keeps the location's own label.
+    let one = config::compile_str(
+        &proxy_config("upstreams = [\"http://127.0.0.1:3000\"]"),
+        Path::new("."),
+    )
+    .expect("one upstream in a list compiles");
+    assert_eq!(one.upstreams()[0].label(), "localhost/api");
+}
+
+#[test]
+fn rejects_inconsistent_upstream_lists() {
+    let many = (0..17)
+        .map(|index| format!("\"http://127.0.0.1:{}\"", 3000 + index))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (proxy, expected) in [
+        (
+            "upstream = \"http://127.0.0.1:3000\"\nupstreams = [\"http://127.0.0.1:3001\"]",
+            "sets both upstream and upstreams",
+        ),
+        ("preserve_host = true", "needs upstream or upstreams"),
+        ("upstreams = []", "must list between 1 and 16 upstreams"),
+        (
+            &format!("upstreams = [{many}]"),
+            "must list between 1 and 16 upstreams",
+        ),
+        (
+            "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3000\"]",
+            "upstreams[1] \"http://127.0.0.1:3000\" is listed twice",
+        ),
+        (
+            "upstreams = [\"http://127.0.0.1:3000\", \"https://127.0.0.1:3001\"]",
+            "upstreams[1] \"https://127.0.0.1:3001\" uses https",
+        ),
+        (
+            "upstream = \"http://127.0.0.1:3000\"\nfail_timeout = 5",
+            "fail_timeout is set but there is only one upstream",
+        ),
+        (
+            "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]\nfail_timeout = 0",
+            "fail_timeout must be between 1 and 3600 seconds",
+        ),
+        (
+            "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]\nfail_timeout = 3601",
+            "fail_timeout must be between 1 and 3600 seconds",
+        ),
+    ] {
+        let message = validation_message(&proxy_config(proxy));
+        assert!(message.contains(expected), "{proxy}: {message}");
+    }
+}

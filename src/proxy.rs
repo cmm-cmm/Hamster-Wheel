@@ -1,9 +1,12 @@
-//! Reverse proxy v1: one HTTP/1.1 upstream endpoint per `proxy` location.
+//! Reverse proxy v1: HTTP/1.1 upstream endpoints per `proxy` location.
 //!
-//! The design is deliberately concrete. A location owns one `Arc<Upstream>`;
-//! the upstream owns its resolved address, its timeouts, a small stack of idle
-//! connections and its counters. There is no backend trait, no registry and no
-//! load balancer.
+//! The design is deliberately concrete. A location owns one
+//! `Arc<UpstreamGroup>` of one or more `Arc<Upstream>`; each upstream owns its
+//! resolved address, its timeouts, a small stack of idle connections and its
+//! counters. A group takes its members in turn and moves a request to the
+//! next member only when a connection could not be opened, which is before
+//! any byte of the request was sent. There is no backend trait, no registry
+//! and no active health check.
 //!
 //! Ownership of one exchange:
 //!
@@ -133,6 +136,12 @@ pub struct UpstreamSnapshot {
     pub upstream_failures: u64,
     /// WebSocket upgrades the upstream accepted and Hamster relayed.
     pub websocket_upgrades: u64,
+    /// Requests moved to another member of the group after a connection to
+    /// this one could not be opened.
+    pub failovers: u64,
+    /// Skipped by its group until `fail_timeout` after its last connect
+    /// failure, unless every member is.
+    pub down: bool,
 }
 
 #[derive(Default)]
@@ -145,6 +154,7 @@ struct Counters {
     upstream_timeouts: AtomicU64,
     upstream_failures: AtomicU64,
     websocket_upgrades: AtomicU64,
+    failovers: AtomicU64,
 }
 
 pub struct Upstream {
@@ -155,6 +165,9 @@ pub struct Upstream {
     counters: Counters,
     started: std::time::Instant,
     next_notice_ms: AtomicU64,
+    /// Milliseconds since `started` until which the group skips this member;
+    /// 0 while it is up.
+    down_until_ms: AtomicU64,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -177,6 +190,7 @@ impl Upstream {
             counters: Counters::default(),
             started: std::time::Instant::now(),
             next_notice_ms: AtomicU64::new(0),
+            down_until_ms: AtomicU64::new(0),
             #[cfg(test)]
             faults: Arc::default(),
         })
@@ -202,6 +216,28 @@ impl Upstream {
             upstream_timeouts: counters.upstream_timeouts.load(Ordering::Relaxed),
             upstream_failures: counters.upstream_failures.load(Ordering::Relaxed),
             websocket_upgrades: counters.websocket_upgrades.load(Ordering::Relaxed),
+            failovers: counters.failovers.load(Ordering::Relaxed),
+            down: self.is_down(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn is_down(&self) -> bool {
+        self.down_until_ms.load(Ordering::Relaxed) > self.elapsed_ms()
+    }
+
+    fn mark_down(&self, period: Duration) {
+        let period = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+        self.down_until_ms
+            .store(self.elapsed_ms().saturating_add(period), Ordering::Relaxed);
+    }
+
+    fn mark_up(&self) {
+        if self.down_until_ms.load(Ordering::Relaxed) != 0 {
+            self.down_until_ms.store(0, Ordering::Relaxed);
         }
     }
 
@@ -360,6 +396,117 @@ impl fmt::Display for ConnectFailure {
             Self::Io(error) => write!(formatter, "connect failed: {error}"),
             Self::Handshake(error) => write!(formatter, "handshake failed: {error}"),
         }
+    }
+}
+
+/// Most members a proxy location may list.
+pub const MAX_UPSTREAMS: usize = 16;
+/// How long a member that refused or timed out a connection is skipped.
+pub const DEFAULT_FAIL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_FAIL_TIMEOUT_SECONDS: u64 = 3_600;
+
+/// The upstreams of one proxy location, taken in turn.
+///
+/// A member whose connection attempt failed is skipped for `fail_timeout`;
+/// when every member is skipped they are all tried anyway, so the marks can
+/// delay a recovery by one attempt but never turn a working upstream away.
+pub struct UpstreamGroup {
+    members: Box<[Arc<Upstream>]>,
+    next: AtomicUsize,
+    fail_timeout: Duration,
+}
+
+impl fmt::Debug for UpstreamGroup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UpstreamGroup")
+            .field("members", &self.members)
+            .field("fail_timeout", &self.fail_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UpstreamGroup {
+    /// # Panics
+    ///
+    /// When `members` is empty or longer than [`MAX_UPSTREAMS`]; validation
+    /// refuses both.
+    pub fn new(members: Vec<Arc<Upstream>>, fail_timeout: Duration) -> Arc<Self> {
+        assert!(
+            (1..=MAX_UPSTREAMS).contains(&members.len()),
+            "a proxy location has 1 to {MAX_UPSTREAMS} upstreams"
+        );
+        Arc::new(Self {
+            members: members.into(),
+            next: AtomicUsize::new(0),
+            fail_timeout,
+        })
+    }
+
+    pub fn single(upstream: Arc<Upstream>) -> Arc<Self> {
+        Self::new(vec![upstream], DEFAULT_FAIL_TIMEOUT)
+    }
+
+    pub fn members(&self) -> &[Arc<Upstream>] {
+        &self.members
+    }
+
+    /// Every member once: those not marked down from the next turn onwards,
+    /// then those marked down, in the same order.
+    fn candidates(&self) -> Candidates<'_> {
+        let count = self.members.len();
+        let start = if count == 1 {
+            0
+        } else {
+            self.next.fetch_add(1, Ordering::Relaxed) % count
+        };
+        let mut down = 0_u32;
+        if count > 1 {
+            for (index, member) in self.members.iter().enumerate() {
+                if member.is_down() {
+                    down |= 1 << index;
+                }
+            }
+        }
+        Candidates {
+            group: self,
+            start,
+            down,
+            step: 0,
+        }
+    }
+
+    /// Records a failed connection attempt: the member is skipped for a while.
+    /// A location with one upstream has nothing to skip to.
+    fn connect_failed(&self, upstream: &Upstream) {
+        if self.members.len() > 1 {
+            upstream.mark_down(self.fail_timeout);
+        }
+    }
+}
+
+struct Candidates<'a> {
+    group: &'a UpstreamGroup,
+    start: usize,
+    down: u32,
+    /// 0..count: members up; count..2*count: members down.
+    step: usize,
+}
+
+impl<'a> Iterator for Candidates<'a> {
+    type Item = &'a Arc<Upstream>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let count = self.group.members.len();
+        while self.step < 2 * count {
+            let pass_down = self.step >= count;
+            let index = (self.start + self.step % count) % count;
+            self.step += 1;
+            if (self.down & (1 << index) != 0) == pass_down {
+                return Some(&self.group.members[index]);
+            }
+        }
+        None
     }
 }
 
@@ -772,17 +919,21 @@ enum HeadOutcome {
 
 /// Proxies one request. Returns a synthetic response only before commit.
 pub(crate) async fn serve(
-    upstream: &Arc<Upstream>,
+    group: &Arc<UpstreamGroup>,
     request: Request<Incoming>,
     connection: ConnectionInfo,
 ) -> HandlerResponse {
     if request.method() == Method::CONNECT {
         return simple_response(StatusCode::NOT_IMPLEMENTED, "Not Implemented");
     }
+    let mut candidates = group.candidates();
+    let mut upstream = candidates
+        .next()
+        .expect("a proxy location has at least one upstream");
     if upstream.config.websocket
         && let Some(slot) = websocket_request(&request)
     {
-        return serve_websocket(upstream, request, connection, slot).await;
+        return serve_websocket(group, candidates, upstream, request, connection, slot).await;
     }
     let mut lease = Lease::new(upstream);
     let is_head = request.method() == Method::HEAD;
@@ -800,9 +951,18 @@ pub(crate) async fn serve(
                 .fetch_add(1, Ordering::Relaxed);
             connection
         }
-        None => match upstream.connect(false).await {
+        None => match open_connection(
+            group,
+            &mut candidates,
+            &mut upstream,
+            &mut lease,
+            &mut request,
+            false,
+        )
+        .await
+        {
             Ok(connection) => connection,
-            Err(failure) => return connect_failure_response(upstream, &failure),
+            Err(response) => return response,
         },
     };
     let mut retried = false;
@@ -833,11 +993,18 @@ pub(crate) async fn serve(
                             .safe_retries
                             .fetch_add(1, Ordering::Relaxed);
                         request = unsent;
-                        connection = match upstream.connect(false).await {
+                        connection = match open_connection(
+                            group,
+                            &mut candidates,
+                            &mut upstream,
+                            &mut lease,
+                            &mut request,
+                            false,
+                        )
+                        .await
+                        {
                             Ok(connection) => connection,
-                            Err(failure) => {
-                                return connect_failure_response(upstream, &failure);
-                            }
+                            Err(response) => return response,
                         };
                     }
                     _ => {
@@ -883,8 +1050,10 @@ fn header_has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool
 /// 101, the downstream gets a 101 and the connection task runs the tunnel
 /// once Hyper hands over both sockets. Any other answer is relayed as an
 /// ordinary response.
-async fn serve_websocket(
-    upstream: &Arc<Upstream>,
+async fn serve_websocket<'a>(
+    group: &'a UpstreamGroup,
+    mut candidates: Candidates<'a>,
+    mut upstream: &'a Arc<Upstream>,
     mut request: Request<Incoming>,
     connection: ConnectionInfo,
     slot: TunnelSlot,
@@ -901,9 +1070,18 @@ async fn serve_websocket(
     headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
 
-    let mut connection = match upstream.connect(true).await {
+    let mut connection = match open_connection(
+        group,
+        &mut candidates,
+        &mut upstream,
+        &mut lease,
+        &mut request,
+        true,
+    )
+    .await
+    {
         Ok(connection) => connection,
-        Err(failure) => return connect_failure_response(upstream, &failure),
+        Err(response) => return response,
     };
     let response = connection.sender.try_send_request(request);
     lease.connection = Some(connection);
@@ -1001,21 +1179,67 @@ async fn await_head(
     }
 }
 
-fn connect_failure_response(upstream: &Upstream, failure: &ConnectFailure) -> HandlerResponse {
+fn record_connect_failure(upstream: &Upstream, failure: &ConnectFailure) {
     upstream.record_failure(
         &upstream.counters.connect_failures,
         format_args!("{failure}"),
     );
+    if matches!(failure, ConnectFailure::TimedOut) {
+        upstream
+            .counters
+            .upstream_timeouts
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn connect_failure_response(failure: &ConnectFailure) -> HandlerResponse {
     match failure {
         ConnectFailure::TimedOut => {
-            upstream
-                .counters
-                .upstream_timeouts
-                .fetch_add(1, Ordering::Relaxed);
             simple_response(StatusCode::GATEWAY_TIMEOUT, "Upstream Connect Timeout")
         }
         ConnectFailure::Io(_) | ConnectFailure::Handshake(_) => {
             simple_response(StatusCode::BAD_GATEWAY, "Bad Gateway")
+        }
+    }
+}
+
+/// Opens a new connection to `upstream`. When that fails, the request and
+/// its lease move to the next candidate of the group and the attempt is
+/// repeated: nothing of the request has been sent anywhere yet, so this is
+/// as safe as the first attempt. Without another candidate the last
+/// failure is the answer.
+async fn open_connection<'a>(
+    group: &UpstreamGroup,
+    candidates: &mut Candidates<'a>,
+    upstream: &mut &'a Arc<Upstream>,
+    lease: &mut Lease,
+    request: &mut Request<RequestBody>,
+    upgrades: bool,
+) -> Result<Connection, HandlerResponse> {
+    loop {
+        match upstream.connect(upgrades).await {
+            Ok(connection) => {
+                upstream.mark_up();
+                return Ok(connection);
+            }
+            Err(failure) => {
+                record_connect_failure(upstream, &failure);
+                group.connect_failed(upstream);
+                let Some(next) = candidates.next() else {
+                    return Err(connect_failure_response(&failure));
+                };
+                upstream.counters.failovers.fetch_add(1, Ordering::Relaxed);
+                let mut moved = Lease::new(next);
+                moved.request = lease.request.take();
+                moved.poolable = lease.poolable;
+                *lease = moved;
+                if !next.config.preserve_host {
+                    request
+                        .headers_mut()
+                        .insert(header::HOST, next.config.authority.clone());
+                }
+                *upstream = next;
+            }
         }
     }
 }

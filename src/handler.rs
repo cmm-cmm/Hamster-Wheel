@@ -10,10 +10,18 @@ use hyper::{
 #[cfg(test)]
 use crate::body_budget::BodyBudget;
 use crate::{
-    access::AccessPolicy, compression::Compression, config::SERVER_NAME,
-    content_coding::Precompressed, fastcgi::FastCgiBackend, php_worker::PhpWorkerPool,
-    proxy::Upstream, redirect::Redirect, response_body::ResponseBody, static_files,
-    static_files::StaticIo, transport::ConnectionInfo,
+    access::AccessPolicy,
+    compression::Compression,
+    config::SERVER_NAME,
+    content_coding::Precompressed,
+    fastcgi::FastCgiBackend,
+    php_worker::PhpWorkerPool,
+    proxy::{Upstream, UpstreamGroup},
+    redirect::Redirect,
+    response_body::ResponseBody,
+    static_files,
+    static_files::StaticIo,
+    transport::ConnectionInfo,
 };
 
 /// Response headers a location sets (`headers` in its configuration).
@@ -54,7 +62,7 @@ pub enum Handler {
         pool: Arc<PhpWorkerPool>,
     },
     Proxy {
-        upstream: Arc<Upstream>,
+        upstreams: Arc<UpstreamGroup>,
     },
     FastCgi {
         backend: Arc<FastCgiBackend>,
@@ -141,7 +149,11 @@ impl Handler {
     }
 
     pub fn proxy(upstream: Arc<Upstream>) -> Self {
-        Self::Proxy { upstream }
+        Self::proxy_group(UpstreamGroup::single(upstream))
+    }
+
+    pub const fn proxy_group(upstreams: Arc<UpstreamGroup>) -> Self {
+        Self::Proxy { upstreams }
     }
 
     pub fn fastcgi(backend: Arc<FastCgiBackend>) -> Self {
@@ -267,8 +279,8 @@ impl Handler {
             // worker's, and every request's future is as large as the largest
             // branch, so leaving them inline makes each PHP or static request
             // copy kilobytes it never uses as hyper moves the future.
-            Self::Proxy { upstream } => {
-                Ok(Box::pin(crate::proxy::serve(upstream, request, connection)).await)
+            Self::Proxy { upstreams } => {
+                Ok(Box::pin(crate::proxy::serve(upstreams, request, connection)).await)
             }
             Self::FastCgi { backend, access } => Ok(Box::pin(crate::fastcgi::serve(
                 backend,

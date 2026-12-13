@@ -3726,3 +3726,30 @@ measurable on these cells. Reading the code for the C32 dip still found one
 avoidable cost: every HTTP/1 request got the WebSocket tunnel slot as a
 request extension, and the first extension allocates a map. The slot is now
 attached only to requests that carry `Upgrade`.
+
+## Proxy with several upstreams (Linux, 2026-12-13)
+
+Host: 4 vCPU Linux VM, loopback, oha. Files in
+`benchmarks/results/proxy_upstreams_20261213/`.
+
+**Failover under load (FACT).** One proxy location with
+`upstreams = [A, B]` and `fail_timeout = 10`; A and B are small threaded
+Python HTTP/1.1 servers (`upstream.py`). `oha -z 12s -c 16`, and B was killed
+4 s in. Result: 4,391 responses, all 200, success rate 100%. The 16 "aborted
+due to deadline" lines are the requests still in flight when oha's 12 s ended,
+which oha always reports for `-z`; they are not server errors. After the run,
+B showed `connect_failures_total 3`, `failovers_total 3`, `upstream_down 1`,
+and A showed 0 for all three. B was restarted; after `fail_timeout` six
+requests split 3 A / 3 B and `upstream_down` was back to 0. Throughput here is
+the Python servers' limit (about 370 rps) and says nothing about Hamster.
+
+**Single-upstream cost (FACT, then INFERENCE).** The same single-upstream proxy
+configuration (`single.toml`, origin a Hamster static server) with the dev
+binary (c89e821) and the branch binary, interleaved, 10 runs each,
+`oha -z 8s -c 32`: dev median 37,404 rps (33,058-47,173), branch median 36,010
+rps (34,170-38,694), ratio 0.963. In the second batch of 12 runs alone the
+means were 36.7k (dev) and 36.9k (branch). Runs of one binary vary by more
+than the gap, so the difference is within noise. With one member the branch
+adds no atomic operation to choosing the member and nothing to a reused pooled
+connection; only opening a new connection adds one relaxed load. That agrees
+with the reading.

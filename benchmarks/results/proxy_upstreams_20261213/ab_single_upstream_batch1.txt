@@ -1,0 +1,8 @@
+dev rps=47173.3801 success=100.00%
+new rps=34632.4552 success=100.00%
+new rps=36478.3770 success=100.00%
+dev rps=33716.8809 success=100.00%
+dev rps=40163.1327 success=100.00%
+new rps=35190.0960 success=100.00%
+new rps=34169.8367 success=100.00%
+dev rps=33057.5959 success=100.00%

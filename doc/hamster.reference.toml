@@ -168,6 +168,17 @@ preserve_host = true          # forward the client's Host
 websocket = false             # relay WebSocket upgrades (Reverb, Socket.IO, Next.js HMR)
 websocket_idle_timeout = 3600 # seconds, 1-86400, with no byte either way; needs websocket = true
 
+# Several upstreams for one location: taken in turn; a request whose
+# connection is refused or times out moves to the next one, and that upstream
+# is skipped for fail_timeout. Every other key above applies to each of them.
+[[hosts.locations]]
+path = "/app"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]  # 1-16; instead of upstream
+fail_timeout = 10             # seconds, 1-3600; only with upstreams
+
 [[hosts.locations]]
 path = "/legacy"
 handler = "fastcgi"
