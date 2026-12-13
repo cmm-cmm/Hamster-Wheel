@@ -237,6 +237,8 @@ struct RawTls {
     handshake_timeout: Option<u64>,
     #[serde(default)]
     http2: bool,
+    #[serde(default)]
+    redirect_cleartext: bool,
     certificates: Vec<RawCertificate>,
 }
 
@@ -327,6 +329,21 @@ struct RawLocation {
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
+    redirect: Option<RawRedirect>,
+    /// Response headers set on every response from this location.
+    headers: Option<BTreeMap<String, String>>,
+}
+
+/// The target of a `redirect` location (`src/redirect.rs`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedirect {
+    /// `https://{host}`, an absolute URL, or a path starting with `/`.
+    to: String,
+    /// 301, 302, 303, 307 or 308 (default).
+    status: Option<u16>,
+    /// Append the request's path and query to `to`. Defaults to true.
+    keep_path: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -412,6 +429,8 @@ pub struct RuntimeConfig {
     php_pools: Vec<Arc<PhpWorkerPool>>,
     upstreams: Vec<Arc<Upstream>>,
     fastcgi_backends: Vec<Arc<FastCgiBackend>>,
+    /// Every redirect location, as `host/path` and what it answers.
+    redirects: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -730,6 +749,12 @@ impl RuntimeConfig {
         &self.upstreams
     }
 
+    /// Every redirect location, as `host/path` and its target, in
+    /// configuration order.
+    pub fn redirects(&self) -> &[(String, String)] {
+        &self.redirects
+    }
+
     /// Every FastCGI location's backend, in configuration order.
     pub fn fastcgi_backends(&self) -> &[Arc<FastCgiBackend>] {
         &self.fastcgi_backends
@@ -954,6 +979,8 @@ fn builtin_raw_config() -> RawConfig {
                     php: None,
                     proxy: None,
                     fastcgi: None,
+                    redirect: None,
+                    headers: None,
                 },
                 RawLocation {
                     path: "/".to_owned(),
@@ -966,6 +993,8 @@ fn builtin_raw_config() -> RawConfig {
                     php: None,
                     proxy: None,
                     fastcgi: None,
+                    redirect: None,
+                    headers: None,
                 },
             ],
         }],
@@ -1083,6 +1112,9 @@ pub(crate) struct ValidatedConfig {
     admin: Option<crate::admin::Settings>,
     log: Option<crate::oplog::Settings>,
     request_id: Option<Arc<crate::request_id::Settings>>,
+    /// `[server.tls] redirect_cleartext`: what every cleartext request
+    /// to a configured host answers instead of being routed.
+    cleartext_redirect: Option<Arc<crate::redirect::Redirect>>,
     hosts: Vec<ValidatedHost>,
 }
 
@@ -1097,6 +1129,7 @@ struct ValidatedLocation {
     path: String,
     handler: ValidatedHandler,
     compression: Option<Compression>,
+    headers: Option<crate::handler::LocationHeaders>,
 }
 
 enum ValidatedHandler {
@@ -1141,6 +1174,7 @@ enum ValidatedHandler {
         keep_connections: bool,
         resolve_cache: Duration,
     },
+    Redirect(crate::redirect::Redirect),
 }
 
 #[derive(Clone, Copy)]
@@ -1159,11 +1193,36 @@ pub(crate) fn validate_raw(
         .as_deref()
         .map(|listen| parse_listen(listen, "server.listen"))
         .transpose()?;
+    let redirect_cleartext = raw
+        .server
+        .tls
+        .as_ref()
+        .is_some_and(|tls| tls.redirect_cleartext);
     let tls = raw
         .server
         .tls
         .map(|tls| validate_tls(tls, base_directory))
         .transpose()?;
+    let cleartext_redirect = match (&tls, redirect_cleartext) {
+        (Some(_), false) | (None, _) => None,
+        (Some(_), true) if listen.is_none() => {
+            return Err(ConfigError::Validation(
+                "server.tls.redirect_cleartext needs server.listen; without a cleartext \
+                 listener there is nothing to redirect"
+                    .to_owned(),
+            ));
+        }
+        (Some(tls), true) => {
+            let to = match tls.listen.port() {
+                443 => "https://{host}".to_owned(),
+                port => format!("https://{{host}}:{port}"),
+            };
+            Some(Arc::new(
+                crate::redirect::Redirect::new(&to, Some(308), true)
+                    .map_err(|error| ConfigError::Validation(format!("server.tls.{error}")))?,
+            ))
+        }
+    };
     if let (Some(listen), Some(tls)) = (listen, &tls)
         && listen.port() == tls.listen.port()
         && (listen.ip() == tls.listen.ip()
@@ -1330,6 +1389,17 @@ pub(crate) fn validate_raw(
                     location.handler
                 )));
             }
+            if location.redirect.is_some() && location.handler != "redirect" {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.redirect is not valid for handler {:?}",
+                    location.handler
+                )));
+            }
+            let headers = location
+                .headers
+                .as_ref()
+                .map(|headers| validate_location_headers(&context, headers))
+                .transpose()?;
             if location.precompressed.is_some() && location.handler != "static" {
                 return Err(ConfigError::Validation(format!(
                     "{context}.precompressed is not valid for handler {:?}",
@@ -1343,6 +1413,46 @@ pub(crate) fn validate_raw(
                 location.compress_min_length,
             )?;
             let handler = match location.handler.as_str() {
+                "redirect" => {
+                    for (key, present) in [
+                        ("root", location.root.is_some()),
+                        ("php", location.php.is_some()),
+                        ("proxy", location.proxy.is_some()),
+                    ] {
+                        if present {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.{key} is not valid for handler \"redirect\""
+                            )));
+                        }
+                    }
+                    let redirect = location.redirect.ok_or_else(|| {
+                        ConfigError::Validation(format!(
+                            "{context}.redirect is required for handler \"redirect\""
+                        ))
+                    })?;
+                    let redirect = crate::redirect::Redirect::new(
+                        &redirect.to,
+                        redirect.status,
+                        redirect.keep_path.unwrap_or(true),
+                    )
+                    .map_err(|error| {
+                        ConfigError::Validation(format!("{context}.redirect.{error}"))
+                    })?;
+                    // Both listeners share this router, so a location that
+                    // sends every path to HTTPS on the same host would also
+                    // answer HTTPS requests with themselves.
+                    if let Some(tls) = &tls
+                        && redirect.repeats_every_path_over_https(tls.listen.port())
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.redirect.to {:?} would also answer HTTPS requests and \
+                             redirect them to themselves; use server.tls.redirect_cleartext \
+                             = true instead",
+                            redirect.target()
+                        )));
+                    }
+                    ValidatedHandler::Redirect(redirect)
+                }
                 "static" => {
                     if location.php.is_some() {
                         return Err(ConfigError::Validation(format!(
@@ -1607,7 +1717,7 @@ pub(crate) fn validate_raw(
                 }
                 handler => {
                     return Err(ConfigError::Validation(format!(
-                        "{context}.handler {handler:?} is unknown; expected \"static\", \"not_found\", \"php_worker\", \"proxy\", or \"fastcgi\""
+                        "{context}.handler {handler:?} is unknown; expected \"static\", \"not_found\", \"php_worker\", \"proxy\", \"fastcgi\", or \"redirect\""
                     )));
                 }
             };
@@ -1615,6 +1725,7 @@ pub(crate) fn validate_raw(
                 path,
                 handler,
                 compression,
+                headers,
             });
         }
 
@@ -1635,6 +1746,7 @@ pub(crate) fn validate_raw(
         admin,
         log,
         request_id,
+        cleartext_redirect,
         hosts,
     })
 }
@@ -2040,13 +2152,19 @@ pub(crate) fn compile_validated_from(
     let mut php_pools = Vec::new();
     let mut upstreams = Vec::new();
     let mut fastcgi_backends = Vec::new();
+    let mut redirects = Vec::new();
     // One budget for the whole process. Every PHP pool shares it, because the
     // resource it protects is this process's memory, not a pool's queue.
     let body_budget = BodyBudget::new(validated.http_limits.max_body_memory());
     for (host_index, host) in validated.hosts.into_iter().enumerate() {
         let mut locations = Vec::with_capacity(host.locations.len());
         for (location_index, location) in host.locations.into_iter().enumerate() {
+            let label = format!("{}{}", host.name, location.path);
             let handler = match location.handler {
+                ValidatedHandler::Redirect(redirect) => {
+                    redirects.push((label, redirect.description()));
+                    Handler::redirect(redirect)
+                }
                 ValidatedHandler::Static {
                     resolved_root,
                     io,
@@ -2240,6 +2358,10 @@ pub(crate) fn compile_validated_from(
                 Some(compression) => Handler::compressed(handler, compression),
                 None => handler,
             };
+            let handler = match location.headers {
+                Some(headers) => Handler::with_headers(handler, headers),
+                None => handler,
+            };
             locations.push((location.path, handler));
         }
         let location_refs = locations
@@ -2264,7 +2386,8 @@ pub(crate) fn compile_validated_from(
         }
     }
     let router = HostRouter::new(virtual_hosts)
-        .map_err(|error| ConfigError::Compile(format!("host router: {error}")))?;
+        .map_err(|error| ConfigError::Compile(format!("host router: {error}")))?
+        .with_cleartext_redirect(validated.cleartext_redirect);
     if let Some(previous) = carry {
         // A resource the serving generation owns and the new configuration
         // does not would have to be destroyed, which is the same decision as
@@ -2308,6 +2431,7 @@ pub(crate) fn compile_validated_from(
         php_pools,
         upstreams,
         fastcgi_backends,
+        redirects,
     })
 }
 
@@ -2649,6 +2773,59 @@ fn validate_access_log(
 /// `compress = ["zstd", "br", "gzip"]`: the encodings a location may compress
 /// its responses with at request time, in the server's order of preference,
 /// and `compress_min_length`, the smallest known-length body worth it.
+/// Header names a location may not set: the server owns them, and setting
+/// one would break framing, compression or the redirect itself.
+const MANAGED_RESPONSE_HEADERS: &[&str] = &[
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-range",
+    "date",
+    "keep-alive",
+    "location",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "vary",
+];
+
+fn validate_location_headers(
+    context: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<crate::handler::LocationHeaders, ConfigError> {
+    use hyper::header::{HeaderName, HeaderValue};
+    if headers.is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "{context}.headers lists no header; leave it out instead"
+        )));
+    }
+    let mut out: Vec<(HeaderName, HeaderValue)> = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let parsed = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            ConfigError::Validation(format!("{context}.headers: {name:?} is not a header name"))
+        })?;
+        if MANAGED_RESPONSE_HEADERS.contains(&parsed.as_str()) {
+            return Err(ConfigError::Validation(format!(
+                "{context}.headers: {name:?} is a header the server itself manages"
+            )));
+        }
+        if out.iter().any(|(existing, _)| *existing == parsed) {
+            return Err(ConfigError::Validation(format!(
+                "{context}.headers names {name:?} twice"
+            )));
+        }
+        let parsed_value = HeaderValue::from_str(value).map_err(|_| {
+            ConfigError::Validation(format!(
+                "{context}.headers.{name}: the value must be visible ASCII, spaces or tabs"
+            ))
+        })?;
+        out.push((parsed, parsed_value));
+    }
+    Ok(out.into())
+}
+
 fn validate_compress(
     context: &str,
     handler: &str,
@@ -2663,9 +2840,9 @@ fn validate_compress(
         }
         return Ok(None);
     };
-    if handler == "not_found" {
+    if handler == "not_found" || handler == "redirect" {
         return Err(ConfigError::Validation(format!(
-            "{context}.compress is not valid for handler \"not_found\""
+            "{context}.compress is not valid for handler {handler:?}"
         )));
     }
     if values.is_empty() {
@@ -2798,6 +2975,7 @@ mod tests {
             ("RawFastCgi", "hosts.locations.fastcgi"),
             ("RawProxy", "hosts.locations.proxy"),
             ("RawPhpWorker", "hosts.locations.php"),
+            ("RawRedirect", "hosts.locations.redirect"),
         ];
         fn collect(value: &toml::Value, path: &str, keys: &mut std::collections::BTreeSet<String>) {
             match value {
@@ -3205,6 +3383,47 @@ path = \"ignored\"
                 assert!(!message.contains('\n'), "{message:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_reload_turns_redirect_cleartext_on_and_off_without_touching_tls() {
+        let scratch = ReloadScratch::new("cleartext");
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        fs::write(scratch.0.join("site.crt"), generated.cert.pem()).unwrap();
+        fs::write(
+            scratch.0.join("site.key"),
+            generated.signing_key.serialize_pem(),
+        )
+        .unwrap();
+        let with = |redirect: bool| {
+            format!(
+                "{}
+[server.tls]
+listen = \"127.0.0.1:8443\"
+redirect_cleartext = {redirect}
+\
+                 [[server.tls.certificates]]\ncert = \"site.crt\"\nkey = \"site.key\"\n\
+                 names = [\"localhost\"]\n",
+                reloadable("127.0.0.1:8080", "public")
+            )
+        };
+        let path = scratch.write(&with(false));
+        let serving = load_file(&path).unwrap();
+        assert!(serving.router().cleartext_redirect().is_none());
+
+        fs::write(&path, with(true)).unwrap();
+        let on = reload(&serving).unwrap();
+        assert_eq!(
+            on.router()
+                .cleartext_redirect()
+                .map(crate::redirect::Redirect::description),
+            Some("308 https://{host}:8443 +path".to_owned())
+        );
+        // The listener is carried, not rebuilt: TLS itself did not change.
+        assert!(Arc::ptr_eq(serving.tls().unwrap(), on.tls().unwrap()));
+
+        fs::write(&path, with(false)).unwrap();
+        assert!(reload(&on).unwrap().router().cleartext_redirect().is_none());
     }
 
     #[test]
