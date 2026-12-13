@@ -515,9 +515,21 @@ const UPSTREAM_SERIES: &[(&str, &str, &str, UpstreamPick)] = &[
     ),
     (
         "hamster_proxy_upstream_down",
-        "1 while the upstream is skipped after a connect failure",
+        "1 while the upstream is skipped after a connect failure or a failing health check",
         "gauge",
         |snapshot| u64::from(snapshot.down),
+    ),
+    (
+        "hamster_proxy_health_check_failures_total",
+        "Active health checks of the upstream that failed",
+        "counter",
+        |snapshot| snapshot.health_check_failures,
+    ),
+    (
+        "hamster_proxy_upstream_unhealthy",
+        "1 while the upstream is out of turn because its health check fails",
+        "gauge",
+        |snapshot| u64::from(snapshot.unhealthy),
     ),
 ];
 

@@ -30,10 +30,11 @@ use crate::php_worker::{
     WorkerStart,
 };
 use crate::proxy::{
-    DEFAULT_CONNECT_TIMEOUT, DEFAULT_FAIL_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_IDLE,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_FAIL_TIMEOUT, DEFAULT_HEALTH_FAILS, DEFAULT_HEALTH_INTERVAL,
+    DEFAULT_HEALTH_PASSES, DEFAULT_HEALTH_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_IDLE,
     DEFAULT_PROGRESS_TIMEOUT, DEFAULT_RESPONSE_HEADER_TIMEOUT, DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
-    MAX_FAIL_TIMEOUT_SECONDS, MAX_IDLE_LIMIT, MAX_UPSTREAMS, MAX_WEBSOCKET_IDLE_SECONDS,
-    ProxyConfig, Upstream, UpstreamGroup,
+    HealthCheck, MAX_FAIL_TIMEOUT_SECONDS, MAX_HEALTH_COUNT, MAX_HEALTH_SECONDS, MAX_IDLE_LIMIT,
+    MAX_UPSTREAMS, MAX_WEBSOCKET_IDLE_SECONDS, ProxyConfig, Upstream, UpstreamGroup,
 };
 use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
@@ -389,6 +390,17 @@ struct RawProxy {
     preserve_host: Option<bool>,
     websocket: Option<bool>,
     websocket_idle_timeout: Option<u64>,
+    health_check: Option<RawHealthCheck>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHealthCheck {
+    path: String,
+    interval: Option<u64>,
+    timeout: Option<u64>,
+    fails: Option<u32>,
+    passes: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1189,6 +1201,7 @@ enum ValidatedHandler {
         preserve_host: bool,
         websocket: bool,
         websocket_idle_timeout: Duration,
+        health: Option<HealthCheck>,
     },
     FastCgi {
         resolved_root: PathBuf,
@@ -2244,9 +2257,19 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
             )));
         }
     };
+    let health = match proxy.health_check {
+        None => None,
+        Some(_) if proxy.upstreams.is_none() => {
+            return Err(ConfigError::Validation(format!(
+                "{context}.proxy.health_check is set but there is only one upstream; it needs upstreams"
+            )));
+        }
+        Some(raw) => Some(validate_health_check(raw, context)?),
+    };
     Ok(ValidatedHandler::Proxy {
         endpoints,
         fail_timeout,
+        health,
         connect_timeout,
         response_header_timeout,
         progress_timeout,
@@ -2255,6 +2278,52 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
         preserve_host: proxy.preserve_host.unwrap_or(true),
         websocket,
         websocket_idle_timeout,
+    })
+}
+
+fn validate_health_check(raw: RawHealthCheck, context: &str) -> Result<HealthCheck, ConfigError> {
+    let field = format!("{context}.proxy.health_check");
+    // Origin form only: it is written verbatim into the probe's request line.
+    let valid_path = raw.path.starts_with('/')
+        && raw.path.len() <= 1_024
+        && !raw.path.contains('#')
+        && raw.path.parse::<hyper::http::uri::PathAndQuery>().is_ok()
+        && raw.path.bytes().all(|byte| byte.is_ascii_graphic());
+    if !valid_path {
+        return Err(ConfigError::Validation(format!(
+            "{field}.path {:?} must be an origin-form path such as \"/health\": it starts with /, holds no spaces, control characters or fragment, and is at most 1024 bytes",
+            raw.path
+        )));
+    }
+    let seconds = |value: Option<u64>, default: Duration, name: &str| match value {
+        None => Ok(default),
+        Some(seconds) if (1..=MAX_HEALTH_SECONDS).contains(&seconds) => {
+            Ok(Duration::from_secs(seconds))
+        }
+        Some(_) => Err(ConfigError::Validation(format!(
+            "{field}.{name} must be between 1 and {MAX_HEALTH_SECONDS} seconds"
+        ))),
+    };
+    let count = |value: Option<u32>, default: u32, name: &str| match value {
+        None => Ok(default),
+        Some(count) if (1..=MAX_HEALTH_COUNT).contains(&count) => Ok(count),
+        Some(_) => Err(ConfigError::Validation(format!(
+            "{field}.{name} must be between 1 and {MAX_HEALTH_COUNT}"
+        ))),
+    };
+    let interval = seconds(raw.interval, DEFAULT_HEALTH_INTERVAL, "interval")?;
+    let timeout = seconds(raw.timeout, DEFAULT_HEALTH_TIMEOUT, "timeout")?;
+    if timeout > interval {
+        return Err(ConfigError::Validation(format!(
+            "{field}.timeout must not be longer than {field}.interval"
+        )));
+    }
+    Ok(HealthCheck {
+        path: raw.path,
+        interval,
+        timeout,
+        fails: count(raw.fails, DEFAULT_HEALTH_FAILS, "fails")?,
+        passes: count(raw.passes, DEFAULT_HEALTH_PASSES, "passes")?,
     })
 }
 
@@ -2512,6 +2581,7 @@ pub(crate) fn compile_validated_from(
                     preserve_host,
                     websocket,
                     websocket_idle_timeout,
+                    health,
                 } => {
                     let several = endpoints.len() > 1;
                     let location_label = format!("{}{}", host.name, location.path);
@@ -2543,7 +2613,7 @@ pub(crate) fn compile_validated_from(
                             location_label.clone()
                         };
                         let fingerprint = format!(
-                            "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}"
+                            "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}|{health:?}"
                         );
                         identity
                             .upstreams
@@ -2569,6 +2639,7 @@ pub(crate) fn compile_validated_from(
                                 websocket,
                                 websocket_idle_timeout,
                                 max_buf_size: validated.http_limits.http1_max_buffer_size(),
+                                health: health.clone(),
                             }),
                         };
                         upstreams.push(Arc::clone(&upstream));
@@ -3199,6 +3270,7 @@ mod tests {
             ("RawLocation", "hosts.locations"),
             ("RawFastCgi", "hosts.locations.fastcgi"),
             ("RawProxy", "hosts.locations.proxy"),
+            ("RawHealthCheck", "hosts.locations.proxy.health_check"),
             ("RawPhpWorker", "hosts.locations.php"),
             ("RawRedirect", "hosts.locations.redirect"),
         ];

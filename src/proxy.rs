@@ -36,7 +36,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -52,7 +52,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
     sync::Notify,
     task::AbortHandle,
@@ -115,6 +115,32 @@ pub struct ProxyConfig {
     pub websocket_idle_timeout: Duration,
     /// Hyper's per-connection read/write buffer bound for upstream connections.
     pub max_buf_size: usize,
+    /// Active health checks; `None` leaves the member judged by real connects
+    /// alone.
+    pub health: Option<HealthCheck>,
+}
+
+pub const DEFAULT_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
+pub const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+pub const DEFAULT_HEALTH_FAILS: u32 = 2;
+pub const DEFAULT_HEALTH_PASSES: u32 = 2;
+pub const MAX_HEALTH_SECONDS: u64 = 3_600;
+pub const MAX_HEALTH_COUNT: u32 = 100;
+/// The longest status line and headers a health response may send before its
+/// status is read; a status line is all a probe looks at.
+const HEALTH_RESPONSE_LIMIT: usize = 8 * 1_024;
+
+/// One member's active health check: a `GET` of `path` every `interval`, on a
+/// connection of its own. `fails` failures in a row take the member out of
+/// turn; `passes` successes in a row bring it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthCheck {
+    /// Origin-form path and optional query, already validated.
+    pub path: String,
+    pub interval: Duration,
+    pub timeout: Duration,
+    pub fails: u32,
+    pub passes: u32,
 }
 
 /// Counters for one upstream. Reading them never touches the request path.
@@ -139,9 +165,13 @@ pub struct UpstreamSnapshot {
     /// Requests moved to another member of the group after a connection to
     /// this one could not be opened.
     pub failovers: u64,
-    /// Skipped by its group until `fail_timeout` after its last connect
-    /// failure, unless every member is.
+    /// Skipped by its group right now: within `fail_timeout` of its last
+    /// connect failure, or failing its health check.
     pub down: bool,
+    /// Health checks that failed.
+    pub health_check_failures: u64,
+    /// Out of turn because of its health check, until it passes again.
+    pub unhealthy: bool,
 }
 
 #[derive(Default)]
@@ -155,6 +185,7 @@ struct Counters {
     upstream_failures: AtomicU64,
     websocket_upgrades: AtomicU64,
     failovers: AtomicU64,
+    health_check_failures: AtomicU64,
 }
 
 pub struct Upstream {
@@ -168,6 +199,10 @@ pub struct Upstream {
     /// Milliseconds since `started` until which the group skips this member;
     /// 0 while it is up.
     down_until_ms: AtomicU64,
+    /// Set by the health check; cleared only by the health check.
+    unhealthy: AtomicBool,
+    /// The health check runs once per member, however often it is asked for.
+    health_started: AtomicBool,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -191,6 +226,8 @@ impl Upstream {
             started: std::time::Instant::now(),
             next_notice_ms: AtomicU64::new(0),
             down_until_ms: AtomicU64::new(0),
+            unhealthy: AtomicBool::new(false),
+            health_started: AtomicBool::new(false),
             #[cfg(test)]
             faults: Arc::default(),
         })
@@ -202,6 +239,11 @@ impl Upstream {
 
     pub const fn address(&self) -> SocketAddr {
         self.config.address
+    }
+
+    /// The member's active health check, if it has one.
+    pub const fn health(&self) -> Option<&HealthCheck> {
+        self.config.health.as_ref()
     }
 
     pub fn snapshot(&self) -> UpstreamSnapshot {
@@ -218,6 +260,8 @@ impl Upstream {
             websocket_upgrades: counters.websocket_upgrades.load(Ordering::Relaxed),
             failovers: counters.failovers.load(Ordering::Relaxed),
             down: self.is_down(),
+            health_check_failures: counters.health_check_failures.load(Ordering::Relaxed),
+            unhealthy: self.unhealthy.load(Ordering::Relaxed),
         }
     }
 
@@ -226,7 +270,8 @@ impl Upstream {
     }
 
     fn is_down(&self) -> bool {
-        self.down_until_ms.load(Ordering::Relaxed) > self.elapsed_ms()
+        self.unhealthy.load(Ordering::Relaxed)
+            || self.down_until_ms.load(Ordering::Relaxed) > self.elapsed_ms()
     }
 
     fn mark_down(&self, period: Duration) {
@@ -1516,6 +1561,127 @@ fn te_accepts_trailers(headers: &HeaderMap) -> bool {
 }
 
 impl StdError for ConnectFailure {}
+
+/// Starts the member's health check if it has one and it is not running.
+///
+/// The check holds the member weakly and ends with the last generation that
+/// serves it, or with the runtime. A member starts healthy, so a server whose
+/// backends are up serves from the first request.
+pub fn start_health_check(upstream: &Arc<Upstream>) {
+    let Some(settings) = upstream.config.health.clone() else {
+        return;
+    };
+    if upstream.health_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let member = Arc::downgrade(upstream);
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(settings.interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failed = 0_u32;
+        let mut passed = 0_u32;
+        loop {
+            ticks.tick().await;
+            let Some(upstream) = member.upgrade() else {
+                return;
+            };
+            match probe(&upstream.config, &settings).await {
+                Ok(()) => {
+                    failed = 0;
+                    passed = passed.saturating_add(1);
+                    if passed >= settings.passes
+                        && upstream.unhealthy.swap(false, Ordering::Relaxed)
+                    {
+                        log_info!(
+                            "proxy upstream {} ({}) passed its health check {} times in a row; back in turn",
+                            upstream.config.label,
+                            upstream.config.address,
+                            passed
+                        );
+                    }
+                }
+                Err(reason) => {
+                    passed = 0;
+                    failed = failed.saturating_add(1);
+                    upstream
+                        .counters
+                        .health_check_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    if failed >= settings.fails && !upstream.unhealthy.swap(true, Ordering::Relaxed)
+                    {
+                        log_warn!(
+                            "proxy upstream {} ({}) failed its health check {} times in a row ({reason}); out of turn until it passes {} in a row",
+                            upstream.config.label,
+                            upstream.config.address,
+                            failed,
+                            settings.passes
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// One health probe: connect, `GET` the path with `Connection: close`, and
+/// read the status line. A 2xx or 3xx status passes; anything else, or no
+/// status within `timeout`, fails with a short reason.
+async fn probe(config: &ProxyConfig, settings: &HealthCheck) -> Result<(), String> {
+    let exchange = async {
+        let mut stream = TcpStream::connect(config.address)
+            .await
+            .map_err(|error| format!("connect failed: {error}"))?;
+        let _ = stream.set_nodelay(true);
+        let host = config.authority.to_str().unwrap_or_default();
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: hamster-wheel-health-check\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            settings.path
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|error| format!("write failed: {error}"))?;
+        let mut head = Vec::with_capacity(256);
+        let mut buffer = [0_u8; 1_024];
+        loop {
+            if let Some(end) = head.windows(2).position(|pair| pair == b"\r\n") {
+                return status_of(&head[..end]);
+            }
+            if head.len() >= HEALTH_RESPONSE_LIMIT {
+                return Err("no status line in the first 8 KiB".to_owned());
+            }
+            let read = stream
+                .read(&mut buffer)
+                .await
+                .map_err(|error| format!("read failed: {error}"))?;
+            if read == 0 {
+                return Err("closed before a status line".to_owned());
+            }
+            head.extend_from_slice(&buffer[..read]);
+        }
+    };
+    match timeout(settings.timeout, exchange).await {
+        Ok(result) => result,
+        Err(_) => Err(format!("no status within {} s", settings.timeout.as_secs())),
+    }
+}
+
+fn status_of(line: &[u8]) -> Result<(), String> {
+    let mut parts = line.splitn(3, |byte| *byte == b' ');
+    let version = parts.next().unwrap_or_default();
+    let code = parts.next().unwrap_or_default();
+    if !version.starts_with(b"HTTP/1.") || code.len() != 3 {
+        return Err("not an HTTP/1 status line".to_owned());
+    }
+    match std::str::from_utf8(code)
+        .ok()
+        .and_then(|code| code.parse::<u16>().ok())
+    {
+        Some(200..=399) => Ok(()),
+        Some(code) => Err(format!("status {code}")),
+        None => Err("not an HTTP/1 status line".to_owned()),
+    }
+}
 
 #[cfg(test)]
 mod tests;

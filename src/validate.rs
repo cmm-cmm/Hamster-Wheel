@@ -132,9 +132,17 @@ pub fn report(config: &RuntimeConfig) -> String {
     for upstream in config.upstreams() {
         let _ = writeln!(
             out,
-            "proxy_upstream={} address={}",
+            "proxy_upstream={} address={}{}",
             single_line(upstream.label()),
-            upstream.address()
+            upstream.address(),
+            upstream.health().map_or_else(String::new, |health| format!(
+                " health_check={} interval_seconds={} timeout_seconds={} fails={} passes={}",
+                single_line(&health.path),
+                health.interval.as_secs(),
+                health.timeout.as_secs(),
+                health.fails,
+                health.passes
+            ))
         );
     }
     for backend in config.fastcgi_backends() {

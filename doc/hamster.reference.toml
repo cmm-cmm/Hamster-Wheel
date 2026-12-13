@@ -179,6 +179,17 @@ handler = "proxy"
 upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]  # 1-16; instead of upstream
 fail_timeout = 10             # seconds, 1-3600; only with upstreams
 
+# Optional active health check, only with upstreams. Each member gets a GET of
+# `path` on a connection of its own; a 2xx or 3xx status passes. `fails` failures
+# in a row take the member out of turn, `passes` successes in a row bring it
+# back. Changing it needs a restart.
+[hosts.locations.proxy.health_check]
+path = "/health"              # required; origin form, query allowed
+interval = 5                  # seconds between probes, 1-3600
+timeout = 2                   # seconds per probe, 1-3600, at most interval
+fails = 2                     # 1-100
+passes = 2                    # 1-100
+
 [[hosts.locations]]
 path = "/legacy"
 handler = "fastcgi"

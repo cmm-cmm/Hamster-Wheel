@@ -1,0 +1,33 @@
+$ hamster-wheel --config hc.toml --validate | grep proxy
+proxy_upstream=localhost/[0] address=127.0.0.1:18101 health_check=/health interval_seconds=1 timeout_seconds=1 fails=2 passes=2
+proxy_upstream=localhost/[1] address=127.0.0.1:18102 health_check=/health interval_seconds=1 timeout_seconds=1 fails=2 passes=2
+
+$ 6 yeu cau, ca hai khoe
+      3 A
+      3 B
+
+$ B: trang /health tra 503 (app van chay), cho 3 s
+hamster_proxy_health_check_failures_total{upstream="localhost/[0]"} 1
+hamster_proxy_health_check_failures_total{upstream="localhost/[1]"} 4
+hamster_proxy_upstream_unhealthy{upstream="localhost/[0]"} 0
+hamster_proxy_upstream_unhealthy{upstream="localhost/[1]"} 1
+$ 6 yeu cau
+      6 A
+
+$ B: /health tra 200 lai, cho 3 s
+hamster_proxy_health_check_failures_total{upstream="localhost/[0]"} 1
+hamster_proxy_health_check_failures_total{upstream="localhost/[1]"} 5
+hamster_proxy_upstream_unhealthy{upstream="localhost/[0]"} 0
+hamster_proxy_upstream_unhealthy{upstream="localhost/[1]"} 0
+$ 6 yeu cau
+      3 A
+      3 B
+
+$ log cua Hamster
+Proxy upstream localhost/[0] -> http://127.0.0.1:18101 (health check GET /health every 1 s)
+Proxy upstream localhost/[1] -> http://127.0.0.1:18102 (health check GET /health every 1 s)
+Request body memory budget 67108864 bytes
+Hamster Wheel listening on http://127.0.0.1:18080
+Admin listener on http://127.0.0.1:19090 serving /health, /ready and /metrics
+proxy upstream localhost/[1] (127.0.0.1:18102) failed its health check 2 times in a row (status 503); out of turn until it passes 2 in a row
+proxy upstream localhost/[1] (127.0.0.1:18102) passed its health check 2 times in a row; back in turn

@@ -135,7 +135,9 @@ Everything else is read from snapshots the subsystems already keep for
 - `hamster_proxy_*{upstream}` — active exchanges, idle connections, opened and
   reused connections, safe retries, connect failures, upstream timeouts and
   failures, WebSocket upgrades, failovers (`hamster_proxy_failovers_total`) and
-  whether the member is skipped right now (`hamster_proxy_upstream_down`, 0 or 1);
+  whether the member is skipped right now (`hamster_proxy_upstream_down`, 0 or 1),
+  failed health checks (`hamster_proxy_health_check_failures_total`) and whether
+  the health check has it out of turn (`hamster_proxy_upstream_unhealthy`);
 - `hamster_fastcgi_*{endpoint}` — active exchanges, scripts, static files,
   connect failures, busy refusals, timeouts, backend failures;
 - `hamster_tls_certificate_expiry_days{field}` and the handshake outcome
