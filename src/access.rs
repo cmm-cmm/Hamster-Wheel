@@ -114,7 +114,9 @@ impl AccessPolicy {
 /// bytes: the final location the kernel reports is canonical, and so is the
 /// configured root, so walking both component by component on every request
 /// only repeats what a byte prefix followed by a separator already shows.
-/// When the bytes do not settle it, the component walk does.
+/// When the bytes do not settle it, the component walk does. Only the Unix
+/// static file paths call it; the tests run it everywhere.
+#[cfg(any(unix, test))]
 pub(crate) fn within(root: &Path, path: &Path) -> bool {
     byte_relative(root, path).is_some() || path.starts_with(root)
 }

@@ -11,7 +11,7 @@ libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
 | Target | Input | What counts as a finding |
 |---|---|---|
 | `worker_frames` | bytes a PHP worker writes to the protocol pipe | a panic in the READY, RESPONSE or SHUTDOWN_ACK decoder |
-| `fastcgi_response` | bytes a FastCGI backend sends | a panic in the record reader or the CGI response-head parser; a head end past the input |
+| `fastcgi_response` | bytes a FastCGI backend sends | a panic in the record reader or the CGI response-head parser; a head end past the input; records, or the way the stream ends, that differ when the same bytes arrive in pieces (added 2026-12-13, after #36) |
 | `request_headers` | seven header values split on `\n` (If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since, If-Range, Range, Accept-Encoding) | a panic in conditional, range or content-coding logic; a partial range outside the file |
 | `http1_connection` | the bytes of one cleartext HTTP/1.1 connection | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source |
 | `http2_connection` | the frames of one HTTP/2 connection after the client preface | the same as `http1_connection` |
@@ -202,6 +202,30 @@ assertion exists:
 ```text
 AAASBAAAAAAAu8uDYZbcNP0oESl8pFBAEwAAAAAECAAAAAAAPn8AAQAALwEGAAAAAYKGQYsInVwLgXDcC8++9wSGYjNMunyneogltlDDy7a4P1MDKjgqcoeP0kqIELP/AAAABAAAAAAA
 ```
+
+## Results, 2026-12-13 evening: `fastcgi_response` after #36
+
+PR #36 changed how the FastCGI record reader fills its buffer (it reads into
+spare capacity instead of a zeroed array). The target was extended for it:
+the same input is read twice, once whole and once in pieces whose sizes the
+first eight bytes pick (1 to 20,000 bytes, cycling), and both reads must yield
+the same records and end the same way (clean end or the same error kind).
+`the_fastcgi_target_reads_records_in_pieces` in `src/fuzz.rs` proves the
+comparison reads records, including one larger than the 16 KiB read size, and
+`seeds/fastcgi_response/seed3` carries a 40,000-byte record.
+
+One run on `dev` at `4a16d17` plus that harness change, 1,200 seconds,
+`-max_len=70000 -len_control=0` so records larger than the read size are
+reached from the start, the corpus from earlier runs kept. A soak test was not
+running at the same time.
+
+| Target | Build | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---|
+| `fastcgi_response` | debug assertions | 7,972,895 | 6,638 | 1,964 | 4,338 | none |
+
+FACT: the counts libFuzzer printed. Coverage is above the morning run (1,923
+edges) because inputs up to 70,000 bytes reach the buffer growth path. The
+rate is lower because each input is read twice and inputs are larger.
 
 ## Not covered
 
