@@ -84,8 +84,8 @@ them:
 
 | Item | Status |
 |---|---|
-| A. Gates (Linux) | met on the security-review branch of `dev` (PR #32): fmt, both Clippy runs, bench build, audit, 406 tests |
-| A. Ignored suites (Linux) | met on the same branch with PHP 8.3 and Laravel: lib 10, `php_worker` 79, `unix_signals` 2, PHP-FPM 25 |
+| A. Gates (Linux) | met on the branch of PR #38 (`dev` at `4a16d17` plus the soak and fuzz changes): fmt, both Clippy runs, bench build, audit, 425 tests; the Windows cross-target Clippy, which had failed since #35 on an unused function, passes again |
+| A. Ignored suites (Linux) | met on the same branch with PHP 8.3 and Laravel: lib 10, `php_worker` 79, `unix_signals` 2, PHP-FPM 25 (`php_` tests) |
 | A. Windows | **not met**: no Windows host was available for any 0.9 work; only cross-target Clippy ran |
 | B. Soak | met on Linux, twice: 2026-12-12 (60 minutes, 207 million requests) and 2026-12-13 on `74fdef7` with file logs, rotation, request identifiers, compression, prefork and PHP-FPM on (60 minutes, 61 million requests, no errors, 11 reloads, RSS 17.6 to 19.4 MiB) and again on `4a16d17` with a proxy over two origins added, one killed every third cycle (60 minutes, 59.6 million requests, no error outside the proxy, whose 25 failures all fell on requests in hand at a kill) (`doc/SOAK.md`); Windows not run |
 | B. Fuzzing | met: six targets, 20 minutes each on 2026-12-13, no finding in the server; one harness finding fixed; `fastcgi_response` again after #36 with a read-in-pieces comparison, 20 minutes, no finding (`doc/FUZZING.md`) |
