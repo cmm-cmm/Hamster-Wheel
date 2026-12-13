@@ -3201,3 +3201,42 @@ and its peak memory fell from 305 to 140 MiB, one copy of the page; both
 binaries sent identical bytes (same MD5). FACT: wall time did not change
 beyond this host's noise (medians 7.19 and 7.17 s), because the worker's PHP
 CPU (about 7 s) is nearly all of it.
+
+### 2026-12-13 — Where the memory goes on the one-million-row page (Linux)
+
+**Question.** Min asked why Hamster holds more memory than FrankenPHP on the
+`/rows` page while serving it no faster.
+
+**Method.** The `/rows` setup of the entries above (4 workers, PHP 8.5.3 from
+the static FrankenPHP 1.12.0 binary for both servers). Each run starts the
+server, warms it with 8 requests to `/`, records the RSS and PSS of the
+server's process tree (PSS counts a shared page once), samples both every 0.1
+s while two sequential `/rows` requests run, records them again after, and
+reads each process's `VmHWM`. Two rounds, interleaved: before (dev at 2fd2084,
+server and PHP adapter), after (the copy reduction above plus the PHP adapter
+keeping a large response as head and body), FrankenPHP. One more run puts the
+distribution's `php8.3` behind the after build, for memory only: it is a
+different PHP version and its speed is not compared. Raw output:
+`benchmarks/results/laravel_rows_memory_20261213.txt`.
+
+| Server | Idle PSS MiB | Peak PSS MiB (sampled) | After PSS MiB | VmHWM MiB per process |
+|---|---:|---:|---:|---|
+| Hamster before | 703, 704 | 956, 982 | 740, 741 | server 305; workers 174, 174, 174, 445 |
+| Hamster after | 704, 705 | 957, 948 | 709, 710 | server 140; workers 174, 174, 174, 446 |
+| FrankenPHP 1.12.0 | 202, 202 | 426, 464 | 212, 212 | one process 478 |
+| Hamster after, php8.3 | 180 | 437 | 185 | server 140; workers 334, 62, 62, 62 |
+
+FACT: idle, each Hamster worker on the static binary holds 174 MiB (121 MiB
+anonymous, 53 MiB OPcache shared memory), and a bare `php-cli` of that binary
+holds 145 MiB before running any code, against 15 MiB for the distribution's
+`php8.3`. FrankenPHP pays that once for all four PHP threads; Hamster, with one
+process per worker, pays it four times. FACT: the PHP heap peak of one `/rows`
+request is 276 MiB in both servers (`memory_get_peak_usage(true)` logged from
+the route, then removed). FACT: Hamster's server process now peaks at 140 MiB,
+one copy of the page, and drops back to 1 MiB after; before it peaked at 305
+MiB and kept 32 MiB. FACT: the worker's peak did not change with the PHP
+adapter change (445-446 MiB), because rendering the page already peaks higher
+than the body plus its frame did. INFERENCE: the remaining gap is the
+per-process baseline of this static PHP build (3 x 174 MiB more than one
+shared copy) plus the 140 MiB the server holds while it sends the page; with
+an ordinary PHP build the same pool idles at 180 MiB PSS, below FrankenPHP.

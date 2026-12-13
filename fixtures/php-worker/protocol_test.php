@@ -119,6 +119,50 @@ try {
     $refused = true;
 }
 check_protocol('a response over the announced limit is refused', $refused, true);
+// The same response kept as head and body writes the same bytes, without a
+// frame string that copies the body.
+unset($joined, $out);
+putenv('HAMSTER_MAX_RESPONSE_SIZE=' . (3 * HAMSTER_MAX_FRAME));
+$fields = [
+    'id' => 9,
+    'status' => 200,
+    'headers' => [['Content-Type', 'text/html']],
+    'body' => str_repeat('r', 2 * HAMSTER_MAX_FRAME + 5),
+];
+$lazy = hamster_encode_response_frame($fields);
+check_protocol('a large response is kept as head and body', $lazy instanceof HamsterLargeResponse, true);
+check_protocol('its length is the encoded length', $lazy->length(), strlen($big));
+check_protocol('a slice across head and body matches', $lazy->slice(20, 40), substr($big, 20, 40));
+$fromString = fopen('php://memory', 'w+b');
+hamster_write_frame($fromString, $big);
+$fromParts = fopen('php://memory', 'w+b');
+hamster_write_frame($fromParts, $lazy);
+$digest = static function ($stream): string {
+    rewind($stream);
+    $context = hash_init('sha256');
+    hash_update_stream($context, $stream);
+    return hash_final($context);
+};
+check_protocol(
+    'head and body write the same parts as the encoded string',
+    $digest($fromParts),
+    $digest($fromString)
+);
+fclose($fromString);
+fclose($fromParts);
+$early = hamster_before_cleanup($lazy);
+check_protocol(
+    'before cleanup changes only the copy of the head',
+    [ord($early->head[0]), ord($lazy->head[0])],
+    [HAMSTER_RESPONSE_BEFORE_CLEANUP, HAMSTER_RESPONSE]
+);
+hamster_before_cleanup_in_place($lazy);
+check_protocol('before cleanup in place changes the head', ord($lazy->head[0]), HAMSTER_RESPONSE_BEFORE_CLEANUP);
+check_protocol(
+    'a small response stays one string',
+    hamster_encode_response_frame(['id' => 1, 'status' => 204]),
+    hamster_encode_response(['id' => 1, 'status' => 204])
+);
 putenv('HAMSTER_MAX_RESPONSE_SIZE');
 
 if ($failures !== 0) {

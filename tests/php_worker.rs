@@ -559,7 +559,7 @@ async fn protocol_php_decoder_passes_adversarial_checks() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"26 checks passed\n");
+    assert_eq!(output.stdout, b"33 checks passed\n");
 }
 
 #[tokio::test]
@@ -583,7 +583,7 @@ async fn laravel_octane_adapter_stages_response_until_cleanup_commit() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("21 checks passed"),
+        String::from_utf8_lossy(&output.stdout).contains("23 checks passed"),
         "the check script must report every verified boundary"
     );
 }
