@@ -6,6 +6,12 @@
 //!
 //! Ignored: needs the repository's `php/8.5/php-cgi.exe` (`php/8.5/php-cgi` on
 //! other hosts).
+//!
+//! On Unix the same fixture tests also run against PHP-FPM, the usual Linux
+//! deployment: one `php-fpm` master per endpoint, listening on TCP
+//! (`php_fpm_tcp::*`) or on a Unix domain socket (`php_fpm_unix::*`). Those
+//! need `HAMSTER_PHP_FPM` naming a `php-fpm` binary, for example
+//! `HAMSTER_PHP_FPM=/usr/sbin/php-fpm8.3`.
 
 mod common;
 mod support;
@@ -66,20 +72,67 @@ fn free_port() -> SocketAddr {
     }
 }
 
-/// `php-cgi` endpoints the test manages as an operator would.
+/// Which PHP FastCGI server the endpoints run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flavor {
+    /// `php-cgi -b`: one process, one request at a time.
+    Cgi,
+    /// A PHP-FPM master whose pool listens on loopback TCP.
+    #[cfg(unix)]
+    FpmTcp,
+    /// A PHP-FPM master whose pool listens on a Unix domain socket.
+    #[cfg(unix)]
+    FpmUnix,
+}
+
+impl Flavor {
+    /// `PHP_SAPI` as the fixture reports it.
+    fn sapi(self) -> &'static str {
+        match self {
+            Self::Cgi => "cgi-fcgi",
+            #[cfg(unix)]
+            Self::FpmTcp | Self::FpmUnix => "fpm-fcgi",
+        }
+    }
+}
+
+/// `php-cgi` or PHP-FPM endpoints the test manages as an operator would.
 struct PhpCgi {
+    // Read only by the PHP-FPM paths, which exist on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    flavor: Flavor,
+    /// TCP addresses, for `Cgi` and `FpmTcp` only.
     addresses: Vec<SocketAddr>,
+    /// `fastcgi.servers` entries, one per endpoint.
+    servers: Vec<String>,
+    /// PHP-FPM workers in each endpoint's pool.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    children_per_endpoint: usize,
     children: Vec<Option<Child>>,
+    /// Sessions, and for PHP-FPM its configuration, logs and sockets.
     sessions: PathBuf,
     ini: Option<PathBuf>,
 }
 
 impl PhpCgi {
     fn start(count: usize) -> Self {
-        Self::start_with_ini(count, None)
+        Self::start_as(Flavor::Cgi, count)
+    }
+
+    fn start_as(flavor: Flavor, count: usize) -> Self {
+        Self::start_full(flavor, count, 1, None)
     }
 
     fn start_with_ini(count: usize, ini: Option<PathBuf>) -> Self {
+        Self::start_full(Flavor::Cgi, count, 1, ini)
+    }
+
+    fn start_full(
+        flavor: Flavor,
+        count: usize,
+        children_per_endpoint: usize,
+        ini: Option<PathBuf>,
+    ) -> Self {
         common::end_children_with_this_process();
         let sessions = std::env::temp_dir().join(format!(
             "hamster-cgi-sessions-{}-{}",
@@ -88,21 +141,39 @@ impl PhpCgi {
         ));
         std::fs::create_dir_all(&sessions).unwrap();
         let mut endpoints = Self {
+            flavor,
             addresses: Vec::new(),
+            servers: Vec::new(),
+            children_per_endpoint,
             children: Vec::new(),
             sessions,
             ini,
         };
-        for _ in 0..count {
-            let address = free_port();
-            endpoints.addresses.push(address);
+        for index in 0..count {
+            match flavor {
+                #[cfg(unix)]
+                Flavor::FpmUnix => {
+                    let socket = endpoints.sessions.join(format!("e{index}.sock"));
+                    endpoints.servers.push(format!("unix:{}", socket.display()));
+                }
+                _ => {
+                    let address = free_port();
+                    endpoints.addresses.push(address);
+                    endpoints.servers.push(address.to_string());
+                }
+            }
             endpoints.children.push(None);
-            endpoints.launch(endpoints.addresses.len() - 1);
+            endpoints.launch(index);
         }
         endpoints
     }
 
     fn launch(&mut self, index: usize) {
+        #[cfg(unix)]
+        if self.flavor != Flavor::Cgi {
+            self.launch_fpm(index);
+            return;
+        }
         let address = self.addresses[index];
         let mut command = Command::new(repository().join(PHP_CGI_RELATIVE_PATH));
         if let Some(ini) = &self.ini {
@@ -143,8 +214,83 @@ impl PhpCgi {
         self.children[index] = Some(child);
     }
 
+    /// One PHP-FPM master with a static pool, started in the foreground as
+    /// an operator's service manager would. Display and logging match the
+    /// `php-cgi` endpoints; distribution `php.ini` settings that would change
+    /// what the fixture sees (`output_buffering`) are overridden per pool.
+    #[cfg(unix)]
+    fn launch_fpm(&mut self, index: usize) {
+        let binary = std::env::var_os("HAMSTER_PHP_FPM")
+            .expect("HAMSTER_PHP_FPM names a php-fpm binary, e.g. /usr/sbin/php-fpm8.3");
+        let directory = &self.sessions;
+        let listen = match self.flavor {
+            Flavor::FpmUnix => self.servers[index].trim_start_matches("unix:").to_owned(),
+            _ => self.addresses[index].to_string(),
+        };
+        let config = directory.join(format!("e{index}.conf"));
+        std::fs::write(
+            &config,
+            format!(
+                "[global]\npid = {dir}/e{index}.pid\nerror_log = {dir}/e{index}.log\ndaemonize = no\n\n\
+                 [hamster]\nlisten = {listen}\nlisten.mode = 0600\npm = static\npm.max_children = {children}\n\
+                 catch_workers_output = yes\n\
+                 php_admin_value[display_errors] = 0\nphp_admin_value[log_errors] = 1\n\
+                 php_admin_value[error_log] = {dir}/e{index}-php.log\n\
+                 php_admin_value[output_buffering] = 0\n\
+                 php_admin_value[session.save_path] = {dir}\n",
+                dir = directory.display(),
+                children = self.children_per_endpoint,
+            ),
+        )
+        .unwrap();
+        let mut command = Command::new(binary);
+        if let Some(ini) = &self.ini {
+            command.arg("-c").arg(ini);
+        }
+        // `-R` lets the pool run as the test's own user even when that is
+        // root, as in a container; it changes nothing for another user.
+        let child = command
+            .args(["-F", "-R", "-y"])
+            .arg(&config)
+            .arg("-p")
+            .arg(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("php-fpm starts");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let listening = match self.flavor {
+                Flavor::FpmUnix => std::os::unix::net::UnixStream::connect(&listen).is_ok(),
+                _ => std::net::TcpStream::connect(self.addresses[index]).is_ok(),
+            };
+            if listening {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "php-fpm never listened on {listen}: {}",
+                std::fs::read_to_string(directory.join(format!("e{index}.log")))
+                    .unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.children[index] = Some(child);
+    }
+
     fn kill(&mut self, index: usize) {
         if let Some(mut child) = self.children[index].take() {
+            // A PHP-FPM master ends its workers on SIGTERM; SIGKILL would
+            // leave them serving the inherited listening socket.
+            #[cfg(unix)]
+            if self.flavor != Flavor::Cgi {
+                let _ = Command::new("kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status();
+                let _ = child.wait();
+                return;
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -163,7 +309,7 @@ impl Drop for PhpCgi {
 struct Location<'a> {
     host: &'a str,
     root: PathBuf,
-    servers: &'a [SocketAddr],
+    servers: &'a [String],
     extra: &'a str,
     /// Host-wide private paths, applied before either FastCGI or static
     /// dispatch and again to the opened file's final location.
@@ -433,7 +579,7 @@ async fn profile_fastcgi_slot_connect_and_backend_head() {
             let server = AppServer::start(&[Location {
                 host: "localhost",
                 root: fixture_root(),
-                servers: &cgi.addresses,
+                servers: &cgi.servers,
                 extra: "connect_timeout = 2\nresponse_timeout = 10",
                 deny: &[],
             }])
@@ -633,7 +779,7 @@ async fn profile_interleaved_direct_and_hamster_connect() {
     let server = AppServer::start(&[Location {
         host: "localhost",
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "connect_timeout = 2\nresponse_timeout = 10",
         deny: &[],
     }])
@@ -695,7 +841,7 @@ async fn profile_fastcgi_connect_styles_under_load() {
         let server = AppServer::start(&[Location {
             host: "localhost",
             root: fixture_root(),
-            servers: &cgi.addresses,
+            servers: &cgi.servers,
             extra: "connect_timeout = 2\nresponse_timeout = 10",
             deny: &[],
         }])
@@ -814,14 +960,14 @@ const HOST: &str = "cgi.test";
 /// What a SAPI hands a classic script: superglobals from the query, a form, a
 /// multipart upload that `move_uploaded_file()` accepts, cookies, a repeated
 /// header joined as CGI joins it, PATH_INFO, and no HTTP_PROXY.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn a_classic_script_sees_the_request_through_superglobals_and_moves_its_upload() {
-    let cgi = PhpCgi::start(1);
+async fn a_classic_script_sees_the_request_through_superglobals_and_moves_its_upload(
+    flavor: Flavor,
+) {
+    let cgi = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "",
         deny: &[],
     }])
@@ -845,7 +991,7 @@ async fn a_classic_script_sees_the_request_through_superglobals_and_moves_its_up
     let fields = get.fields();
     let field = |key: &str| fields.get(key).map(String::as_str);
     assert_eq!(field("script"), Some("index.php"));
-    assert_eq!(field("sapi"), Some("cgi-fcgi"));
+    assert_eq!(field("sapi"), Some(flavor.sapi()));
     assert_eq!(
         field("server.REQUEST_URI"),
         Some("/some/route?a=1&list[]=x&list[]=y")
@@ -914,14 +1060,12 @@ async fn a_classic_script_sees_the_request_through_superglobals_and_moves_its_up
 
 /// `http_response_code()`, `setcookie()`, repeated `header()`, a redirect by
 /// `Location`, and native sessions whose cookie PHP itself sets.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn status_headers_cookies_redirects_and_native_sessions_come_from_php() {
-    let cgi = PhpCgi::start(2);
+async fn status_headers_cookies_redirects_and_native_sessions_come_from_php(flavor: Flavor) {
+    let cgi = PhpCgi::start_as(flavor, 2);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "",
         deny: &[],
     }])
@@ -972,14 +1116,12 @@ async fn status_headers_cookies_redirects_and_native_sessions_come_from_php() {
 
 /// Output flushed by the script reaches the client before the script ends,
 /// and a response is not bounded by any Hamster frame size.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn flushed_output_streams_and_large_responses_are_not_bounded() {
-    let cgi = PhpCgi::start(1);
+async fn flushed_output_streams_and_large_responses_are_not_bounded(flavor: Flavor) {
+    let cgi = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "",
         deny: &[],
     }])
@@ -1030,14 +1172,12 @@ async fn flushed_output_streams_and_large_responses_are_not_bounded() {
 /// A fatal error is PHP's own 500 and `exit` keeps what was printed; the
 /// endpoint keeps serving. A missing script is 404, a static file is served by
 /// Hamster, and no spelling of a script's name returns its source.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn errors_exit_static_files_and_script_sources_behave_as_under_a_web_server() {
-    let cgi = PhpCgi::start(1);
+async fn errors_exit_static_files_and_script_sources_behave_as_under_a_web_server(flavor: Flavor) {
+    let cgi = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "",
         deny: &[],
     }])
@@ -1070,14 +1210,12 @@ async fn errors_exit_static_files_and_script_sources_behave_as_under_a_web_serve
 /// one endpoint dies Hamster moves new requests to the other; when all are
 /// down it answers 502 at once; an endpoint the operator restarts is used
 /// again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn concurrency_follows_the_endpoints_and_a_dead_endpoint_is_skipped() {
-    let mut cgi = PhpCgi::start(2);
+async fn concurrency_follows_the_endpoints_and_a_dead_endpoint_is_skipped(flavor: Flavor) {
+    let mut cgi = PhpCgi::start_as(flavor, 2);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "connect_timeout = 10",
         deny: &[],
     }])
@@ -1131,14 +1269,12 @@ async fn concurrency_follows_the_endpoints_and_a_dead_endpoint_is_skipped() {
 /// A script that outlives `response_timeout` is answered 504 and its slot is
 /// released; php-cgi itself keeps running the script, so the endpoint is busy
 /// until it finishes (Hamster cannot abort PHP through FastCGI).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn a_script_slower_than_the_response_timeout_is_a_gateway_timeout() {
-    let cgi = PhpCgi::start(1);
+async fn a_script_slower_than_the_response_timeout_is_a_gateway_timeout(flavor: Flavor) {
+    let cgi = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "response_timeout = 1",
         deny: &[],
     }])
@@ -1163,9 +1299,7 @@ async fn a_script_slower_than_the_response_timeout_is_a_gateway_timeout() {
 
 /// Two hosts, two applications, two sets of endpoints: each host runs its own
 /// root, and losing one host's endpoints does not touch the other host.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn hosts_keep_their_own_roots_and_endpoints() {
+async fn hosts_keep_their_own_roots_and_endpoints(flavor: Flavor) {
     let other_root = std::env::temp_dir().join(format!("hamster-cgi-other-{}", std::process::id()));
     std::fs::create_dir_all(&other_root).unwrap();
     std::fs::write(
@@ -1173,20 +1307,20 @@ async fn hosts_keep_their_own_roots_and_endpoints() {
         "<?php echo 'other app ', basename(__DIR__);",
     )
     .unwrap();
-    let mut first = PhpCgi::start(1);
-    let second = PhpCgi::start(1);
+    let mut first = PhpCgi::start_as(flavor, 1);
+    let second = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[
         Location {
             host: "one.test",
             root: fixture_root(),
-            servers: &first.addresses,
+            servers: &first.servers,
             extra: "",
             deny: &[],
         },
         Location {
             host: "two.test",
             root: other_root.clone(),
-            servers: &second.addresses,
+            servers: &second.servers,
             extra: "",
             deny: &[],
         },
@@ -1220,14 +1354,12 @@ async fn hosts_keep_their_own_roots_and_endpoints() {
 
 /// Shutdown lets a script that is already running finish and deliver its
 /// response before the server stops.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires repository php/8.5/php-cgi.exe"]
-async fn shutdown_drains_a_running_script() {
-    let cgi = PhpCgi::start(1);
+async fn shutdown_drains_a_running_script(flavor: Flavor) {
+    let cgi = PhpCgi::start_as(flavor, 1);
     let server = AppServer::start(&[Location {
         host: HOST,
         root: fixture_root(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "",
         deny: &[],
     }])
@@ -1243,6 +1375,147 @@ async fn shutdown_drains_a_running_script() {
     let reply = running.await.unwrap();
     assert_eq!(reply.status, 200);
     assert!(reply.text().starts_with("slept"));
+}
+
+/// The fixture tests above, once per kind of FastCGI server. Each endpoint
+/// runs one PHP process (`pm.max_children = 1` under PHP-FPM), so concurrency,
+/// failover and timeout behave alike whichever server it is.
+macro_rules! fixture_tests {
+    ($module:ident, $flavor:ident, $reason:literal) => {
+        mod $module {
+            use super::Flavor;
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn a_classic_script_sees_the_request_through_superglobals_and_moves_its_upload() {
+                super::a_classic_script_sees_the_request_through_superglobals_and_moves_its_upload(
+                    Flavor::$flavor,
+                )
+                .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn status_headers_cookies_redirects_and_native_sessions_come_from_php() {
+                super::status_headers_cookies_redirects_and_native_sessions_come_from_php(
+                    Flavor::$flavor,
+                )
+                .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn flushed_output_streams_and_large_responses_are_not_bounded() {
+                super::flushed_output_streams_and_large_responses_are_not_bounded(Flavor::$flavor)
+                    .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn errors_exit_static_files_and_script_sources_behave_as_under_a_web_server() {
+                super::errors_exit_static_files_and_script_sources_behave_as_under_a_web_server(
+                    Flavor::$flavor,
+                )
+                .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn concurrency_follows_the_endpoints_and_a_dead_endpoint_is_skipped() {
+                super::concurrency_follows_the_endpoints_and_a_dead_endpoint_is_skipped(
+                    Flavor::$flavor,
+                )
+                .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn a_script_slower_than_the_response_timeout_is_a_gateway_timeout() {
+                super::a_script_slower_than_the_response_timeout_is_a_gateway_timeout(
+                    Flavor::$flavor,
+                )
+                .await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn hosts_keep_their_own_roots_and_endpoints() {
+                super::hosts_keep_their_own_roots_and_endpoints(Flavor::$flavor).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            #[ignore = $reason]
+            async fn shutdown_drains_a_running_script() {
+                super::shutdown_drains_a_running_script(Flavor::$flavor).await;
+            }
+        }
+    };
+}
+
+fixture_tests!(php_cgi, Cgi, "requires repository php/8.5/php-cgi.exe");
+#[cfg(unix)]
+fixture_tests!(
+    php_fpm_tcp,
+    FpmTcp,
+    "requires HAMSTER_PHP_FPM naming a php-fpm binary"
+);
+#[cfg(unix)]
+fixture_tests!(
+    php_fpm_unix,
+    FpmUnix,
+    "requires HAMSTER_PHP_FPM naming a php-fpm binary"
+);
+
+/// One PHP-FPM pool of several workers behind one `unix:` server: Hamster's
+/// `concurrency` runs that many exchanges at once on the one socket, and kept
+/// connections are reused across requests.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires HAMSTER_PHP_FPM naming a php-fpm binary"]
+async fn one_php_fpm_pool_serves_concurrent_exchanges_over_one_unix_socket() {
+    let fpm = PhpCgi::start_full(Flavor::FpmUnix, 1, 4, None);
+    let server = AppServer::start(&[Location {
+        host: HOST,
+        root: fixture_root(),
+        servers: &fpm.servers,
+        extra: "concurrency = 4",
+        deny: &[],
+    }])
+    .await;
+    let address = server.address;
+    let slow = || async move {
+        Client::new(address, HOST)
+            .get("/features.php?do=sleep&ms=600")
+            .await
+    };
+
+    let started = Instant::now();
+    let (a, b, c, d) = tokio::join!(slow(), slow(), slow(), slow());
+    let elapsed = started.elapsed();
+    let replies = [a, b, c, d];
+    assert!(replies.iter().all(|reply| reply.status == 200));
+    let processes: std::collections::HashSet<String> = replies.iter().map(Reply::text).collect();
+    assert_eq!(processes.len(), 4, "four pool workers: {processes:?}");
+    assert!(
+        elapsed < Duration::from_millis(1_100),
+        "four exchanges ran at once on one socket: {elapsed:?}"
+    );
+
+    let mut client = Client::new(address, HOST);
+    for _ in 0..20 {
+        let fields = client.get("/").await.fields();
+        assert_eq!(fields.get("sapi").map(String::as_str), Some("fpm-fcgi"));
+    }
+    let snapshot = server.backend(0).snapshot();
+    assert!(
+        snapshot.connections_reused >= 16,
+        "kept connections were reused: {snapshot:?}"
+    );
+    assert_eq!(
+        (snapshot.backend_failures, snapshot.connect_failures),
+        (0, 0)
+    );
+    server.stop().await;
 }
 
 /// A 1x1 PNG, small enough to inline and valid enough for DokuWiki's checks.
@@ -1299,7 +1572,7 @@ async fn dokuwiki_runs_unmodified_through_fastcgi() {
     let server = AppServer::start(&[Location {
         host: "wiki.test",
         root: wiki.clone(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "index = \"doku.php\"",
         deny: &deny,
     }])
@@ -1454,7 +1727,7 @@ async fn flatpress_installs_and_serves_public_pages() {
     let server = AppServer::start(&[Location {
         host: "flatpress.test",
         root: app.clone(),
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "index = \"index.php\"",
         deny: &deny,
     }])
@@ -1527,7 +1800,7 @@ async fn flatpress_installs_and_serves_public_pages() {
     let sealed_server = AppServer::start(&[Location {
         host: "flatpress.test",
         root: app,
-        servers: &cgi.addresses,
+        servers: &cgi.servers,
         extra: "index = \"index.php\"",
         deny: &sealed,
     }])

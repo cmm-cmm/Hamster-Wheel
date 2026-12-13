@@ -9,7 +9,8 @@ worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
 does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--laravel APP] [--respond-before-cleanup] [--compress] [--prefork] [GROUP ...]
+      [--laravel APP] [--respond-before-cleanup] [--compress] [--prefork]
+      [--fpm PATH] [GROUP ...]
 
 GROUP is static, worker, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
@@ -26,6 +27,9 @@ pool (the order FrankenPHP's Octane worker uses); Laravel rows record it.
 from one process that booted the application (Linux). Rows record it. Memory
 is reported as RSS and as PSS summed over the process tree; with prefork the
 workers share pages, so only PSS adds up to what the tree holds.
+--fpm names a php-fpm binary: Hamster's classic cells then run through a
+PHP-FPM pool of four static workers on a Unix domain socket instead of
+`php-cgi` with PHP_FCGI_CHILDREN=4; classic rows record the backend.
 --compress turns on the same request-time compression for both servers in the
 Laravel cells and sends the same Accept-Encoding; Laravel rows record it.
 The rows group runs laravel_rows.py on the application first and measures
@@ -190,10 +194,42 @@ def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, 
                  f'PHPRC = "{php_ini}"\n{env}')
 
 
+FPM_POOL = """[global]
+pid = {directory}/fpm.pid
+error_log = {directory}/fpm.log
+daemonize = no
+[bench]
+listen = {socket}
+listen.backlog = 511
+pm = static
+pm.max_children = 4
+php_admin_value[output_buffering] = 0
+"""
+
+
+def fpm_socket(directory):
+    return os.path.join(directory, "fpm.sock")
+
+
+def start_fpm(fpm, directory):
+    config = write(os.path.join(directory, "fpm.conf"),
+                   FPM_POOL.format(directory=directory, socket=fpm_socket(directory)))
+    process = subprocess.Popen([fpm, "-F", "-R", "-y", config, "-p", directory],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + 10
+    while not os.path.exists(fpm_socket(directory)):
+        if time.time() > deadline:
+            raise RuntimeError("php-fpm never created its socket")
+        time.sleep(0.05)
+    return process
+
+
 def measure(oha, command, environment, path, requests, concurrency, expected, method, body,
-            fastcgi, warmup, headers=()):
+            fastcgi, warmup, headers=(), fpm=None):
     cgi = None
-    if fastcgi:
+    if fastcgi and fpm:
+        cgi = start_fpm(*fpm)
+    elif fastcgi:
         cgi_environment = dict(os.environ, PHP_FCGI_CHILDREN="4", PHP_FCGI_MAX_REQUESTS="0")
         cgi = subprocess.Popen([f"{REPO}/php/8.5/php-cgi", "-d", "output_buffering=0", "-b",
                                 f"127.0.0.1:{lh.FASTCGI_PORT}"], env=cgi_environment,
@@ -239,6 +275,7 @@ def main():
     parser.add_argument("--respond-before-cleanup", action="store_true")
     parser.add_argument("--compress", action="store_true")
     parser.add_argument("--prefork", action="store_true")
+    parser.add_argument("--fpm")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     laravel = os.path.abspath(args.laravel) if args.laravel else None
@@ -253,6 +290,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hamster-vs-frankenphp-") as directory:
         hamster_configs = lh.configs(directory, args.prefork)
         hamster_configs["compress_static"] = hamster_compress_config(directory)
+        fpm = (os.path.abspath(args.fpm), directory) if args.fpm else None
+        if fpm:
+            with open(hamster_configs["fcgi"]) as file:
+                text = file.read().replace(f'"127.0.0.1:{lh.FASTCGI_PORT}"',
+                                           f'"unix:{fpm_socket(directory)}"')
+            hamster_configs["fcgi"] = write(os.path.join(directory, "fcgi_fpm.toml"), text)
         text_root(directory)
         caddy = frankenphp_configs(directory, laravel, args.compress)
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI)
@@ -324,7 +367,7 @@ def main():
                                              concurrency,
                                              expected, method, body,
                                              group == "classic" and arm == "hamster", warmup,
-                                             headers))
+                                             headers, fpm))
                 for arm, runs in rows.items():
                     runs.sort(key=lambda r: r["rps"])
                     median = runs[len(runs) // 2]
@@ -334,6 +377,8 @@ def main():
                         extra["prefork"] = args.prefork
                     if laravel_like:
                         extra["compress"] = args.compress
+                    if arm == "hamster" and group == "classic":
+                        extra["backend"] = "php-fpm unix" if fpm else "php-cgi tcp"
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)

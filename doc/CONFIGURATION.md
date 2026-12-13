@@ -201,7 +201,8 @@ optimum. See `doc/REVERSE_PROXY_V1.md` for the full semantics.
 
 A FastCGI location runs the PHP scripts under `root` through FastCGI endpoints
 the operator starts, for example `php-cgi.exe -b 127.0.0.1:9001` with
-`PHP_FCGI_MAX_REQUESTS=0`. Hamster never starts or restarts them. `root` and
+`PHP_FCGI_MAX_REQUESTS=0`, or a PHP-FPM pool on Linux. Hamster never starts or
+restarts them. `root` and
 `servers` are required; the other fields show their defaults:
 
 ```toml
@@ -211,7 +212,7 @@ handler = "fastcgi"
 root = "sites/wiki"
 
 [hosts.locations.fastcgi]
-servers = ["127.0.0.1:9001", "127.0.0.1:9002"]  # 1-64, numeric IP:port, no duplicates
+servers = ["127.0.0.1:9001", "127.0.0.1:9002"]  # 1-64, numeric IP:port or unix:/path, no duplicates
 concurrency = 1               # 1-256 exchanges per server at once
 index = "index.php"           # relative .php path: front controller and directory index
 connect_timeout = 5           # seconds, 1-3600: waiting for a slot, then the connect
@@ -221,8 +222,10 @@ resolve_cache = 1             # seconds, 0-60: reuse a path's script resolution;
 ```
 
 `php-cgi` on Windows serves one connection at a time, so each process is one
-`servers` entry with `concurrency = 1`. Hostnames are refused rather than
-resolved. On Windows, that single-exchange configuration uses a bounded
+`servers` entry with `concurrency = 1`; for a PHP-FPM pool set `concurrency` to
+its worker count. On Unix an entry may be `unix:` followed by the absolute path
+of a Unix domain socket, such as PHP-FPM's `listen = /run/php/app.sock`;
+Windows refuses that form. Hostnames are refused rather than resolved. On Windows, that single-exchange configuration uses a bounded
 blocking-pool TCP connect when `connect_timeout <= 5`; longer timeouts and
 multiplexing endpoints use async connect, and only for a server that has no
 kept connection: with `keep_connections` (the default) a connection whose
@@ -773,7 +776,7 @@ canonicalized or are not directories; PHP executable/script paths that are
 missing or not files; and proxy upstreams that are not `http://host[:port]`,
 cannot be resolved, or carry out-of-range timeouts or `max_idle`; and FastCGI
 locations without a root or `servers`, with nonnumeric, duplicate or port-0
-servers, out-of-range `concurrency` or timeouts, or an `index` that is not a
+servers, `unix:` servers that are relative, too long or on Windows, out-of-range `concurrency` or timeouts, or an `index` that is not a
 relative `.php` path inside the root. Errors identify the field plus the host/location index or
 name where applicable. No dangerous input is silently repaired, and PHP is not
 searched from `PATH`.
