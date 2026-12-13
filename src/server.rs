@@ -95,6 +95,26 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         crate::windows_child_containment::establish().map_err(ServerError::ChildContainment)?;
     }
 
+    // The operational log first, so every line after this one is written
+    // where and how the operator asked.
+    if let Some(settings) = config.log() {
+        crate::oplog::install(settings).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot open server.log.path {}: {error}",
+                    settings
+                        .path()
+                        .map_or_else(String::new, |path| path.display().to_string())
+                ),
+            )
+        })?;
+        log_info!("Server log {}", settings.description());
+    }
+    if let Some(settings) = config.request_id() {
+        log_info!("Request identifiers: {}", settings.description());
+    }
+
     // Started before any worker or listener: a log target that cannot be
     // written is a startup failure, not something an operator discovers under
     // load. Absent configuration means no queue and no writer task at all.
@@ -102,7 +122,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         None => (None, None),
         Some(settings) => {
             let (log, writer) = crate::access_log::start(settings)?;
-            outln!(
+            log_info!(
                 "Access log writing to {} (queue {}, query {}, rotation {})",
                 settings.target_description(),
                 settings.queue_capacity(),
@@ -151,7 +171,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     };
     for worker in workers {
-        outln!(
+        log_info!(
             "PHP worker pool {} worker {} ready after {:.3} ms",
             worker.label,
             worker.pid,
@@ -167,7 +187,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     for upstream in config.upstreams() {
         // The address was resolved once during configuration and is never
         // re-resolved, so it is printed where the operator will look for it.
-        outln!(
+        log_info!(
             "Proxy upstream {} -> http://{}",
             upstream.label(),
             upstream.address()
@@ -182,7 +202,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        outln!("FastCGI {} -> {servers}", backend.label());
+        log_info!("FastCGI {} -> {servers}", backend.label());
     }
     // Every listener is bound before any is served, so a failure to bind the
     // second one never leaves the first serving on its own.
@@ -231,7 +251,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(name) = config.control_name() {
         match crate::control::ControlListener::bind(name) {
             Ok(listener) => {
-                outln!("Control endpoint listening on {}", listener.path());
+                log_info!("Control endpoint listening on {}", listener.path());
                 let (shutdown_tx, shutdown_rx) = oneshot::channel();
                 control_task = Some((
                     shutdown_tx,
@@ -258,7 +278,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         let trigger = tokio::select! {
             signal = console_shutdown => signal,
             _ = stop_rx.recv() => {
-                outln!("Control endpoint requested shutdown");
+                log_info!("Control endpoint requested shutdown");
                 "control"
             }
         };
@@ -282,14 +302,14 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     // set to, and a configured limit is not something a running server should
     // have to be asked for.
     match config.http_limits().max_body_memory() {
-        0 => outln!("Request body memory budget disabled (server.max_body_memory = 0)"),
-        limit => outln!("Request body memory budget {limit} bytes"),
+        0 => log_info!("Request body memory budget disabled (server.max_body_memory = 0)"),
+        limit => log_info!("Request body memory budget {limit} bytes"),
     }
     for listener in &listeners {
         let address = listener.address();
         match &listener.tls {
             None => {
-                outln!("Hamster Wheel listening on http://{address}");
+                log_info!("Hamster Wheel listening on http://{address}");
                 lifecycle!(
                     event::LISTENER_BOUND,
                     "scheme" = "http",
@@ -297,7 +317,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                 );
             }
             Some(tls) => {
-                outln!(
+                log_info!(
                     "Hamster Wheel listening on https://{address} ({} certificate(s), TLS 1.2/1.3, ALPN {}, handshake timeout {} s)",
                     tls.certificates().len(),
                     if tls.http2() {
@@ -309,7 +329,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                 );
                 // Report the current generation at startup and after reload.
                 for certificate in tls.certificates().iter() {
-                    outln!(
+                    log_info!(
                         "TLS certificate {} for {}: valid until {} ({} days)",
                         certificate.field,
                         certificate.names,
@@ -317,7 +337,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                         certificate.days_left
                     );
                     if let Some(note) = certificate.note {
-                        outln!("TLS certificate {}: note: {note}", certificate.field);
+                        log_info!("TLS certificate {}: note: {note}", certificate.field);
                     }
                 }
             }
@@ -330,12 +350,12 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     let (admin_shutdown, admin_task) = match admin_listener {
         None => (None, None),
         Some((settings, listener)) => {
-            outln!(
+            log_info!(
                 "Admin listener on http://{} serving /health, /ready and /metrics",
                 settings.listen()
             );
             if settings.is_public() {
-                errln!(
+                log_warn!(
                     "Admin listener {} is not a loopback address: health, readiness and metrics are reachable from the network, with no TLS and no authentication",
                     settings.listen()
                 );
@@ -394,7 +414,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     let shutdown_result = config.shutdown_workers().await;
     let outcome = match (serve_result, shutdown_result) {
         (Ok(()), Ok(())) => {
-            outln!("Hamster Wheel stopped");
+            log_info!("Hamster Wheel stopped");
             lifecycle!(event::STOPPED, "graceful" = true);
             Ok(())
         }
@@ -529,6 +549,11 @@ impl Generations {
                 crate::config::ConfigError::Reload(format!("the reload task failed: {error}"))
             })??;
         let published = Arc::new(compiled);
+        // The log's level is the one part of `[server.log]` a reload may
+        // change (the destination and format are refused above).
+        if let Some(settings) = published.log() {
+            crate::oplog::set_level(settings.level());
+        }
         *self
             .current
             .write()
@@ -559,6 +584,7 @@ impl Serving {
                 generation: 1,
                 access_log,
                 metrics,
+                request_id: None,
             },
             Self::Published(generations) => {
                 let serving = generations.current();
@@ -568,6 +594,7 @@ impl Serving {
                     generation: serving.generation(),
                     access_log,
                     metrics,
+                    request_id: serving.request_id().cloned(),
                 }
             }
         }
@@ -597,6 +624,9 @@ struct ServeContext {
     generation: u64,
     access_log: Option<Arc<AccessLog>>,
     metrics: Option<Arc<ServerMetrics>>,
+    /// `[server.request_id]` of the generation this connection was accepted
+    /// under.
+    request_id: Option<Arc<crate::request_id::Settings>>,
 }
 
 /// Serves one cleartext listener. Kept as the entry point every existing
@@ -658,7 +688,7 @@ where
                 let local_addr = match stream.local_addr() {
                     Ok(local_addr) => local_addr,
                     Err(error) => {
-                        errln!("failed to identify accepted connection: {error}");
+                        log_warn!("failed to identify accepted connection: {error}");
                         continue;
                     }
                 };
@@ -676,7 +706,7 @@ where
             }
             join_result = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = join_result {
-                    errln!("connection task failed: {error}");
+                    log_error!("connection task failed: {error}");
                 }
             }
             () = &mut shutdown => break,
@@ -688,11 +718,11 @@ where
 
     while let Some(join_result) = connections.join_next().await {
         if let Err(error) = join_result {
-            errln!("connection task failed during shutdown: {error}");
+            log_error!("connection task failed during shutdown: {error}");
         }
     }
 
-    outln!("HTTP listeners drained");
+    log_info!("HTTP listeners drained");
     lifecycle!(event::LISTENERS_DRAINED);
     Ok(())
 }
@@ -817,6 +847,7 @@ where
         generation: 1,
         access_log: None,
         metrics: None,
+        request_id: config.request_id().cloned(),
     };
     let transport = TransportInfo::new(
         SocketAddr::from(([127, 0, 0, 1], 40_000)),
@@ -856,22 +887,33 @@ async fn serve_http<I>(
         generation,
         access_log,
         metrics,
+        request_id,
     } = context;
     let transport = connection_info.transport();
     let request_signals = Arc::clone(&close_signals);
     let service =
-        hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+        hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
             // Whether this request may leave body bytes unread when the
             // connection closes; see `LingeringClose`.
             request_signals.request_declared_body(!request.body().is_end_stream());
+            // Made before routing, so every backend sees it as a header.
+            let assigned = request_id
+                .as_ref()
+                .map(|settings| settings.assign(request.headers_mut()));
+            let echo = request_id
+                .as_ref()
+                .filter(|settings| settings.response_header())
+                .map(|settings| settings.header().clone())
+                .zip(assigned.clone());
             let router = Arc::clone(&router);
             let scope = scope.clone();
             // Taken before the handler runs so the record measures the whole
             // request, and so a handler cannot change what was asked for.
             let started = std::time::Instant::now();
-            let start = access_log
-                .as_ref()
-                .map(|log| log.begin(&request, connection_info, generation));
+            let start = access_log.as_ref().map(|log| {
+                log.begin(&request, connection_info, generation)
+                    .with_request_id(assigned.as_ref())
+            });
             let access_log = access_log.clone();
             let metrics = metrics.clone();
             async move {
@@ -883,7 +925,10 @@ async fn serve_http<I>(
                         scope.as_deref(),
                     )
                     .await;
-                served.map(|response| {
+                served.map(|mut response| {
+                    if let Some((name, value)) = echo {
+                        response.headers_mut().insert(name, value);
+                    }
                     MaybeObserved::wrap(
                         started,
                         access_log.as_ref(),
@@ -916,7 +961,7 @@ async fn serve_http<I>(
         tokio::select! {
             result = &mut connection => {
                 if let Err(error) = result && should_report_connection_error(&error) {
-                    errln!(
+                    log_warn!(
                         "failed to serve connection from {} to {}: {error}",
                         transport.peer_addr(),
                         transport.local_addr()
@@ -946,7 +991,7 @@ async fn serve_http<I>(
                     if let Ok(Err(error)) = timeout(period, connection.as_mut()).await
                         && should_report_connection_error(&error)
                     {
-                        errln!(
+                        log_debug!(
                             "failed to gracefully close connection from {} to {}: {error}",
                             transport.peer_addr(),
                             transport.local_addr()
@@ -968,7 +1013,7 @@ async fn serve_http<I>(
     tokio::select! {
         result = &mut connection => {
             if let Err(error) = result && should_report_connection_error(&error) {
-                errln!(
+                log_warn!(
                     "failed to serve connection from {} to {}: {error}",
                     transport.peer_addr(),
                     transport.local_addr()
@@ -997,7 +1042,7 @@ async fn serve_http<I>(
                 .await
                     && should_report_connection_error(&error)
                 {
-                    errln!(
+                    log_debug!(
                         "failed to gracefully close connection from {} to {}: {error}",
                         transport.peer_addr(),
                         transport.local_addr()
@@ -1115,7 +1160,7 @@ fn hangup_without_certificates() -> io::Result<Option<SignalTask>> {
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     Ok(Some(Box::pin(async move {
         while signal.recv().await.is_some() {
-            outln!(
+            log_info!(
                 "SIGHUP ignored: no TLS listener has certificates to reload (SIGUSR1 reloads the configuration)"
             );
         }
@@ -1131,13 +1176,13 @@ fn hangup_without_certificates() -> io::Result<Option<SignalTask>> {
 async fn report_certificate_reload(tls: &TlsListener) {
     match tls.reload_certificates().await {
         Ok(reports) => {
-            outln!(
+            log_info!(
                 "TLS certificate reload succeeded ({} certificate(s))",
                 reports.len()
             );
             lifecycle!(event::CERTIFICATES_RELOADED, "certificates" = reports.len(),);
             for certificate in reports.iter() {
-                outln!(
+                log_info!(
                     "TLS certificate {} for {}: valid until {} ({} days)",
                     certificate.field,
                     certificate.names,
@@ -1145,12 +1190,12 @@ async fn report_certificate_reload(tls: &TlsListener) {
                     certificate.days_left
                 );
                 if let Some(note) = certificate.note {
-                    outln!("TLS certificate {}: note: {note}", certificate.field);
+                    log_info!("TLS certificate {}: note: {note}", certificate.field);
                 }
             }
         }
         Err(error) => {
-            errln!("TLS certificate reload failed; previous set remains active: {error}");
+            log_error!("TLS certificate reload failed; previous set remains active: {error}");
             lifecycle!(
                 event::CERTIFICATE_RELOAD_REFUSED,
                 "reason" = error.to_string(),
@@ -1206,7 +1251,7 @@ async fn report_configuration_reload(generations: &Generations) {
     let serving = generations.current().generation();
     match generations.reload().await {
         Ok(published) => {
-            outln!(
+            log_info!(
                 "Configuration reload published generation {} (was {serving})",
                 published.generation()
             );
@@ -1217,7 +1262,7 @@ async fn report_configuration_reload(generations: &Generations) {
             );
         }
         Err(error) => {
-            errln!("Configuration reload refused; generation {serving} still serving: {error}");
+            log_error!("Configuration reload refused; generation {serving} still serving: {error}");
             lifecycle!(
                 event::RELOAD_REFUSED,
                 "reason" = error.to_string(),

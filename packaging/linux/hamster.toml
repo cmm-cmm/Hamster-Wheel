@@ -1,6 +1,6 @@
 # Example configuration installed by the Linux packages. It serves the page in
 # /usr/share/hamster-wheel/public on port 8080 and exposes /health, /ready and
-# /metrics on a loopback-only admin port. doc/CONFIGURATION.md lists every key.
+# /metrics on a loopback-only admin port. doc/hamster.reference.toml lists every key.
 #
 # After editing: `hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate`,
 # then `systemctl reload hamster-wheel` for reloadable keys or

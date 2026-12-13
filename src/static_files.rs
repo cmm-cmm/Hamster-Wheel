@@ -922,11 +922,11 @@ fn error_response(error: FileError) -> Response<ResponseBody> {
         FileError::Forbidden => text_response(StatusCode::FORBIDDEN, "Forbidden"),
         FileError::NotFound => text_response(StatusCode::NOT_FOUND, "Not Found"),
         FileError::FinalPath(error) => {
-            errln!("cannot determine the final location of an opened static file: {error}");
+            log_error!("cannot determine the final location of an opened static file: {error}");
             text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         }
         FileError::Io(error) => {
-            errln!("failed to serve static file: {error}");
+            log_error!("failed to serve static file: {error}");
             text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         }
     }

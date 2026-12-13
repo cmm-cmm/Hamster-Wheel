@@ -18,42 +18,11 @@
 //! line buffer, exactly as before, so ordering and blocking behavior toward a
 //! slow reader are unchanged.
 //!
-//! This crate's own unit tests keep the standard macros, because only they
-//! reach libtest's per-test output capture; a direct write would interleave
-//! every expected diagnostic with the test report. The process-level
-//! regressions in `tests/` run the real binary, which uses the macros below.
-
-/// `println!` that drops the line when stdout cannot be written.
-#[cfg(not(test))]
-macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stdout().lock(), $($arg)*);
-    }};
-}
-
-/// `eprintln!` that drops the line when stderr cannot be written.
-#[cfg(not(test))]
-macro_rules! errln {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)*);
-    }};
-}
-
-#[cfg(test)]
-macro_rules! outln {
-    ($($arg:tt)*) => {
-        ::std::println!($($arg)*)
-    };
-}
-
-#[cfg(test)]
-macro_rules! errln {
-    ($($arg:tt)*) => {
-        ::std::eprintln!($($arg)*)
-    };
-}
+//! The lines themselves are written by `src/oplog.rs`, through the
+//! `log_error!`, `log_warn!`, `log_info!` and `log_debug!` macros below.
+//! This crate's own unit tests write through the standard macros instead,
+//! because only they reach libtest's per-test output capture. The
+//! process-level regressions in `tests/` run the real binary.
 
 /// Records one lifecycle event in the configured log, if there is one.
 ///
@@ -69,4 +38,35 @@ macro_rules! lifecycle {
             ::std::vec![$(($key, ::std::convert::Into::into($value))),*],
         )
     };
+}
+
+/// Writes one operational line at a level (`src/oplog.rs`). The arguments
+/// are formatted only when the level is enabled.
+macro_rules! oplog_at {
+    ($level:expr, $($arg:tt)*) => {{
+        let level = $level;
+        if $crate::oplog::enabled(level) {
+            $crate::oplog::write(level, ::std::format_args!($($arg)*));
+        }
+    }};
+}
+
+/// An unrecovered failure.
+macro_rules! log_error {
+    ($($arg:tt)*) => { oplog_at!($crate::oplog::Level::Error, $($arg)*) };
+}
+
+/// A handled failure.
+macro_rules! log_warn {
+    ($($arg:tt)*) => { oplog_at!($crate::oplog::Level::Warn, $($arg)*) };
+}
+
+/// What the server did.
+macro_rules! log_info {
+    ($($arg:tt)*) => { oplog_at!($crate::oplog::Level::Info, $($arg)*) };
+}
+
+/// Per-connection detail that is normal on a public listener.
+macro_rules! log_debug {
+    ($($arg:tt)*) => { oplog_at!($crate::oplog::Level::Debug, $($arg)*) };
 }

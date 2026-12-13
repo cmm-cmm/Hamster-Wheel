@@ -1,5 +1,5 @@
 # Configuration baked into the container image. Mount your own over
-# /etc/hamster-wheel/hamster.toml; doc/CONFIGURATION.md lists every key.
+# /etc/hamster-wheel/hamster.toml; doc/hamster.reference.toml lists every key.
 
 [server]
 listen = "0.0.0.0:8080"

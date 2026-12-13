@@ -387,7 +387,7 @@ impl FastCgiBackend {
         {
             return;
         }
-        errln!(
+        log_warn!(
             "FastCGI {}: {what} ({total} of this kind since start; reported at most once per {} s)",
             self.config.label,
             FAILURE_NOTICE_PERIOD_MS / 1_000
@@ -1065,14 +1065,14 @@ pub(crate) async fn serve(
             target
         }
         Ok(Err(error)) => {
-            errln!(
+            log_error!(
                 "FastCGI {}: resolving a request path failed: {error}",
                 backend.label()
             );
             return simple_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
         }
         Err(error) => {
-            errln!(
+            log_error!(
                 "FastCGI {}: path resolution task failed: {error}",
                 backend.label()
             );
@@ -1670,7 +1670,7 @@ pub(crate) fn head_end(head: &[u8]) -> Option<usize> {
 fn log_stderr(label: &str, content: &[u8]) {
     let text = String::from_utf8_lossy(content);
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        errln!("FastCGI {label} stderr: {}", line.trim_end());
+        log_warn!("FastCGI {label} stderr: {}", line.trim_end());
     }
 }
 

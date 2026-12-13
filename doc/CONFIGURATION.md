@@ -1,5 +1,10 @@
 # Runtime Configuration
 
+Every key, with its default and range, is listed in
+`doc/hamster.reference.toml`; a test keeps that file complete. For a
+walk-through from install to a monitored, reloadable server, see
+`doc/DEPLOYMENT.md`.
+
 For startup, backend ownership, readiness and signal procedures on Windows,
 see `doc/WINDOWS_OPERATIONS.md`.
 
@@ -163,6 +168,69 @@ max_response_size = 536870912
 HAMSTER_LARAVEL_PATH = "www/pms"
 ```
 
+A `redirect` location answers every request with a redirect, on both
+listeners. The usual uses are a moved path and a `[[hosts]]` block for a
+domain that moved:
+
+```toml
+[[hosts]]
+name = "old.example"
+
+[[hosts.locations]]
+path = "/"
+handler = "redirect"
+
+[hosts.locations.redirect]
+to = "https://{host}"     # required; here https://new.example would also do
+status = 308              # 301, 302, 303, 307 or 308 (default)
+keep_path = true          # default: append the request's path and query
+```
+
+To send cleartext HTTP to HTTPS on this server, use
+`server.tls.redirect_cleartext` (below), not a location: both listeners route
+through the same hosts and locations, so a location that redirects every path
+to the same host over HTTPS would also answer the HTTPS requests, each with a
+redirect to itself. With `[server.tls]` present, validation refuses a
+`redirect` whose `to` is `https://{host}`, or `https://{host}:<the TLS
+port>`, with `keep_path`, and names `redirect_cleartext` instead.
+
+`to` is `https://` or `http://` with a host, or a path starting with a single
+`/`; anything else, including a protocol-relative `//host`, is refused.
+`{host}` may appear once, as the host of an absolute target, and is replaced
+by the request's host name, lowercased and without its port. It is safe to
+reflect: routing has already matched that name against the host's `name` and
+`aliases`, and a request for any other host is a 404 that never reaches this
+handler. With `keep_path` the whole request path, this location's prefix
+included, and its query are appended, so `to` may not carry a query or
+fragment of its own; a trailing `/` on `to` is dropped so the path is not
+doubled. With a relative `to`, a Location that would start with `//` or `/\`
+(`to = "/"` and a request for `//other.example/`, which a browser reads as
+another host) has its leading slashes and backslashes collapsed to one, so a
+relative redirect always stays on the requested host. `root`, `php`, `proxy`, `fastcgi`, `compress` and `precompressed` are
+refused on a redirect location. 308 and 307 keep a POST a POST; 301 and 302
+let clients turn it into a GET. `--validate` prints one
+`redirect=<host><path> <status> <to>` line per location.
+
+Any location may set response headers:
+
+```toml
+[hosts.locations.headers]
+Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+X-Content-Type-Options = "nosniff"
+Cache-Control = "public, max-age=86400"
+```
+
+Each is set on every response the location gives, its own 404s and
+errors included, after compression, and replaces a value the handler or the
+application set (a `Server` entry replaces Hamster's). Headers the server
+manages are refused: `Connection`, `Content-Encoding`, `Content-Length`,
+`Content-Range`, `Date`, `Keep-Alive`, `Location`, `Proxy-Connection`, `TE`,
+`Trailer`, `Transfer-Encoding`, `Upgrade` and `Vary`. So are an empty table,
+a name given twice in different case, and a value that is not visible ASCII,
+spaces or tabs. A request that matches no location, or a host-wide
+`deny_paths`/`deny_names` 404, does not carry them. Both `redirect` and
+`headers` may change on reload.
+
 A reverse-proxy location forwards to one HTTP/1.1 upstream. Only `upstream`
 is required; the other fields show their defaults:
 
@@ -268,7 +336,21 @@ default = true                # at most one; used for no or unknown SNI
 ```
 
 `server.listen` becomes optional when `[server.tls]` is present, so a server
-can be HTTPS-only; with neither, validation fails. Both listeners serve every
+can be HTTPS-only; with neither, validation fails.
+
+`redirect_cleartext = true` in `[server.tls]` answers every cleartext request
+to a configured host with `308 Permanent Redirect` to the same host over HTTPS:
+`https://<host><path and query>`, with `:<port>` after the host when the TLS
+listener's port is not 443. The host is the routed one, lowercased and without
+the cleartext port. Routing runs first, so an unknown host still gets 404, a
+malformed one 400 and a path traversal 403, and no `Location` ever names a
+host this server does not serve; a path a location denies is redirected, and
+HTTPS denies it. It needs `server.listen` (validation says so otherwise),
+defaults to `false`, and a reload may turn it on or off. `--validate` prints
+`redirect_cleartext=308 https://{host}:<port> +path` when it is on. Requests
+that arrive over HTTPS are served as usual. Behind a load balancer that
+terminates TLS and forwards cleartext, leave it off: every request would
+arrive as cleartext and be redirected forever. Both listeners serve every
 host and share `max_connections`, the HTTP limits and the router. A TLS
 connection that has not finished its handshake occupies a connection slot, and
 `handshake_timeout` is a total deadline from accept, not an inactivity timer.
@@ -377,9 +459,11 @@ With `rotate_bytes` the log's own writer rotates the file at that size and
 keeps `keep` archives beside it, splitting only at a record boundary. The file is opened at startup,
 before pools start and before listeners bind, so a path that cannot be written
 is a startup failure; a path naming an existing directory, an empty path and a
-queue outside the range are configuration errors. Hamster appends and never
-rotates: stream rotation belongs to the Service wrapper or to an out-of-process
-tool.
+queue outside the range are configuration errors. Without `rotate_bytes`
+Hamster only appends; an external tool can then rotate the file with
+`copytruncate` (the file is opened for appending, so writes continue at the new
+end), but must not rename it, because the server keeps writing to the handle it
+opened.
 
 No headers other than the validated authority are logged, and no bodies. A
 query string is omitted unless `include_query = true`, in which case the values
@@ -388,6 +472,46 @@ and never waited on: when it is full the record is dropped, counted, reported
 in the log as a `log_dropped` record and shown by the control endpoint's
 `status` as `access_log=<target> queued= written= dropped= failed=`. See
 `doc/ACCESS_LOG_0_8.md` for the record fields and the complete behaviour.
+
+The server's own lines (listeners bound, workers ready or replaced, backend
+errors, reloads) form a second, separate log. Without a section they are what
+they have always been: info lines on stdout, everything else on stderr, with
+no prefix, which is what systemd's journal and container runtimes expect. A
+`[server.log]` section gives them a level, a format and, if wanted, a file:
+
+```toml
+[server.log]
+level = "info"               # "error", "warn", "info" (default) or "debug"
+format = "text"              # "text" (default): 2026-12-13T04:40:01.123Z WARN  message
+                             # "json": {"ts":"...","level":"warn","msg":"..."}
+path = "logs/server.log"     # omit for stderr; relative resolves beside this file
+rotate_bytes = 10485760      # 0 or absent: never rotate; at least 4096; needs path
+keep = 4                     # archives kept, 0-64; needs rotate_bytes
+```
+
+A reload may change `level`; a change to anything else in the section is
+refused until a restart, because the file is open and the format is what a log
+shipper parses. `debug` adds per-connection detail that is normal on a public
+listener (a client that closed during a graceful close). See
+`doc/SERVER_LOG.md`.
+
+Each request can carry an identifier that the response, the access log and the
+application all see:
+
+```toml
+[server.request_id]
+header = "X-Request-Id"      # default
+trust_incoming = false       # default: a client's value is replaced
+response_header = true       # default: the response carries the identifier
+```
+
+The identifier is 32 hex digits, unique across processes and restarts. It is
+set as a request header before routing, so a PHP worker or FastCGI script reads
+it as `$_SERVER['HTTP_X_REQUEST_ID']` and a proxied upstream receives the
+header. The access record gains a `request_id` field. Set `trust_incoming` only
+behind a proxy that sets the header itself; even then a value longer than 128
+bytes, empty, or not visible ASCII is replaced. The section may be added,
+changed or removed by a reload.
 
 A configuration file can be checked without running it:
 
@@ -410,7 +534,8 @@ graph, static roots, `deny_paths`, `deny_names`, host aliases, and the
 per-connection timeouts — and refuses it by name otherwise. Everything that
 owns operating-system state is carried unchanged into the published
 generation, so `server.listen`, `server.tls`, `server.control`,
-`server.admin`, `server.access_log`, `server.max_body_memory`,
+`server.admin`, `server.access_log`, `server.log` (except its `level`),
+`server.max_body_memory`,
 `server.http1_max_buffer_size`, and any change to a PHP pool, proxy upstream
 or FastCGI endpoint (including adding or removing one) need a restart instead.
 `max_connections` is read once by the accept loop. See

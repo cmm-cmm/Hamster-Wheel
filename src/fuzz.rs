@@ -311,6 +311,9 @@ body_read_timeout = 2
 max_body_memory = 1048576
 http1_max_buffer_size = 16384
 
+[server.request_id]
+trust_incoming = true
+
 [[hosts]]
 name = "localhost"
 aliases = ["127.0.0.1", "example.test"]

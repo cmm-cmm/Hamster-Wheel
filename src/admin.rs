@@ -128,14 +128,14 @@ pub async fn serve(
                         connections.spawn(serve_connection(stream, state));
                     }
                     Err(error) => {
-                        errln!("admin listener accept failed: {error}");
+                        log_error!("admin listener accept failed: {error}");
                         return;
                     }
                 }
             }
             joined = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = joined {
-                    errln!("admin connection task failed: {error}");
+                    log_warn!("admin connection task failed: {error}");
                 }
             }
             changed = shutdown.changed() => {
@@ -166,7 +166,7 @@ async fn serve_connection(stream: TcpStream, state: Arc<AdminState>) {
     {
         // A scraper that disconnects mid-answer is ordinary peer behaviour and
         // is filtered by the same rule the application listener uses.
-        errln!("admin connection failed: {error}");
+        log_debug!("admin connection failed: {error}");
     }
 }
 

@@ -119,6 +119,37 @@ struct RawServer {
     control: Option<RawControl>,
     access_log: Option<RawAccessLog>,
     admin: Option<RawAdmin>,
+    log: Option<RawLog>,
+    request_id: Option<RawRequestId>,
+}
+
+/// The operational log (`src/oplog.rs`). Absent means the output the server
+/// has always written: info on stdout, the rest on stderr, unprefixed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLog {
+    /// `error`, `warn`, `info` (default) or `debug`. A reload may change it.
+    level: Option<String>,
+    /// `text` (default) or `json`.
+    format: Option<String>,
+    /// Log file, resolved beside this configuration file. Absent means stderr.
+    path: Option<String>,
+    rotate_bytes: Option<u64>,
+    keep: Option<usize>,
+}
+
+/// Request identifiers (`src/request_id.rs`). Absent means none are made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRequestId {
+    /// The header that carries the identifier. Defaults to `X-Request-Id`.
+    header: Option<String>,
+    /// Keep an identifier the client sent instead of replacing it. Only for a
+    /// server behind a proxy that sets the header itself.
+    #[serde(default)]
+    trust_incoming: bool,
+    /// Send the identifier back on the response. Defaults to true.
+    response_header: Option<bool>,
 }
 
 /// The administrative listener. Absent means health, readiness and metrics are
@@ -206,6 +237,8 @@ struct RawTls {
     handshake_timeout: Option<u64>,
     #[serde(default)]
     http2: bool,
+    #[serde(default)]
+    redirect_cleartext: bool,
     certificates: Vec<RawCertificate>,
 }
 
@@ -296,6 +329,21 @@ struct RawLocation {
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
+    redirect: Option<RawRedirect>,
+    /// Response headers set on every response from this location.
+    headers: Option<BTreeMap<String, String>>,
+}
+
+/// The target of a `redirect` location (`src/redirect.rs`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedirect {
+    /// `https://{host}`, an absolute URL, or a path starting with `/`.
+    to: String,
+    /// 301, 302, 303, 307 or 308 (default).
+    status: Option<u16>,
+    /// Append the request's path and query to `to`. Defaults to true.
+    keep_path: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -375,10 +423,14 @@ pub struct RuntimeConfig {
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
+    log: Option<crate::oplog::Settings>,
+    request_id: Option<Arc<crate::request_id::Settings>>,
     router: Arc<HostRouter>,
     php_pools: Vec<Arc<PhpWorkerPool>>,
     upstreams: Vec<Arc<Upstream>>,
     fastcgi_backends: Vec<Arc<FastCgiBackend>>,
+    /// Every redirect location, as `host/path` and what it answers.
+    redirects: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -556,6 +608,18 @@ impl RuntimeConfig {
         self.access_log.as_ref()
     }
 
+    /// The operational log settings, when `[server.log]` was configured.
+    pub fn log(&self) -> Option<&crate::oplog::Settings> {
+        self.log.as_ref()
+    }
+
+    /// The request identifier settings, when `[server.request_id]` was
+    /// configured. Per generation: a reload may turn them on, off or change
+    /// them.
+    pub fn request_id(&self) -> Option<&Arc<crate::request_id::Settings>> {
+        self.request_id.as_ref()
+    }
+
     /// The administrative listener's settings, when one was configured.
     pub fn admin(&self) -> Option<crate::admin::Settings> {
         self.admin
@@ -683,6 +747,12 @@ impl RuntimeConfig {
     /// Every reverse-proxy upstream, in configuration order.
     pub fn upstreams(&self) -> &[Arc<Upstream>] {
         &self.upstreams
+    }
+
+    /// Every redirect location, as `host/path` and its target, in
+    /// configuration order.
+    pub fn redirects(&self) -> &[(String, String)] {
+        &self.redirects
     }
 
     /// Every FastCGI location's backend, in configuration order.
@@ -880,6 +950,8 @@ fn builtin_raw_config() -> RawConfig {
             control: None,
             access_log: None,
             admin: None,
+            log: None,
+            request_id: None,
             listen: Some(DEFAULT_LISTEN.to_owned()),
             tls: None,
             max_connections: default_max_connections(),
@@ -907,6 +979,8 @@ fn builtin_raw_config() -> RawConfig {
                     php: None,
                     proxy: None,
                     fastcgi: None,
+                    redirect: None,
+                    headers: None,
                 },
                 RawLocation {
                     path: "/".to_owned(),
@@ -919,6 +993,8 @@ fn builtin_raw_config() -> RawConfig {
                     php: None,
                     proxy: None,
                     fastcgi: None,
+                    redirect: None,
+                    headers: None,
                 },
             ],
         }],
@@ -1034,6 +1110,11 @@ pub(crate) struct ValidatedConfig {
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
+    log: Option<crate::oplog::Settings>,
+    request_id: Option<Arc<crate::request_id::Settings>>,
+    /// `[server.tls] redirect_cleartext`: what every cleartext request
+    /// to a configured host answers instead of being routed.
+    cleartext_redirect: Option<Arc<crate::redirect::Redirect>>,
     hosts: Vec<ValidatedHost>,
 }
 
@@ -1048,6 +1129,7 @@ struct ValidatedLocation {
     path: String,
     handler: ValidatedHandler,
     compression: Option<Compression>,
+    headers: Option<crate::handler::LocationHeaders>,
 }
 
 enum ValidatedHandler {
@@ -1092,6 +1174,7 @@ enum ValidatedHandler {
         keep_connections: bool,
         resolve_cache: Duration,
     },
+    Redirect(crate::redirect::Redirect),
 }
 
 #[derive(Clone, Copy)]
@@ -1110,11 +1193,36 @@ pub(crate) fn validate_raw(
         .as_deref()
         .map(|listen| parse_listen(listen, "server.listen"))
         .transpose()?;
+    let redirect_cleartext = raw
+        .server
+        .tls
+        .as_ref()
+        .is_some_and(|tls| tls.redirect_cleartext);
     let tls = raw
         .server
         .tls
         .map(|tls| validate_tls(tls, base_directory))
         .transpose()?;
+    let cleartext_redirect = match (&tls, redirect_cleartext) {
+        (Some(_), false) | (None, _) => None,
+        (Some(_), true) if listen.is_none() => {
+            return Err(ConfigError::Validation(
+                "server.tls.redirect_cleartext needs server.listen; without a cleartext \
+                 listener there is nothing to redirect"
+                    .to_owned(),
+            ));
+        }
+        (Some(tls), true) => {
+            let to = match tls.listen.port() {
+                443 => "https://{host}".to_owned(),
+                port => format!("https://{{host}}:{port}"),
+            };
+            Some(Arc::new(
+                crate::redirect::Redirect::new(&to, Some(308), true)
+                    .map_err(|error| ConfigError::Validation(format!("server.tls.{error}")))?,
+            ))
+        }
+    };
     if let (Some(listen), Some(tls)) = (listen, &tls)
         && listen.port() == tls.listen.port()
         && (listen.ip() == tls.listen.ip()
@@ -1201,6 +1309,14 @@ pub(crate) fn validate_raw(
         None => None,
         Some(settings) => Some(validate_admin(settings, listen, tls.as_ref())?),
     };
+    let log = match raw.server.log {
+        None => None,
+        Some(settings) => Some(validate_log(settings, base_directory)?),
+    };
+    let request_id = match raw.server.request_id {
+        None => None,
+        Some(settings) => Some(Arc::new(validate_request_id(settings)?)),
+    };
     if raw.hosts.is_empty() {
         return Err(ConfigError::Validation(
             "hosts must contain at least one virtual host".to_owned(),
@@ -1273,6 +1389,17 @@ pub(crate) fn validate_raw(
                     location.handler
                 )));
             }
+            if location.redirect.is_some() && location.handler != "redirect" {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.redirect is not valid for handler {:?}",
+                    location.handler
+                )));
+            }
+            let headers = location
+                .headers
+                .as_ref()
+                .map(|headers| validate_location_headers(&context, headers))
+                .transpose()?;
             if location.precompressed.is_some() && location.handler != "static" {
                 return Err(ConfigError::Validation(format!(
                     "{context}.precompressed is not valid for handler {:?}",
@@ -1286,6 +1413,46 @@ pub(crate) fn validate_raw(
                 location.compress_min_length,
             )?;
             let handler = match location.handler.as_str() {
+                "redirect" => {
+                    for (key, present) in [
+                        ("root", location.root.is_some()),
+                        ("php", location.php.is_some()),
+                        ("proxy", location.proxy.is_some()),
+                    ] {
+                        if present {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.{key} is not valid for handler \"redirect\""
+                            )));
+                        }
+                    }
+                    let redirect = location.redirect.ok_or_else(|| {
+                        ConfigError::Validation(format!(
+                            "{context}.redirect is required for handler \"redirect\""
+                        ))
+                    })?;
+                    let redirect = crate::redirect::Redirect::new(
+                        &redirect.to,
+                        redirect.status,
+                        redirect.keep_path.unwrap_or(true),
+                    )
+                    .map_err(|error| {
+                        ConfigError::Validation(format!("{context}.redirect.{error}"))
+                    })?;
+                    // Both listeners share this router, so a location that
+                    // sends every path to HTTPS on the same host would also
+                    // answer HTTPS requests with themselves.
+                    if let Some(tls) = &tls
+                        && redirect.repeats_every_path_over_https(tls.listen.port())
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.redirect.to {:?} would also answer HTTPS requests and \
+                             redirect them to themselves; use server.tls.redirect_cleartext \
+                             = true instead",
+                            redirect.target()
+                        )));
+                    }
+                    ValidatedHandler::Redirect(redirect)
+                }
                 "static" => {
                     if location.php.is_some() {
                         return Err(ConfigError::Validation(format!(
@@ -1550,7 +1717,7 @@ pub(crate) fn validate_raw(
                 }
                 handler => {
                     return Err(ConfigError::Validation(format!(
-                        "{context}.handler {handler:?} is unknown; expected \"static\", \"not_found\", \"php_worker\", \"proxy\", or \"fastcgi\""
+                        "{context}.handler {handler:?} is unknown; expected \"static\", \"not_found\", \"php_worker\", \"proxy\", \"fastcgi\", or \"redirect\""
                     )));
                 }
             };
@@ -1558,6 +1725,7 @@ pub(crate) fn validate_raw(
                 path,
                 handler,
                 compression,
+                headers,
             });
         }
 
@@ -1576,6 +1744,9 @@ pub(crate) fn validate_raw(
         control,
         access_log,
         admin,
+        log,
+        request_id,
+        cleartext_redirect,
         hosts,
     })
 }
@@ -1981,13 +2152,19 @@ pub(crate) fn compile_validated_from(
     let mut php_pools = Vec::new();
     let mut upstreams = Vec::new();
     let mut fastcgi_backends = Vec::new();
+    let mut redirects = Vec::new();
     // One budget for the whole process. Every PHP pool shares it, because the
     // resource it protects is this process's memory, not a pool's queue.
     let body_budget = BodyBudget::new(validated.http_limits.max_body_memory());
     for (host_index, host) in validated.hosts.into_iter().enumerate() {
         let mut locations = Vec::with_capacity(host.locations.len());
         for (location_index, location) in host.locations.into_iter().enumerate() {
+            let label = format!("{}{}", host.name, location.path);
             let handler = match location.handler {
+                ValidatedHandler::Redirect(redirect) => {
+                    redirects.push((label, redirect.description()));
+                    Handler::redirect(redirect)
+                }
                 ValidatedHandler::Static {
                     resolved_root,
                     io,
@@ -2181,6 +2358,10 @@ pub(crate) fn compile_validated_from(
                 Some(compression) => Handler::compressed(handler, compression),
                 None => handler,
             };
+            let handler = match location.headers {
+                Some(headers) => Handler::with_headers(handler, headers),
+                None => handler,
+            };
             locations.push((location.path, handler));
         }
         let location_refs = locations
@@ -2205,7 +2386,8 @@ pub(crate) fn compile_validated_from(
         }
     }
     let router = HostRouter::new(virtual_hosts)
-        .map_err(|error| ConfigError::Compile(format!("host router: {error}")))?;
+        .map_err(|error| ConfigError::Compile(format!("host router: {error}")))?
+        .with_cleartext_redirect(validated.cleartext_redirect);
     if let Some(previous) = carry {
         // A resource the serving generation owns and the new configuration
         // does not would have to be destroyed, which is the same decision as
@@ -2243,10 +2425,13 @@ pub(crate) fn compile_validated_from(
         control: validated.control,
         access_log: validated.access_log,
         admin: validated.admin,
+        log: validated.log,
+        request_id: validated.request_id,
         router: Arc::new(router),
         php_pools,
         upstreams,
         fastcgi_backends,
+        redirects,
     })
 }
 
@@ -2292,6 +2477,8 @@ pub(crate) struct ReloadIdentity {
     control: Option<String>,
     admin: Option<SocketAddr>,
     access_log: Option<String>,
+    /// The log's destination and format; its level may change on reload.
+    log: Option<String>,
     /// The body budget is one allocation shared by every pool, so its size is
     /// fixed for the life of the process.
     max_body_memory: usize,
@@ -2313,6 +2500,10 @@ impl ReloadIdentity {
             control: validated.control.clone(),
             admin: validated.admin.map(|admin| admin.listen()),
             access_log: validated.access_log.as_ref().map(fingerprint_access_log),
+            log: validated
+                .log
+                .as_ref()
+                .map(crate::oplog::Settings::fingerprint),
             max_body_memory: validated.http_limits.max_body_memory(),
             http1_max_buffer_size: validated.http_limits.http1_max_buffer_size(),
             threads: validated.threads,
@@ -2334,6 +2525,7 @@ impl ReloadIdentity {
             (self.control != next.control, "server.control"),
             (self.admin != next.admin, "server.admin"),
             (self.access_log != next.access_log, "server.access_log"),
+            (self.log != next.log, "server.log (other than level)"),
             (
                 self.max_body_memory != next.max_body_memory,
                 "server.max_body_memory",
@@ -2429,6 +2621,124 @@ fn validate_admin(
 /// a path that cannot be written. Validation here is about values a
 /// configuration can get wrong: an unusable queue depth, or a path that names
 /// a directory that is already there.
+fn validate_log(raw: RawLog, base_directory: &Path) -> Result<crate::oplog::Settings, ConfigError> {
+    use crate::oplog::{Format, Level};
+    let level = match raw.level.as_deref() {
+        None => Level::Info,
+        Some(name) => Level::parse(name).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "server.log.level {name:?} is not one of \"error\", \"warn\", \"info\", \"debug\""
+            ))
+        })?,
+    };
+    let format = match raw.format.as_deref() {
+        None => Format::Text,
+        Some(name) => Format::parse(name).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "server.log.format {name:?} is not \"text\" or \"json\""
+            ))
+        })?,
+    };
+    let (path, rotate_bytes, keep) = validate_log_file(
+        "server.log",
+        "stderr",
+        raw.path,
+        raw.rotate_bytes,
+        raw.keep,
+        base_directory,
+    )?;
+    Ok(crate::oplog::Settings::new(
+        level,
+        format,
+        path,
+        rotate_bytes,
+        keep,
+    ))
+}
+
+/// The file, rotation and retention keys shared by `server.log` and
+/// `server.access_log`, checked the same way for both.
+fn validate_log_file(
+    section: &str,
+    otherwise: &str,
+    path: Option<String>,
+    rotate_bytes: Option<u64>,
+    keep: Option<usize>,
+    base_directory: &Path,
+) -> Result<(Option<PathBuf>, Option<u64>, usize), ConfigError> {
+    let rotate = match rotate_bytes {
+        None | Some(0) => None,
+        Some(bytes) if bytes < crate::access_log::MIN_ROTATE_BYTES => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.rotate_bytes must be 0 or at least {}",
+                crate::access_log::MIN_ROTATE_BYTES
+            )));
+        }
+        Some(bytes) => Some(bytes),
+    };
+    let kept = match keep {
+        None => crate::access_log::DEFAULT_KEEP,
+        Some(keep) if keep > crate::access_log::MAX_KEEP => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.keep must be at most {}",
+                crate::access_log::MAX_KEEP
+            )));
+        }
+        Some(keep) => keep,
+    };
+    if rotate.is_none() && keep.is_some() {
+        return Err(ConfigError::Validation(format!(
+            "{section}.keep needs {section}.rotate_bytes"
+        )));
+    }
+    if rotate.is_some() && path.is_none() {
+        return Err(ConfigError::Validation(format!(
+            "{section}.rotate_bytes needs {section}.path; {otherwise} is rotated by whoever owns it"
+        )));
+    }
+    let path = match path {
+        None => None,
+        Some(path) if path.trim().is_empty() => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.path must not be empty; omit it to log to {otherwise}"
+            )));
+        }
+        Some(path) => {
+            let resolved = resolve_path(base_directory, PathBuf::from(path));
+            if resolved.is_dir() {
+                return Err(ConfigError::Validation(format!(
+                    "{section}.path {} is a directory",
+                    resolved.display()
+                )));
+            }
+            Some(resolved)
+        }
+    };
+    Ok((path, rotate, kept))
+}
+
+fn validate_request_id(raw: RawRequestId) -> Result<crate::request_id::Settings, ConfigError> {
+    let name = raw
+        .header
+        .as_deref()
+        .unwrap_or(crate::request_id::DEFAULT_HEADER);
+    let header = hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+        ConfigError::Validation(format!(
+            "server.request_id.header {name:?} is not a valid header name"
+        ))
+    })?;
+    if crate::request_id::RESERVED.contains(&header.as_str()) {
+        return Err(ConfigError::Validation(format!(
+            "server.request_id.header {name:?} is a header the server itself manages"
+        )));
+    }
+    Ok(crate::request_id::Settings::new(
+        header,
+        raw.trust_incoming,
+        raw.response_header.unwrap_or(true),
+    ))
+}
+
 fn validate_access_log(
     raw: RawAccessLog,
     base_directory: &Path,
@@ -2439,58 +2749,18 @@ fn validate_access_log(
             "server.access_log.queue_capacity must be between {MIN_QUEUE_CAPACITY} and {MAX_QUEUE_CAPACITY}"
         )));
     }
-    let rotate_bytes = match raw.rotate_bytes {
-        None | Some(0) => None,
-        Some(bytes) if bytes < crate::access_log::MIN_ROTATE_BYTES => {
-            return Err(ConfigError::Validation(format!(
-                "server.access_log.rotate_bytes must be 0 or at least {}",
-                crate::access_log::MIN_ROTATE_BYTES
-            )));
-        }
-        Some(bytes) => Some(bytes),
-    };
-    let keep = match raw.keep {
-        None => crate::access_log::DEFAULT_KEEP,
-        Some(keep) if keep > crate::access_log::MAX_KEEP => {
-            return Err(ConfigError::Validation(format!(
-                "server.access_log.keep must be at most {}",
-                crate::access_log::MAX_KEEP
-            )));
-        }
-        Some(keep) => keep,
-    };
-    if rotate_bytes.is_none() && raw.keep.is_some() {
-        // Keeping archives of a file that never rotates is a configuration an
-        // operator cannot have meant, and silently ignoring the key would
-        // leave them believing in rotation they do not have.
-        return Err(ConfigError::Validation(
-            "server.access_log.keep needs server.access_log.rotate_bytes".to_owned(),
-        ));
-    }
-    if rotate_bytes.is_some() && raw.path.is_none() {
-        return Err(ConfigError::Validation(
-            "server.access_log.rotate_bytes needs server.access_log.path; stdout is rotated by whoever owns it"
-                .to_owned(),
-        ));
-    }
-    let path = match raw.path {
-        None => None,
-        Some(path) if path.trim().is_empty() => {
-            return Err(ConfigError::Validation(
-                "server.access_log.path must not be empty; omit it to log to stdout".to_owned(),
-            ));
-        }
-        Some(path) => {
-            let resolved = resolve_path(base_directory, PathBuf::from(path));
-            if resolved.is_dir() {
-                return Err(ConfigError::Validation(format!(
-                    "server.access_log.path {} is a directory",
-                    resolved.display()
-                )));
-            }
-            Some(resolved)
-        }
-    };
+    // Keeping archives of a file that never rotates is a configuration an
+    // operator cannot have meant, and silently ignoring the key would leave
+    // them believing in rotation they do not have: `validate_log_file`
+    // refuses it, for this log and for `server.log`.
+    let (path, rotate_bytes, keep) = validate_log_file(
+        "server.access_log",
+        "stdout",
+        raw.path,
+        raw.rotate_bytes,
+        raw.keep,
+        base_directory,
+    )?;
     Ok(crate::access_log::Settings::new(
         path,
         raw.include_query,
@@ -2503,6 +2773,59 @@ fn validate_access_log(
 /// `compress = ["zstd", "br", "gzip"]`: the encodings a location may compress
 /// its responses with at request time, in the server's order of preference,
 /// and `compress_min_length`, the smallest known-length body worth it.
+/// Header names a location may not set: the server owns them, and setting
+/// one would break framing, compression or the redirect itself.
+const MANAGED_RESPONSE_HEADERS: &[&str] = &[
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-range",
+    "date",
+    "keep-alive",
+    "location",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "vary",
+];
+
+fn validate_location_headers(
+    context: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<crate::handler::LocationHeaders, ConfigError> {
+    use hyper::header::{HeaderName, HeaderValue};
+    if headers.is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "{context}.headers lists no header; leave it out instead"
+        )));
+    }
+    let mut out: Vec<(HeaderName, HeaderValue)> = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let parsed = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            ConfigError::Validation(format!("{context}.headers: {name:?} is not a header name"))
+        })?;
+        if MANAGED_RESPONSE_HEADERS.contains(&parsed.as_str()) {
+            return Err(ConfigError::Validation(format!(
+                "{context}.headers: {name:?} is a header the server itself manages"
+            )));
+        }
+        if out.iter().any(|(existing, _)| *existing == parsed) {
+            return Err(ConfigError::Validation(format!(
+                "{context}.headers names {name:?} twice"
+            )));
+        }
+        let parsed_value = HeaderValue::from_str(value).map_err(|_| {
+            ConfigError::Validation(format!(
+                "{context}.headers.{name}: the value must be visible ASCII, spaces or tabs"
+            ))
+        })?;
+        out.push((parsed, parsed_value));
+    }
+    Ok(out.into())
+}
+
 fn validate_compress(
     context: &str,
     handler: &str,
@@ -2517,9 +2840,9 @@ fn validate_compress(
         }
         return Ok(None);
     };
-    if handler == "not_found" {
+    if handler == "not_found" || handler == "redirect" {
         return Err(ConfigError::Validation(format!(
-            "{context}.compress is not valid for handler \"not_found\""
+            "{context}.compress is not valid for handler {handler:?}"
         )));
     }
     if values.is_empty() {
@@ -2629,6 +2952,99 @@ fn compile_router_error(hostname: &str, field: &str, error: RouterBuildError) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `doc/hamster.reference.toml` is the one place an operator sees every
+    /// key. This fails when a field is added to a `Raw*` struct and not to
+    /// the reference, when a `Raw*` struct is added without a table here, and
+    /// (through `deny_unknown_fields`) when the reference lists a key the
+    /// server no longer accepts.
+    #[test]
+    fn the_reference_lists_every_key() {
+        const TABLES: &[(&str, &str)] = &[
+            ("RawConfig", ""),
+            ("RawServer", "server"),
+            ("RawLog", "server.log"),
+            ("RawRequestId", "server.request_id"),
+            ("RawAdmin", "server.admin"),
+            ("RawAccessLog", "server.access_log"),
+            ("RawControl", "server.control"),
+            ("RawTls", "server.tls"),
+            ("RawCertificate", "server.tls.certificates"),
+            ("RawHost", "hosts"),
+            ("RawLocation", "hosts.locations"),
+            ("RawFastCgi", "hosts.locations.fastcgi"),
+            ("RawProxy", "hosts.locations.proxy"),
+            ("RawPhpWorker", "hosts.locations.php"),
+            ("RawRedirect", "hosts.locations.redirect"),
+        ];
+        fn collect(value: &toml::Value, path: &str, keys: &mut std::collections::BTreeSet<String>) {
+            match value {
+                toml::Value::Table(table) => {
+                    for (key, child) in table {
+                        let child_path = if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        keys.insert(child_path.clone());
+                        collect(child, &child_path, keys);
+                    }
+                }
+                toml::Value::Array(items) => {
+                    for item in items {
+                        collect(item, path, keys);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let reference = include_str!("../doc/hamster.reference.toml");
+        let raw: Result<RawConfig, _> = toml::from_str(reference);
+        assert!(raw.is_ok(), "the reference is not accepted: {raw:?}");
+        let value: toml::Value = toml::from_str(reference).expect("reference is TOML");
+        let mut keys = std::collections::BTreeSet::new();
+        collect(&value, "", &mut keys);
+
+        let source = include_str!("config.rs");
+        let mut missing = Vec::new();
+        let mut structs = 0;
+        for (name, prefix) in TABLES {
+            let opening = format!("struct {name} {{\n");
+            let start = source
+                .find(&opening)
+                .unwrap_or_else(|| panic!("struct {name} not found"))
+                + opening.len();
+            let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+            for line in body.lines().map(str::trim) {
+                if line.starts_with("//") || line.starts_with('#') {
+                    continue;
+                }
+                let Some((field, _)) = line.split_once(": ") else {
+                    continue;
+                };
+                let path = if prefix.is_empty() {
+                    field.to_owned()
+                } else {
+                    format!("{prefix}.{field}")
+                };
+                if !keys.contains(&path) {
+                    missing.push(path);
+                }
+            }
+            structs += 1;
+        }
+        assert!(
+            missing.is_empty(),
+            "missing from the reference: {missing:?}"
+        );
+        let declared =
+            source.matches("\nstruct Raw").count() + source.matches("\npub struct Raw").count();
+        assert_eq!(
+            declared, structs,
+            "a Raw* struct has no entry in TABLES, so its keys are unchecked"
+        );
+    }
 
     fn localhost() -> hyper::HeaderMap {
         let mut headers = hyper::HeaderMap::new();
@@ -2967,6 +3383,47 @@ path = \"ignored\"
                 assert!(!message.contains('\n'), "{message:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_reload_turns_redirect_cleartext_on_and_off_without_touching_tls() {
+        let scratch = ReloadScratch::new("cleartext");
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        fs::write(scratch.0.join("site.crt"), generated.cert.pem()).unwrap();
+        fs::write(
+            scratch.0.join("site.key"),
+            generated.signing_key.serialize_pem(),
+        )
+        .unwrap();
+        let with = |redirect: bool| {
+            format!(
+                "{}
+[server.tls]
+listen = \"127.0.0.1:8443\"
+redirect_cleartext = {redirect}
+\
+                 [[server.tls.certificates]]\ncert = \"site.crt\"\nkey = \"site.key\"\n\
+                 names = [\"localhost\"]\n",
+                reloadable("127.0.0.1:8080", "public")
+            )
+        };
+        let path = scratch.write(&with(false));
+        let serving = load_file(&path).unwrap();
+        assert!(serving.router().cleartext_redirect().is_none());
+
+        fs::write(&path, with(true)).unwrap();
+        let on = reload(&serving).unwrap();
+        assert_eq!(
+            on.router()
+                .cleartext_redirect()
+                .map(crate::redirect::Redirect::description),
+            Some("308 https://{host}:8443 +path".to_owned())
+        );
+        // The listener is carried, not rebuilt: TLS itself did not change.
+        assert!(Arc::ptr_eq(serving.tls().unwrap(), on.tls().unwrap()));
+
+        fs::write(&path, with(false)).unwrap();
+        assert!(reload(&on).unwrap().router().cleartext_redirect().is_none());
     }
 
     #[test]

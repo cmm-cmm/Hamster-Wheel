@@ -370,6 +370,7 @@ impl AccessLog {
             .map(Box::from);
         RequestStart {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            request_id: None,
             generation,
             at_ms: unix_millis(),
             method: Box::from(request.method().as_str()),
@@ -412,6 +413,8 @@ impl AccessLog {
 /// Everything known about a request before its response exists.
 pub(crate) struct RequestStart {
     id: u64,
+    /// The request identifier (`[server.request_id]`), when one was made.
+    request_id: Option<Box<str>>,
     /// The configuration generation that admitted this request, so a record
     /// can be placed in the configuration it was served under.
     generation: u64,
@@ -422,6 +425,14 @@ pub(crate) struct RequestStart {
     version: &'static str,
     scheme: &'static str,
     peer: SocketAddr,
+}
+
+impl RequestStart {
+    /// Adds the request identifier the server assigned before routing.
+    pub(crate) fn with_request_id(mut self, value: Option<&hyper::header::HeaderValue>) -> Self {
+        self.request_id = value.and_then(|value| value.to_str().ok()).map(Box::from);
+        self
+    }
 }
 
 /// One finished request, or one note from the log about itself.
@@ -498,6 +509,10 @@ impl Record {
                     start.at_ms, start.id, start.generation
                 );
                 escape_json(&start.method, out);
+                if let Some(request_id) = &start.request_id {
+                    out.push_str(r#"","request_id":""#);
+                    escape_json(request_id, out);
+                }
                 out.push_str(r#"","target":""#);
                 escape_json(&start.target, out);
                 out.push('"');
@@ -764,10 +779,7 @@ struct FileSink {
 
 impl FileSink {
     fn open(path: PathBuf, rotate_bytes: Option<u64>, keep: usize) -> io::Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = open_log_file(&path)?;
         // Appending to an existing file counts what is already there, so a
         // restart cannot grow the file past its bound.
         let written = file.metadata().map(|data| data.len()).unwrap_or(0);
@@ -796,7 +808,7 @@ impl FileSink {
             Ok(()) => self.reported_failure = false,
             Err(error) => {
                 if !self.reported_failure {
-                    errln!(
+                    log_warn!(
                         "access log rotation failed, still writing to {}: {error}",
                         self.path.display()
                     );
@@ -887,7 +899,7 @@ fn first_record(records: &[u8]) -> usize {
 ///
 /// With `keep` of zero the active file is simply removed, which is what an
 /// operator asking for no archives means.
-fn shift_archives(path: &Path, keep: usize) -> io::Result<()> {
+pub(crate) fn shift_archives(path: &Path, keep: usize) -> io::Result<()> {
     let archive = |index: usize| {
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{index}"));
@@ -968,7 +980,7 @@ async fn write_records(
                     // Once: a log target that has gone away would otherwise
                     // report every batch, and this report goes to the same
                     // stream the records may be using.
-                    errln!("access log write failed; records are being dropped: {error}");
+                    log_error!("access log write failed; records are being dropped: {error}");
                     reported_failure = true;
                 }
             }
@@ -976,7 +988,7 @@ async fn write_records(
     }
 }
 
-fn unix_millis() -> u64 {
+pub(crate) fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
@@ -1030,7 +1042,19 @@ fn is_redacted_key(key: &str) -> bool {
 ///
 /// A record is one line, and a client controls the request target, so an
 /// unescaped newline or quote would let a request write its own log record.
-fn escape_json(value: &str, out: &mut String) {
+/// Opens a log for appending. A file this creates is readable by its owner
+/// and group only (0640 before the umask) on Unix: request paths and queries
+/// can carry tokens, and a worker's stderr can carry anything. An existing
+/// file keeps the mode an operator gave it.
+pub(crate) fn open_log_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
+    options.open(path)
+}
+
+pub(crate) fn escape_json(value: &str, out: &mut String) {
     for character in value.chars() {
         match character {
             '"' => out.push_str("\\\""),
@@ -1040,7 +1064,7 @@ fn escape_json(value: &str, out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            control if control < '\u{20}' => {
+            control if control.is_control() => {
                 let _ = write!(out, "\\u{:04x}", control as u32);
             }
             ordinary => out.push(ordinary),
@@ -1103,6 +1127,7 @@ mod tests {
         assert_eq!(escaped(r#"say "hi"\no"#), r#"say \"hi\"\\no"#);
         assert_eq!(escaped("tab\there"), "tab\\there");
         assert_eq!(escaped("bell\u{07}"), "bell\\u0007");
+        assert_eq!(escaped("del\u{7f}csi\u{9b}"), "del\\u007fcsi\\u009b");
         assert_eq!(escaped("carriage\r"), "carriage\\r");
         // Text outside ASCII is already valid inside a JSON string.
         assert_eq!(escaped("khách/á"), "khách/á");
@@ -1325,5 +1350,30 @@ mod tests {
         );
         assert_eq!(default_error_reason(StatusCode::NOT_FOUND), None);
         assert_eq!(default_error_reason(StatusCode::OK), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_log_file_is_not_readable_by_other_users() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = std::env::temp_dir().join(format!(
+            "hamster-log-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("fresh.log");
+        drop(open_log_file(&path).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o007, 0, "mode {mode:o}");
+        // An existing file keeps the mode an operator chose.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log_file(&path).unwrap());
+        let kept = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(kept & 0o777, 0o644);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
