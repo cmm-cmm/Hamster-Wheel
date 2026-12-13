@@ -44,7 +44,8 @@ connection scheme for the reverse proxy and the PHP worker protocol.
 Not in v1, deliberately: ACME, certificate reload, OCSP stapling, client
 certificates (mTLS), upstream TLS, HTTP/2, HTTP/3, a Windows certificate store,
 automatic HTTP to HTTPS redirect, HSTS, and binding a host to the cleartext
-listener only.
+listener only. (Several came later. OCSP stapling, client certificates and
+the session settings are in `doc/TLS_OPTIONS.md`.)
 
 ## Architecture
 
@@ -520,7 +521,8 @@ was boxed).
   before calling shutdown, so the socket closes without `close_notify` (read
   from source, not tested).
 - **Resumption state** is rustls's default 256-entry in-memory cache per
-  process, lost on restart; no stateless ticket key exists.
+  process, lost on restart; no stateless ticket key exists. (Later made
+  configurable: `session_cache` and `session_tickets`, `doc/TLS_OPTIONS.md`.)
 - **Dependencies:** rustls, tokio-rustls and the aws-lc-rs provider
   (`aws-lc-sys` builds native code with `cmake`/`cc`). The release binary grew
   from 2.95 MB to 5.32 MB. A `ring` provider was not evaluated.

@@ -239,7 +239,18 @@ struct RawTls {
     http2: bool,
     #[serde(default)]
     redirect_cleartext: bool,
+    min_version: Option<String>,
+    session_cache: Option<usize>,
+    #[serde(default)]
+    session_tickets: bool,
+    client_auth: Option<RawClientAuth>,
     certificates: Vec<RawCertificate>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClientAuth {
+    ca: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,6 +261,7 @@ struct RawCertificate {
     names: Vec<String>,
     #[serde(default)]
     default: bool,
+    ocsp: Option<PathBuf>,
 }
 
 /// The thread count used when `server.threads` is not set.
@@ -1954,13 +1966,55 @@ fn validate_tls(tls: RawTls, base_directory: &Path) -> Result<TlsSource, ConfigE
             key: resolve_path(base_directory, certificate.key),
             names,
             default: certificate.default,
+            ocsp: match certificate.ocsp {
+                Some(path) if path.as_os_str().is_empty() => {
+                    return Err(ConfigError::Validation(format!(
+                        "{field}.ocsp must not be empty"
+                    )));
+                }
+                path => path.map(|path| resolve_path(base_directory, path)),
+            },
             field,
         });
     }
+    let min_version = match tls.min_version.as_deref() {
+        None | Some("1.2") => crate::tls::MinVersion::Tls12,
+        Some("1.3") => crate::tls::MinVersion::Tls13,
+        Some(other) => {
+            return Err(ConfigError::Validation(format!(
+                "server.tls.min_version must be \"1.2\" or \"1.3\", got {other:?}"
+            )));
+        }
+    };
+    let session_cache = match tls.session_cache {
+        None => crate::tls::DEFAULT_SESSION_CACHE,
+        Some(size) if size <= crate::tls::MAX_SESSION_CACHE => size,
+        Some(_) => {
+            return Err(ConfigError::Validation(format!(
+                "server.tls.session_cache must be between 0 and {}",
+                crate::tls::MAX_SESSION_CACHE
+            )));
+        }
+    };
+    let client_ca = match tls.client_auth {
+        None => None,
+        Some(auth) if auth.ca.as_os_str().is_empty() => {
+            return Err(ConfigError::Validation(
+                "server.tls.client_auth.ca must not be empty".to_owned(),
+            ));
+        }
+        Some(auth) => Some(resolve_path(base_directory, auth.ca)),
+    };
     Ok(TlsSource {
         listen,
         handshake_timeout,
         http2: tls.http2,
+        options: crate::tls::TlsOptions {
+            min_version,
+            session_cache,
+            session_tickets: tls.session_tickets,
+            client_ca,
+        },
         certificates,
     })
 }
@@ -2553,10 +2607,11 @@ fn fingerprint_tls(source: &TlsSource) -> String {
         .iter()
         .map(|certificate| {
             format!(
-                "{}:{}:{}:{}:{}",
+                "{}:{}:{}:{:?}:{}:{}",
                 certificate.field,
                 certificate.cert.display(),
                 certificate.key.display(),
+                certificate.ocsp,
                 certificate
                     .names
                     .iter()
@@ -2569,8 +2624,8 @@ fn fingerprint_tls(source: &TlsSource) -> String {
         .collect::<Vec<_>>()
         .join("|");
     format!(
-        "{}|{:?}|{}|{certificates}",
-        source.listen, source.handshake_timeout, source.http2
+        "{}|{:?}|{}|{:?}|{certificates}",
+        source.listen, source.handshake_timeout, source.http2, source.options
     )
 }
 
@@ -2970,6 +3025,7 @@ mod tests {
             ("RawControl", "server.control"),
             ("RawTls", "server.tls"),
             ("RawCertificate", "server.tls.certificates"),
+            ("RawClientAuth", "server.tls.client_auth"),
             ("RawHost", "hosts"),
             ("RawLocation", "hosts.locations"),
             ("RawFastCgi", "hosts.locations.fastcgi"),

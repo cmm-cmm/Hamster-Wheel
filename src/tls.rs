@@ -34,11 +34,15 @@ use tokio::{
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
-        self, RootCertStore, ServerConfig,
+        self, RootCertStore, ServerConfig, SupportedProtocolVersion,
         client::{verify_server_cert_signed_by_trust_anchor, verify_server_name},
         crypto::CryptoProvider,
         pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
-        server::{ClientHello, ParsedCertificate, ResolvesServerCert},
+        server::{
+            ClientHello, NoServerSessionStorage, ParsedCertificate, ProducesTickets,
+            ResolvesServerCert, ServerSessionMemoryCache, StoresServerSessions,
+            WebPkiClientVerifier,
+        },
         sign::CertifiedKey,
     },
     server::TlsStream,
@@ -47,10 +51,20 @@ use tokio_rustls::{
 use crate::router::valid_hostname;
 
 #[cfg(test)]
+mod options_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 mod x509;
 
 pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sessions kept for resumption when `server.tls.session_cache` is not set:
+/// rustls's own default.
+pub(crate) const DEFAULT_SESSION_CACHE: usize = 256;
+/// Upper bound on `server.tls.session_cache`. A stored session is a few
+/// hundred bytes, so this is a few hundred MiB at most.
+pub(crate) const MAX_SESSION_CACHE: usize = 1_048_576;
+/// Largest stapled OCSP response. Real ones are 1-5 KiB.
+const MAX_OCSP_RESPONSE: usize = 32 * 1_024;
 pub(crate) const MAX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The application protocols this listener speaks. A client that offers ALPN
@@ -202,6 +216,86 @@ pub(crate) struct CertificateSource {
     pub(crate) key: PathBuf,
     pub(crate) names: Vec<TlsName>,
     pub(crate) default: bool,
+    /// A DER OCSP response to staple, read with the certificate.
+    pub(crate) ocsp: Option<PathBuf>,
+}
+
+/// The lowest protocol version a client may negotiate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MinVersion {
+    #[default]
+    Tls12,
+    Tls13,
+}
+
+impl MinVersion {
+    fn versions(self) -> &'static [&'static SupportedProtocolVersion] {
+        match self {
+            Self::Tls12 => rustls::DEFAULT_VERSIONS,
+            Self::Tls13 => TLS13_ONLY,
+        }
+    }
+}
+
+impl fmt::Display for MinVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Tls12 => "1.2",
+            Self::Tls13 => "1.3",
+        })
+    }
+}
+
+static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+/// Settings of `[server.tls]` beyond the listener and the certificates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TlsOptions {
+    pub(crate) min_version: MinVersion,
+    /// Sessions kept in memory for resumption; 0 turns stateful resumption off.
+    pub(crate) session_cache: usize,
+    /// Stateless TLS session tickets with a key that rotates every six hours.
+    pub(crate) session_tickets: bool,
+    /// PEM file of the CAs a client certificate must chain to. When set,
+    /// every client must present one.
+    pub(crate) client_ca: Option<PathBuf>,
+}
+
+impl Default for TlsOptions {
+    fn default() -> Self {
+        Self {
+            min_version: MinVersion::Tls12,
+            session_cache: DEFAULT_SESSION_CACHE,
+            session_tickets: false,
+            client_ca: None,
+        }
+    }
+}
+
+/// Resumption state that outlives a certificate reload, so a reload does not
+/// make every returning client do a full handshake.
+struct Resumption {
+    storage: Arc<dyn StoresServerSessions>,
+    ticketer: Option<Arc<dyn ProducesTickets>>,
+}
+
+impl Resumption {
+    fn new(options: &TlsOptions) -> Result<Self, String> {
+        let storage: Arc<dyn StoresServerSessions> = if options.session_cache == 0 {
+            Arc::new(NoServerSessionStorage {})
+        } else {
+            ServerSessionMemoryCache::new(options.session_cache)
+        };
+        let ticketer = if options.session_tickets {
+            Some(
+                rustls::crypto::aws_lc_rs::Ticketer::new()
+                    .map_err(|error| format!("server.tls.session_tickets: {error}"))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self { storage, ticketer })
+    }
 }
 
 /// The validated `[server.tls]` table.
@@ -210,6 +304,7 @@ pub(crate) struct TlsSource {
     pub(crate) handshake_timeout: Duration,
     /// Offer `h2` in ALPN, ahead of `http/1.1`.
     pub(crate) http2: bool,
+    pub(crate) options: TlsOptions,
     pub(crate) certificates: Vec<CertificateSource>,
 }
 
@@ -222,6 +317,8 @@ pub struct TlsListener {
     reload_gate: Arc<Mutex<()>>,
     handshake_timeout: Duration,
     http2: bool,
+    options: TlsOptions,
+    resumption: Arc<Resumption>,
     stats: HandshakeStats,
     #[cfg(test)]
     handshakes_started: AtomicU64,
@@ -244,6 +341,8 @@ pub struct CertificateReport {
     pub days_left: i64,
     /// A property the server cannot decide, stated rather than guessed.
     pub note: Option<&'static str>,
+    /// Whether an OCSP response is stapled to this certificate.
+    pub ocsp: bool,
 }
 
 impl fmt::Debug for TlsListener {
@@ -266,7 +365,14 @@ impl TlsListener {
     /// setup. Errors name the configuration field and path, never key bytes.
     pub(crate) fn compile(source: TlsSource) -> Result<Self, String> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let current = compile_set(&source.certificates, Arc::clone(&provider), source.http2)?;
+        let resumption = Arc::new(Resumption::new(&source.options)?);
+        let current = compile_set(
+            &source.certificates,
+            Arc::clone(&provider),
+            source.http2,
+            &source.options,
+            &resumption,
+        )?;
         Ok(Self {
             address: source.listen,
             source: source.certificates.into_boxed_slice(),
@@ -275,6 +381,8 @@ impl TlsListener {
             reload_gate: Arc::new(Mutex::new(())),
             handshake_timeout: source.handshake_timeout,
             http2: source.http2,
+            options: source.options,
+            resumption,
             stats: HandshakeStats::new(),
             #[cfg(test)]
             handshakes_started: AtomicU64::new(0),
@@ -288,11 +396,24 @@ impl TlsListener {
         let source = self.source.to_vec();
         let provider = Arc::clone(&self.provider);
         let http2 = self.http2;
+        let options = self.options.clone();
+        let shared = Arc::clone(&self.resumption);
         // Cancellation cannot stop a queued/running blocking filesystem job.
         // That job retains serialization until it finishes; on success keep
         // the guard through adoption too, preventing out-of-order commits.
         let (replacement, _gate) = tokio::task::spawn_blocking(move || {
-            compile_set(&source, provider, http2).map(|replacement| (replacement, gate))
+            // A resumed session skips client certificate verification, so
+            // with client authentication a reload starts empty: a client whose
+            // CA was just removed from the bundle cannot resume its way past
+            // the new one. Without it, keeping the state is what makes a
+            // reload invisible to returning clients.
+            let resumption = if options.client_ca.is_some() {
+                Arc::new(Resumption::new(&options)?)
+            } else {
+                shared
+            };
+            compile_set(&source, provider, http2, &options, &resumption)
+                .map(|replacement| (replacement, gate))
         })
         .await
         .map_err(|error| format!("TLS certificate reload task failed: {error}"))??;
@@ -318,6 +439,30 @@ impl TlsListener {
     }
 
     /// Whether ALPN offers `h2`.
+    /// The protocol versions clients may negotiate, for the startup log.
+    pub const fn versions_label(&self) -> &'static str {
+        match self.options.min_version {
+            MinVersion::Tls12 => "TLS 1.2/1.3",
+            MinVersion::Tls13 => "TLS 1.3",
+        }
+    }
+
+    /// The `[server.tls]` settings beyond listener and certificates, as one
+    /// `key=value` line for `validate` and the startup log.
+    pub fn options_summary(&self) -> String {
+        format!(
+            "min_version={} session_cache={} session_tickets={} client_auth={}",
+            self.options.min_version,
+            self.options.session_cache,
+            self.options.session_tickets,
+            if self.options.client_ca.is_some() {
+                "required"
+            } else {
+                "off"
+            }
+        )
+    }
+
     pub const fn http2(&self) -> bool {
         self.http2
     }
@@ -386,6 +531,8 @@ fn compile_set(
     certificates: &[CertificateSource],
     provider: Arc<CryptoProvider>,
     http2: bool,
+    options: &TlsOptions,
+    resumption: &Resumption,
 ) -> Result<CertificateSet, String> {
     let now = unix_now();
     let mut resolver = CertificateResolver::default();
@@ -417,11 +564,23 @@ fn compile_set(
         reports.push(report);
     }
     let resolver = Arc::new(resolver);
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|error| format!("server.tls: {error}"))?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+    let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(options.min_version.versions())
+        .map_err(|error| format!("server.tls: {error}"))?;
+    let builder = match &options.client_ca {
+        None => builder.with_no_client_auth(),
+        Some(path) => builder.with_client_cert_verifier(client_verifier(path, provider)?),
+    };
+    let mut config =
+        builder.with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+    config.session_storage = Arc::clone(&resumption.storage);
+    if let Some(ticketer) = &resumption.ticketer {
+        config.ticketer = Arc::clone(ticketer);
+    } else if options.session_cache == 0 {
+        // Without a cache or a ticketer a TLS 1.3 ticket could never be
+        // redeemed, so do not send any.
+        config.send_tls13_tickets = 0;
+    }
     // The server's preference order: rustls picks the first of ours the
     // client also offers. A client that offers no ALPN still gets HTTP/1.1.
     config.alpn_protocols = if http2 {
@@ -434,6 +593,62 @@ fn compile_set(
         resolver,
         reports: reports.into(),
     })
+}
+
+/// Builds the verifier for `server.tls.client_auth.ca`. The file is read on
+/// every certificate reload, so a renewed CA bundle needs no restart.
+fn client_verifier(
+    path: &std::path::Path,
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, String> {
+    let shown = path.display();
+    let pem = fs::read(path)
+        .map_err(|error| format!("server.tls.client_auth.ca {shown} cannot be read: {error}"))?;
+    let mut roots = RootCertStore::empty();
+    let mut count = 0_usize;
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        let certificate = certificate.map_err(|error| {
+            format!("server.tls.client_auth.ca {shown} is not valid PEM: {error}")
+        })?;
+        roots.add(certificate).map_err(|error| {
+            format!(
+                "server.tls.client_auth.ca {shown}: certificate {}: {error}",
+                count + 1
+            )
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(format!(
+            "server.tls.client_auth.ca {shown} contains no CERTIFICATE block"
+        ));
+    }
+    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|error| format!("server.tls.client_auth.ca {shown}: {error}"))
+}
+
+/// Reads a DER OCSP response for stapling. Only its outer shape is checked:
+/// the client verifies the response, and an unusable one is ignored by it.
+fn load_ocsp(field: &str, path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let shown = path.display();
+    let der =
+        fs::read(path).map_err(|error| format!("{field}.ocsp {shown} cannot be read: {error}"))?;
+    // Stapled into every handshake, and a client refuses a handshake message
+    // over 64 KiB, so a file this large is a mistake, not a response.
+    if der.len() > MAX_OCSP_RESPONSE {
+        return Err(format!(
+            "{field}.ocsp {shown} is {} bytes; an OCSP response is at most {MAX_OCSP_RESPONSE}",
+            der.len()
+        ));
+    }
+    // An OCSPResponse is a DER SEQUENCE; a PEM or empty file is a mistake.
+    if der.len() < 3 || der[0] != 0x30 {
+        return Err(format!(
+            "{field}.ocsp {shown} is not a DER OCSP response (expected binary DER, as written by `openssl ocsp -respout`)"
+        ));
+    }
+    Ok(der)
 }
 
 fn unix_now() -> i64 {
@@ -481,7 +696,7 @@ fn load_certified_key(
     })?;
     drop(key_pem);
 
-    let certified = CertifiedKey::from_der(chain, key, provider).map_err(|error| {
+    let mut certified = CertifiedKey::from_der(chain, key, provider).map_err(|error| {
         format!(
             "{field}: certificate {cert_path} and key {key_path} cannot be used together: {error}"
         )
@@ -572,6 +787,9 @@ fn load_certified_key(
             "the file holds only the leaf and not its issuer; clients that do not already have the issuing CA certificate will reject it",
         );
     }
+    if let Some(path) = &source.ocsp {
+        certified.ocsp = Some(load_ocsp(field, path)?);
+    }
     let not_after = summaries[0].not_after;
     let report = CertificateReport {
         field: field.clone(),
@@ -584,6 +802,7 @@ fn load_certified_key(
         not_after: not_after.to_string(),
         days_left: (not_after.0 - now).div_euclid(86_400),
         note,
+        ocsp: certified.ocsp.is_some(),
     };
     Ok((Arc::new(certified), report))
 }

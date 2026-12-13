@@ -1775,3 +1775,89 @@ fn validation_message_in(source: &str, directory: &Path) -> String {
         Ok(_) => panic!("expected a validation error, the configuration compiled"),
     }
 }
+
+#[test]
+fn compiles_and_reports_the_tls_options() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    write_certificate(&directory.path, "clients", &["clients.test"]);
+    std::fs::write(
+        directory.path.join("site.ocsp"),
+        [0x30, 0x03, 0x0a, 0x01, 0x00],
+    )
+    .expect("write OCSP");
+    let certificates = certificate_table("site", "[\"localhost\"]", "ocsp = \"site.ocsp\"");
+    let source = tls_config(
+        None,
+        "min_version = \"1.3\"\nsession_cache = 4096\nsession_tickets = true\n\
+         [server.tls.client_auth]\nca = \"clients.crt\"",
+        &certificates,
+    );
+    let compiled = config::compile_str(&source, &directory.path).expect("TLS options compile");
+    let tls = compiled.tls().expect("TLS listener");
+    assert_eq!(
+        tls.options_summary(),
+        "min_version=1.3 session_cache=4096 session_tickets=true client_auth=required"
+    );
+    assert_eq!(tls.versions_label(), "TLS 1.3");
+    assert!(tls.certificates()[0].ocsp);
+
+    let defaults = config::compile_str(
+        &tls_config(None, "", &certificate_table("site", "[\"localhost\"]", "")),
+        &directory.path,
+    )
+    .expect("defaults compile");
+    let tls = defaults.tls().expect("TLS listener");
+    assert_eq!(
+        tls.options_summary(),
+        "min_version=1.2 session_cache=256 session_tickets=false client_auth=off"
+    );
+    assert!(!tls.certificates()[0].ocsp);
+}
+
+#[test]
+fn rejects_invalid_tls_options() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    let certificates = certificate_table("site", "[\"localhost\"]", "");
+    for (extra, expected) in [
+        (
+            "min_version = \"1.1\"",
+            "server.tls.min_version must be \"1.2\" or \"1.3\"",
+        ),
+        (
+            "session_cache = 2000000",
+            "server.tls.session_cache must be between 0 and 1048576",
+        ),
+        (
+            "[server.tls.client_auth]\nca = \"\"",
+            "server.tls.client_auth.ca must not be empty",
+        ),
+        (
+            "[server.tls.client_auth]\nca = \"missing.pem\"",
+            "server.tls.client_auth.ca",
+        ),
+    ] {
+        let message =
+            match config::compile_str(&tls_config(None, extra, &certificates), &directory.path) {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("{extra} compiled"),
+            };
+        assert!(message.contains(expected), "{extra}: {message}");
+    }
+    let message = match config::compile_str(
+        &tls_config(
+            None,
+            "",
+            &certificate_table("site", "[\"localhost\"]", "ocsp = \"\""),
+        ),
+        &directory.path,
+    ) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("empty ocsp compiled"),
+    };
+    assert!(
+        message.contains("server.tls.certificates[0].ocsp must not be empty"),
+        "{message}"
+    );
+}
