@@ -33,6 +33,7 @@
 //! other failure after the request was sent, and is never retried.
 
 use std::{
+    borrow::Cow,
     fmt, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -788,7 +789,10 @@ pub(crate) fn resolve(document_root: &Path, index: &str, uri_path: &str) -> io::
     };
 
     if let Some(position) = segments.iter().position(|segment| is_php_name(segment)) {
-        let relative: PathBuf = segments[..=position].iter().collect();
+        let relative: PathBuf = segments[..=position]
+            .iter()
+            .map(|segment| &**segment)
+            .collect();
         return Ok(
             match static_files::lookup_within(document_root, &relative)? {
                 Lookup::File { path, .. } => script(document_root, path, &segments[position + 1..]),
@@ -798,7 +802,7 @@ pub(crate) fn resolve(document_root: &Path, index: &str, uri_path: &str) -> io::
         );
     }
 
-    let relative: PathBuf = segments.iter().collect();
+    let relative: PathBuf = segments.iter().map(|segment| &**segment).collect();
     match static_files::lookup_within(document_root, &relative)? {
         Lookup::File {
             path,
@@ -855,7 +859,7 @@ pub(crate) fn resolve(document_root: &Path, index: &str, uri_path: &str) -> io::
     )
 }
 
-fn script(document_root: &Path, filename: PathBuf, rest: &[String]) -> Target {
+fn script(document_root: &Path, filename: PathBuf, rest: &[Cow<'_, str>]) -> Target {
     let relative = filename
         .strip_prefix(document_root)
         .expect("a contained path is beneath the root");

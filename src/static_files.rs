@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     convert::Infallible,
     io,
     path::{Path, PathBuf},
@@ -670,7 +671,7 @@ fn open_contained(
 
     let final_location = final_path_of(&file, &candidate).map_err(FileError::FinalPath)?;
     // Component-wise: `/srv/www` does not contain `/srv/www-other`.
-    if !final_location.starts_with(document_root) {
+    if !crate::access::within(document_root, &final_location) {
         return Err(FileError::Forbidden);
     }
     if !metadata.is_file() {
@@ -735,7 +736,10 @@ fn final_path_of(_file: &std::fs::File, candidate: &Path) -> io::Result<PathBuf>
 }
 
 pub(crate) fn normalize_path(uri_path: &str) -> Result<PathBuf, PathError> {
-    let mut normalized: PathBuf = decode_segments(uri_path)?.into_iter().collect();
+    let mut normalized: PathBuf = decode_segments(uri_path)?
+        .iter()
+        .map(|segment| &**segment)
+        .collect();
     if normalized.as_os_str().is_empty() {
         normalized.push(INDEX_FILE);
     }
@@ -747,7 +751,7 @@ pub(crate) fn normalize_path(uri_path: &str) -> Result<PathBuf, PathError> {
 /// `.` segments are dropped; `..`, encoded separators, NUL and (on Windows)
 /// drive or stream syntax are refused, so the segments can only name
 /// something beneath whatever root they are joined to.
-pub(crate) fn decode_segments(uri_path: &str) -> Result<Vec<String>, PathError> {
+pub(crate) fn decode_segments(uri_path: &str) -> Result<Vec<Cow<'_, str>>, PathError> {
     if !uri_path.starts_with('/') {
         return Err(PathError::InvalidEncoding);
     }
@@ -841,7 +845,7 @@ pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result
         return Ok(Lookup::Directory);
     }
     let path = final_path_of(&file, &candidate)?;
-    if !path.starts_with(document_root) {
+    if !crate::access::within(document_root, &path) {
         return Ok(Lookup::Outside);
     }
     if !metadata.is_file() {
@@ -862,7 +866,11 @@ fn is_missing(error: &io::Error) -> bool {
     ) || error.raw_os_error() == Some(123)
 }
 
-fn percent_decode(input: &str) -> Result<String, PathError> {
+/// Decoded `input`; borrowed when it holds no escape, the common case.
+fn percent_decode(input: &str) -> Result<Cow<'_, str>, PathError> {
+    if !input.contains('%') {
+        return Ok(Cow::Borrowed(input));
+    }
     let input = input.as_bytes();
     let mut decoded = Vec::with_capacity(input.len());
     let mut index = 0;
@@ -882,7 +890,9 @@ fn percent_decode(input: &str) -> Result<String, PathError> {
         }
     }
 
-    String::from_utf8(decoded).map_err(|_| PathError::InvalidEncoding)
+    String::from_utf8(decoded)
+        .map(Cow::Owned)
+        .map_err(|_| PathError::InvalidEncoding)
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
@@ -1130,6 +1140,17 @@ mod tests {
             mime_type(Path::new("data.unknown")),
             "application/octet-stream"
         );
+    }
+    #[test]
+    fn plain_segments_are_borrowed_and_escaped_ones_decoded() {
+        let segments = decode_segments("/assets//./caf%C3%A9/a%2Eb/plain.txt").unwrap();
+        assert_eq!(segments, ["assets", "caf\u{e9}", "a.b", "plain.txt"]);
+        assert!(matches!(segments[0], Cow::Borrowed(_)));
+        assert!(matches!(segments[1], Cow::Owned(_)));
+        assert!(matches!(segments[3], Cow::Borrowed(_)));
+        assert_eq!(decode_segments("/a/%2E%2E/b"), Err(PathError::Traversal));
+        assert_eq!(decode_segments("/a/%2"), Err(PathError::InvalidEncoding));
+        assert_eq!(decode_segments("/a/%FF"), Err(PathError::InvalidEncoding));
     }
 }
 

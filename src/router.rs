@@ -384,18 +384,36 @@ fn parse_authority(authority: &str) -> Result<&str, RouteError> {
     Ok(hostname)
 }
 
+/// One pass over the bytes: non-empty labels of at most 63 ASCII letters,
+/// digits and hyphens, not starting or ending with a hyphen, at most 253 bytes
+/// in all. It runs for the `Host` of every request.
 pub(crate) fn valid_hostname(hostname: &str) -> bool {
-    !hostname.is_empty()
-        && hostname.len() <= 253
-        && hostname.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
+    let bytes = hostname.as_bytes();
+    if bytes.is_empty() || bytes.len() > 253 {
+        return false;
+    }
+    let mut label_length = 0usize;
+    let mut previous = b'.';
+    for &byte in bytes {
+        if byte == b'.' {
+            if label_length == 0 || previous == b'-' {
+                return false;
+            }
+            label_length = 0;
+        } else {
+            if !(byte.is_ascii_alphanumeric() || byte == b'-')
+                || (label_length == 0 && byte == b'-')
+            {
+                return false;
+            }
+            label_length += 1;
+            if label_length > 63 {
+                return false;
+            }
+        }
+        previous = byte;
+    }
+    label_length != 0 && previous != b'-'
 }
 
 pub(crate) fn normalize_location(prefix: &str) -> Result<String, RouterBuildError> {
@@ -679,5 +697,75 @@ mod tests {
             RouteError::Misdirected.status(),
             StatusCode::MISDIRECTED_REQUEST
         );
+    }
+
+    /// The label-splitting form the one-pass check replaced.
+    fn split_valid_hostname(hostname: &str) -> bool {
+        !hostname.is_empty()
+            && hostname.len() <= 253
+            && hostname.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+    }
+
+    #[test]
+    fn the_one_pass_hostname_check_agrees_with_the_label_split() {
+        let long_label = "a".repeat(63);
+        let too_long_label = "a".repeat(64);
+        let long_name = format!("{long_label}.{long_label}.{long_label}.{}", "b".repeat(61));
+        let too_long_name = format!("{long_name}c");
+        let mut cases: Vec<String> = [
+            "",
+            ".",
+            "..",
+            "a",
+            "-",
+            "a-",
+            "-a",
+            "a-b",
+            "a.b",
+            "a..b",
+            ".a",
+            "a.",
+            "a.-b",
+            "a-.b",
+            "localhost",
+            "127.0.0.1",
+            "xn--bcher-kva.example",
+            "exa_mple.com",
+            "ex ample",
+            "example.com:80",
+            "[::1]",
+            "caf\u{e9}.example",
+            "A.B-C.d9",
+        ]
+        .iter()
+        .map(|case| (*case).to_owned())
+        .collect();
+        cases.extend([long_label, too_long_label, long_name, too_long_name]);
+        // Every short string over a small alphabet that includes each edge.
+        let alphabet = ['a', '0', '-', '.', '_'];
+        let mut frontier = vec![String::new()];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for prefix in &frontier {
+                for letter in alphabet {
+                    let mut grown = prefix.clone();
+                    grown.push(letter);
+                    next.push(grown);
+                }
+            }
+            cases.extend(next.iter().cloned());
+            frontier = next;
+        }
+        for case in &cases {
+            assert_eq!(valid_hostname(case), split_valid_hostname(case), "{case:?}");
+        }
     }
 }

@@ -3764,3 +3764,43 @@ for B, one warning was logged, and six requests all went to A. With B's
 line was logged, and requests split 3 / 3 again. The single health-check
 failure counted on A is the first probe at startup, which ran before the
 Python server was listening; with `fails = 2` it changed nothing.
+
+## Static path checks without component walks (Linux, 2026-12-13)
+
+Results: `benchmarks/results/static_path_20261213/`. Same 4 vCPU host, client
+and server on it, FrankenPHP 1.14.1.
+
+**What changed.** Per request, a static file was checked against its root by
+walking `std::path` components twice (containment after the open, then the
+`deny_paths` / dotfile check, which also built a `Vec<String>` of the final
+path's segments), its URL was decoded into owned strings twice (routing, then
+the file path), and the `Host` was split into labels. Callgrind attributed
+about 11% of user-space instructions to the component walks. Now containment
+and the deny check decide on the bytes when the final location is the root
+followed by `/` (the kernel's answer for the descriptor and the canonical
+root always are) and fall back to the component walk otherwise; plain URL
+segments are borrowed, not copied; the host check is one pass over the bytes.
+Unit tests compare each fast path with the code it replaced over the same
+cases, including roots with a trailing slash, `.` segments, `www-other`
+siblings, non-UTF-8 names and every short host string over an edge alphabet.
+
+**Instructions (FACT).** 3000 requests for `/index.html` at `-c 4` under
+callgrind, totals including start-up: dev (bbd19da) 101.0 M, branch 86.9 M,
+about 4,700 fewer instructions per request, roughly 15% of the user-space
+work measured before.
+
+**Throughput, branch against dev (FACT).** `linux_http.py static`,
+interleaved. Batch of 6 runs: C32 median 111,794 to 121,800 rps (+9%), CPU per
+request 20.45 to 18.45 µs; C1 17,243 to 18,248 rps. Batch of 12 runs: C32
+106,687 to 111,214 rps (+4%), CPU per request 21.55 to 20.45 µs; C1 20,550 to
+20,185 rps (within noise). Run-to-run spread on this host is ±15%, so the
+honest reading is a gain of a few percent at C32 and none measurable at C1
+(INFERENCE).
+
+**Against FrankenPHP (FACT).** `frankenphp_linux.py static`, twice. Static
+22 B C32: 100,372 vs 50,335 rps (1.99×), then 110,044 vs 53,600 (2.05×).
+Static 22 B C1: 20,294 vs 8,396 (2.42×), then 19,847 vs 8,024 (2.47×). Hamster
+CPU per request at C32 was 23.0 µs against FrankenPHP's 56.75 µs; RSS 8.6 MiB
+against 75.6 MiB. The earlier 1.57× for this cell was measured on a busier
+afternoon of the same host; part of the difference between 1.57× and about
+2× is the host, not this change (INFERENCE).
