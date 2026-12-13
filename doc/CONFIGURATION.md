@@ -203,7 +203,10 @@ reflect: routing has already matched that name against the host's `name` and
 handler. With `keep_path` the whole request path, this location's prefix
 included, and its query are appended, so `to` may not carry a query or
 fragment of its own; a trailing `/` on `to` is dropped so the path is not
-doubled. `root`, `php`, `proxy`, `fastcgi`, `compress` and `precompressed` are
+doubled. With a relative `to`, a Location that would start with `//` or `/\`
+(`to = "/"` and a request for `//other.example/`, which a browser reads as
+another host) has its leading slashes and backslashes collapsed to one, so a
+relative redirect always stays on the requested host. `root`, `php`, `proxy`, `fastcgi`, `compress` and `precompressed` are
 refused on a redirect location. 308 and 307 keep a POST a POST; 301 and 302
 let clients turn it into a GET. `--validate` prints one
 `redirect=<host><path> <status> <to>` line per location.

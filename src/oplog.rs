@@ -20,7 +20,7 @@
 
 use std::{
     fmt::{self, Write as _},
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Write as _},
     path::{Path, PathBuf},
     sync::{
@@ -189,7 +189,7 @@ struct FileTarget {
 
 impl FileTarget {
     fn open(path: PathBuf, rotate_bytes: Option<u64>, keep: usize) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = crate::access_log::open_log_file(&path)?;
         let written = file.metadata().map(|data| data.len()).unwrap_or(0);
         Ok(Self {
             file,
@@ -312,6 +312,7 @@ pub fn write(level: Level, message: fmt::Arguments<'_>) {
 
 /// The unconfigured output: info on stdout, the rest on stderr, no prefix.
 fn write_plain(level: Level, message: fmt::Arguments<'_>) {
+    let message = plain(message);
     if level == Level::Info {
         #[cfg(not(test))]
         {
@@ -329,6 +330,38 @@ fn write_plain(level: Level, message: fmt::Arguments<'_>) {
     }
 }
 
+/// Writes `text` with each control character other than a tab as `\xNN`
+/// (`\u{NNNN}` past U+00FF never occurs: every control is below U+00A0).
+/// Line breaks become `\n` when `one_line`, and are kept otherwise.
+fn escape_controls(text: &str, one_line: bool, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '\t' => out.push(c),
+            '\n' | '\r' if one_line => out.push_str("\\n"),
+            '\n' | '\r' => out.push(c),
+            c if c.is_control() => {
+                let _ = write!(out, "\\x{:02x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+/// `message` with its control characters escaped, line breaks kept: the
+/// unconfigured output has always passed multi-line messages through.
+fn plain(message: fmt::Arguments<'_>) -> String {
+    let text = message.to_string();
+    if !text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    escape_controls(&text, false, &mut out);
+    out
+}
+
 /// One finished line, newline included.
 fn render(format: Format, level: Level, at_ms: u64, message: fmt::Arguments<'_>) -> String {
     let mut line = String::with_capacity(96);
@@ -338,11 +371,15 @@ fn render(format: Format, level: Level, at_ms: u64, message: fmt::Arguments<'_>)
             let _ = write!(line, " {:<5} ", level.name().to_ascii_uppercase());
             // One line per record: a message that carries a newline (a PHP
             // stack trace on a worker's stderr) stays one record.
+            // Other control characters are written as `\xNN`: a PHP
+            // script's stderr can carry a client's input, and a terminal
+            // escape sequence in a log should not act on the terminal that
+            // reads it.
             let start = line.len();
             let _ = write!(line, "{message}");
-            if line[start..].contains(['\n', '\r']) {
+            if line[start..].chars().any(char::is_control) {
                 let tail = line.split_off(start);
-                line.push_str(&tail.replace("\r\n", "\\n").replace(['\n', '\r'], "\\n"));
+                escape_controls(&tail.replace("\r\n", "\n"), true, &mut line);
             }
         }
         Format::Json => {
@@ -421,6 +458,24 @@ mod tests {
             line(Format::Text, Level::Error, "PHP Fatal\nStack trace:\r\n#0"),
             "2026-12-13T04:40:01.123Z ERROR PHP Fatal\\nStack trace:\\n#0\n"
         );
+    }
+
+    #[test]
+    fn text_lines_cannot_carry_terminal_escapes() {
+        assert_eq!(
+            line(
+                Format::Text,
+                Level::Warn,
+                "FastCGI stderr: \u{1b}[2J\u{1b}]0;owned\u{07}\tok\u{7f}\u{9b}"
+            ),
+            "2026-12-13T04:40:01.123Z WARN  FastCGI stderr: \\x1b[2J\\x1b]0;owned\\x07\tok\\x7f\\x9b\n"
+        );
+        assert_eq!(
+            plain(format_args!("a\nb\u{1b}[31m")),
+            "a\nb\\x1b[31m",
+            "the unconfigured output keeps its line breaks"
+        );
+        assert_eq!(plain(format_args!("plain text")), "plain text");
     }
 
     #[test]

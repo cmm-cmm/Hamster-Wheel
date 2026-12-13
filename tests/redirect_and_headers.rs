@@ -185,3 +185,48 @@ async fn redirects_and_location_headers_reach_the_client() {
     task.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn a_relative_target_never_becomes_a_redirect_to_another_host() {
+    let dir = site();
+    let runtime = config::compile_str(
+        "[server]\nlisten = \"127.0.0.1:0\"\n[[hosts]]\nname = \"example.test\"\n\
+         [[hosts.locations]]\npath = \"/\"\nhandler = \"redirect\"\n\
+         [hosts.locations.redirect]\nto = \"/\"\n",
+        &dir,
+    )
+    .unwrap();
+    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(server::serve_with_router(
+        listener,
+        runtime.router_arc(),
+        config::HttpLimits::default(),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    for (target, expected) in [
+        ("//evil.example/x", "/evil.example/x"),
+        ("///evil.example", "/evil.example"),
+        ("/\\evil.example/x", "/evil.example/x"),
+        ("/a//b?c=1", "/a//b?c=1"),
+    ] {
+        let response = exchange(
+            address,
+            &format!("GET {target} HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            response.starts_with("HTTP/1.1 308 "),
+            "{target}: {response}"
+        );
+        assert_eq!(header(&response, "location"), Some(expected), "{target}");
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

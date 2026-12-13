@@ -171,6 +171,20 @@ impl Redirect {
                 location.push_str(path_and_query);
             }
         }
+        // A relative target is resolved by the client against this origin,
+        // and a Location that starts with two slashes, or a slash and a
+        // backslash, which browsers treat alike, names another host: `to =
+        // "/"` with a request for `//evil.example/` must not send the client
+        // there. Collapsing the leading run keeps the redirect on this host.
+        if self.after.is_none()
+            && location.starts_with('/')
+            && location[1..].starts_with(['/', '\\'])
+        {
+            let rest = location.trim_start_matches(['/', '\\']).to_owned();
+            location.clear();
+            location.push('/');
+            location.push_str(&rest);
+        }
         let mut response = Response::new(ResponseBody::buffered(Bytes::from_static(b"Redirect")));
         *response.status_mut() = self.status;
         match HeaderValue::from_str(&location) {

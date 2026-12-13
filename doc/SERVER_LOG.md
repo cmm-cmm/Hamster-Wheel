@@ -42,7 +42,13 @@ writes exactly one line per event, with a UTC timestamp in milliseconds:
 
 A newline inside a message (a PHP stderr line that contains one, for example)
 is written as `\n` in text and escaped in JSON, so one event can never forge a
-second line. With a `path`, the section owns the destination: every level goes
+second line. Other control characters are written as `\xNN` in text (a tab is
+kept), and as `\u00NN` in JSON, so a terminal escape sequence that reached a
+worker's stderr from a request cannot act on the terminal of whoever reads the
+log. Without `[server.log]` the plain output still keeps line breaks, as it
+always has, and escapes the other control characters the same way. A log file
+Hamster creates is mode 0640 before the umask on Unix; an existing file keeps
+the mode it has. With a `path`, the section owns the destination: every level goes
 to the file, none to stdout or stderr. Rotation works like the access log's:
 when the next line would pass `rotate_bytes`, `server.log` becomes
 `server.log.1`, older archives shift up and the oldest beyond `keep` is
