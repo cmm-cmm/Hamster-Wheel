@@ -3813,6 +3813,128 @@ async fn a_response_larger_than_a_frame_arrives_whole_up_to_its_limit() {
     server.stop().await;
 }
 
+/// A response sent in parts reaches the client as the worker writes it, so a
+/// client that leaves after the head does not stop the worker: Hamster reads
+/// the rest of the response and the same worker serves the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_client_that_leaves_a_large_response_early_does_not_cost_its_worker() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        false,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    for _ in 0..3 {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        stream
+            .write_all(&close_request("/big?bytes=30000000"))
+            .await
+            .unwrap();
+        let mut head = vec![0; 4096];
+        let read = stream.read(&mut head).await.unwrap();
+        assert!(head[..read].starts_with(b"HTTP/1.1 200 OK\r\n"));
+        drop(stream);
+    }
+
+    let state = server.request(&close_request("/state")).await;
+    assert!(state.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    // Three /big requests and this /state, all on the first worker.
+    assert_eq!(json_number(split_response(&state).1, "request"), 4);
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(
+        (after.workers[0].generation, after.workers[0].pid),
+        (initial.workers[0].generation, initial.workers[0].pid)
+    );
+    server.stop().await;
+}
+
+/// A worker that dies after sending part of a large response cuts that
+/// response short: the client sees fewer bytes than its Content-Length, never
+/// a complete-looking response, and the pool replaces the worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_worker_that_dies_inside_a_large_response_cuts_it_short() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        false,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    const BYTES: usize = 12_000_000;
+    let response = server
+        .request(&close_request(&format!("/big-then-exit?bytes={BYTES}")))
+        .await;
+    let (head, body) = split_response(&response);
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("content-length: {BYTES}\r\n")),
+        "{head}"
+    );
+    assert!(
+        body.len() < BYTES,
+        "a cut response must not look whole: {} bytes",
+        body.len()
+    );
+
+    wait_for_pool(pool, |snapshot| {
+        snapshot.live_workers == 1 && snapshot.total_respawns > initial.total_respawns
+    })
+    .await;
+    let small = server.request(&close_request("/big?bytes=10")).await;
+    assert!(small.ends_with(b"0123456789"));
+    server.stop().await;
+}
+
+/// A large response sent before cleanup streams like any other, and the
+/// worker still finishes its cleanup before it takes the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_large_response_before_cleanup_streams_and_then_cleans_up() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    const BYTES: usize = 20_000_000;
+    let response = server
+        .request(&close_request(&format!("/early-big?bytes={BYTES}&ms=300")))
+        .await;
+    let (head, body) = split_response(&response);
+    assert!(head.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(body.len(), BYTES);
+    let pattern = b"0123456789abcdef";
+    assert!(
+        body.iter()
+            .enumerate()
+            .all(|(index, byte)| *byte == pattern[index % 16])
+    );
+    let state = server.request(&close_request("/state")).await;
+    // /early-big 1 + 1000 for its finished cleanup, /state 1.
+    assert_eq!(json_number(split_response(&state).1, "request"), 1002);
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    server.stop().await;
+}
+
 /// The worker environment is how a worker script is told which application it
 /// serves, so the map has to arrive in the child process rather than merely
 /// parse. A pool that silently drops it would serve nothing at all.

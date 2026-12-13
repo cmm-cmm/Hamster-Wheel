@@ -3240,3 +3240,39 @@ than the body plus its frame did. INFERENCE: the remaining gap is the
 per-process baseline of this static PHP build (3 x 174 MiB more than one
 shared copy) plus the 140 MiB the server holds while it sends the page; with
 an ordinary PHP build the same pool idles at 180 MiB PSS, below FrankenPHP.
+
+### 2026-12-13 — Streaming a large PHP response to the client (Linux)
+
+**Question.** The entry above left Hamster's server holding one 140 MiB copy
+of the `/rows` page while it sent it. Does passing the body on as the worker
+writes it remove that, and what does it cost?
+
+**Method.** The `/rows` setup of the entries above. Before: dev at 6dee1f8,
+which joins a response sent in parts into one buffer and then sends it. After:
+the server sends the head as soon as it is read and passes the body on in
+pieces of at most 1 MiB. Memory with `memprof.sh` (two rounds each, then
+FrankenPHP once), time to first byte with curl (two rounds of three requests),
+and CPU and wall time with `abrows.sh` (three interleaved rounds of three
+requests). A first build used 128 KiB pieces; its server CPU was higher than
+before, so the pieces were raised to 1 MiB and everything was measured again.
+Raw output: `benchmarks/results/laravel_rows_stream_20261213.txt`.
+
+| | Before | After (1 MiB pieces) |
+|---|---:|---:|
+| Server process VmHWM | 140 MiB, 140 MiB | 12 MiB, 12 MiB |
+| Peak RSS of the whole tree (sampled) | 956, 963 MiB | 937, 858 MiB |
+| Server CPU per `/rows` | 0.157, 0.157, 0.153 s | 0.097, 0.080, 0.083 s |
+| Wall per `/rows` | 6.89, 6.79, 7.17 s | 7.23, 6.53, 6.66 s |
+
+FACT: the server process now peaks at 12 MiB instead of one copy of the page,
+and its CPU per request fell by about 45%. FACT: with 128 KiB pieces the
+server spent 0.19-0.22 s per request against 0.13-0.14 s before in the same
+runs; 1 MiB pieces were 0.077-0.080 s. Each piece wakes the connection's task
+once, so fewer, larger pieces cost less. FACT: both builds send the same bytes
+(same MD5) with the same `Content-Length`. FACT: wall time and time to first
+byte stay inside this host's noise (first byte 6.2-6.9 s for both): PHP
+renders for about 6.5 s, and the body now crosses the pipe after the first
+byte instead of before it. INFERENCE: the sampled peak of the whole tree moves
+less than the server's 128 MiB because the four workers' own peaks dominate
+it and 0.1 s sampling misses short spikes; what remains is the per-worker
+baseline of the static PHP build described above.
