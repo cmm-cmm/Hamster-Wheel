@@ -79,14 +79,27 @@ async fn read_streamed(data: &[u8]) -> Option<(usize, usize)> {
         "first {} of {body_length}",
         first.len()
     );
+    // The part reader bounds the message by the limit, not by the declared
+    // body: matching the two is the consumer's job, as in
+    // `PhpWorker::finish_body`, which refuses both a longer and a shorter
+    // body. The harness does the same, so a mismatch is an error, not a
+    // crash, and what it asserts is the reader's own contract.
     let mut total = first.len();
+    let mut read = 0;
     while let Some(piece) = rest.next_piece(&mut reader, STREAM_PIECE).await.ok()? {
-        assert!(piece.len() <= STREAM_PIECE, "piece of {}", piece.len());
+        assert!(
+            !piece.is_empty() && piece.len() <= STREAM_PIECE,
+            "piece of {}",
+            piece.len()
+        );
+        read += piece.len();
+        assert!(read <= STREAM_LIMIT, "read {read} past the limit");
         total += piece.len();
-        assert!(total <= body_length, "{total} of {body_length}");
+        if total > body_length {
+            return None;
+        }
     }
-    assert_eq!(total, body_length, "body ended early without an error");
-    Some((body_length, total))
+    (total == body_length).then_some((body_length, total))
 }
 
 /// Reads FastCGI records from a byte stream and parses a CGI response head.
@@ -391,6 +404,12 @@ mod tests {
     /// `fixtures/php-worker/protocol.php` sends a large one. Also the seed in
     /// `fuzz/seeds/worker_stream/`.
     fn streamed_response() -> Vec<u8> {
+        streamed_response_carrying(5_000)
+    }
+
+    /// A response that declares a 5000-byte body and sends `carried` bytes
+    /// of it, ending with a LAST_PART.
+    fn streamed_response_carrying(carried: u32) -> Vec<u8> {
         let mut payload = vec![3_u8];
         payload.extend_from_slice(&1_u64.to_be_bytes());
         payload.extend_from_slice(&200_u16.to_be_bytes());
@@ -400,7 +419,7 @@ mod tests {
         payload.extend_from_slice(&9_u32.to_be_bytes());
         payload.extend_from_slice(b"text/html");
         payload.extend_from_slice(&5_000_u32.to_be_bytes());
-        payload.extend((0..5_000_u32).map(|i| (i % 251) as u8));
+        payload.extend((0..carried).map(|i| (i % 251) as u8));
         let mut wire = Vec::new();
         let pieces: Vec<&[u8]> = payload.chunks(1_500).collect();
         for (index, piece) in pieces.iter().enumerate() {
@@ -423,6 +442,20 @@ mod tests {
         );
         assert_eq!(runtime().block_on(read_streamed(&wire[..4_000])), None);
         worker_stream(&wire);
+    }
+
+    /// The first finding of `worker_stream`: parts that end, with a proper
+    /// LAST_PART, before the declared body. The reader is right to end there;
+    /// the harness asserted a length check that belongs to the consumer, and
+    /// `PhpWorker::finish_body` makes it. Both directions are an error.
+    #[test]
+    fn worker_stream_parts_that_disagree_with_the_body_are_refused() {
+        let short = streamed_response_carrying(4_000);
+        assert_eq!(runtime().block_on(read_streamed(&short)), None);
+        worker_stream(&short);
+        let long = streamed_response_carrying(6_000);
+        assert_eq!(runtime().block_on(read_streamed(&long)), None);
+        worker_stream(&long);
     }
 
     /// The first finding of `http2_connection`: SETTINGS with an initial
