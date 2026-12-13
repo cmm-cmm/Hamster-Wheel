@@ -5,6 +5,8 @@ health, reloads without dropping requests and stops cleanly. Each step links
 to the document that holds the detail. Packaging itself (what the `.deb`,
 tarball and image contain, and what was verified) is in
 `doc/LINUX_PACKAGING.md`; Windows services are in `doc/WINDOWS_OPERATIONS.md`.
+Building any of these from source, on Windows, Linux or Docker, is in
+`doc/BUILDING.md`.
 
 ## 1. Install
 
@@ -13,7 +15,7 @@ tarball and image contain, and what was verified) is in
 | Debian, Ubuntu | the `.deb`: binary, systemd unit, `/etc/hamster-wheel/hamster.toml`, PHP worker library |
 | Other Linux | the tarball, then install the unit from `packaging/linux/hamster-wheel.service` |
 | Containers | `packaging/docker/Dockerfile`; for PHP, copy the binary into an official PHP image (`doc/LINUX_PACKAGING.md`, *Containers*) |
-| Windows | the zip and WinSW (`doc/WINDOWS_OPERATIONS.md`) |
+| Windows | a release build copied with its PHP worker library (`doc/BUILDING.md`, *A folder to copy to a server*), then WinSW (`doc/WINDOWS_OPERATIONS.md`) |
 
 ## 2. Write the configuration
 

@@ -54,7 +54,7 @@ stage_common() {
     for file in LINUX_PACKAGING.md CONFIGURATION.md CONFIG_RELOAD_0_8.md PHP_WORKER.md \
         PHP_APPLICATION_COMPATIBILITY.md LARAVEL_WORKER_0_4.md TLS_V1.md HTTP2.md \
         OBSERVABILITY_0_8.md ACCESS_LOG_0_8.md PACKAGING_UPGRADE_ROLLBACK.md \
-        SERVER_LOG.md DEPLOYMENT.md COMPRESSION.md FASTCGI_V1.md hamster.reference.toml; do
+        SERVER_LOG.md DEPLOYMENT.md COMPRESSION.md FASTCGI_V1.md BUILDING.md hamster.reference.toml; do
         install -m 0644 "$repo_root/doc/$file" "$dest_doc/$file"
     done
     install -m 0644 "$repo_root/LICENSE" "$dest_doc/LICENSE"

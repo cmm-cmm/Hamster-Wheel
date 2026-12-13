@@ -2332,7 +2332,7 @@ impl PoolShared {
     fn dequeued(&self) {
         let _ = self
             .queued
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
                 Some(queued.saturating_sub(1))
             });
     }
