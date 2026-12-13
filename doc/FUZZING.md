@@ -1,6 +1,6 @@
 # Fuzzing
 
-Five cargo-fuzz targets drive Hamster's parsers and its whole connection path
+Six cargo-fuzz targets drive Hamster's parsers and its whole connection path
 with arbitrary bytes. They live in `fuzz/`, a crate with its own workspace, so
 `cargo build`, `cargo test` and `cargo clippy` at the top level never compile
 libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
@@ -15,10 +15,12 @@ libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
 | `request_headers` | seven header values split on `\n` (If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since, If-Range, Range, Accept-Encoding) | a panic in conditional, range or content-coding logic; a partial range outside the file |
 | `http1_connection` | the bytes of one cleartext HTTP/1.1 connection | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source |
 | `http2_connection` | the frames of one HTTP/2 connection after the client preface | the same as `http1_connection` |
+| `worker_stream` | bytes a PHP worker writes for one response, read as the server reads them: the RESPONSE frame, then a body sent in part frames, piece by piece | a panic; a piece that is empty or larger than the read size; more bytes read than the limit (added 2026-12-13) |
 
 The two connection targets serve a fixed configuration from a temporary
 directory (`src/fuzz.rs`, `fixture`): static files with ranges, precompressed
-`.br`/`.gz` sidecars and a directory index, a `secret.php` that a static
+`.br`/`.gz` sidecars and a directory index, a location that compresses at
+request time with zstd, brotli and gzip (added 2026-12-13), a `secret.php` that a static
 location must refuse, a `link` symlink and an `outside/escaped.txt` beyond the
 root, and a not-found location. Every request reaches the real router through
 `server::serve_fuzz_connection`, the same `serve_http` the listeners use,
@@ -82,6 +84,53 @@ FACT: these are the counts libFuzzer printed (`-print_final_stats=1`). Twenty
 minutes per target is a first pass, not a claim that the parsers are free of
 bugs; coverage was still rising slowly on both connection targets when the
 time ran out.
+
+## Results, 2026-12-13
+
+What changed since the first pass and is reached by these targets: large and
+streamed PHP responses (part frames) and runtime compression. Prefork workers
+and FastCGI over a Unix socket speak the same frames and records as before,
+through the same decoders, so `worker_frames` and `fastcgi_response` cover
+what they parse; their process and socket handling is not fuzzed. The tree was `dev` at `10cac04` plus the harness commits
+(`worker_stream`, the compressing location, `Accept-Encoding` against a real
+`Compression` in `request_headers`). The server log, request identifiers,
+redirects and location headers (PRs #23 to #26) came later and are not in the
+fixture.
+
+Same host and tools, two targets at a time, 1,200 seconds each, corpora kept
+from the first pass where they existed.
+
+| Target | Build | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---|
+| `worker_frames` | debug assertions | 53,154,707 | 44,258 | 265 | 88 | none |
+| `fastcgi_response` | debug assertions | 13,733,012 | 11,434 | 1,923 | 4,326 | none |
+| `request_headers` | debug assertions | 11,978,268 | 9,973 | 839 | 970 | none |
+| `http1_connection` | debug assertions | 476,140 | 396 | 7,926 | 2,546 | none |
+| `http2_connection` | `-O` | 2,081,228 | 1,732 | 8,229 | 1,552 | none |
+| `worker_stream` | debug assertions | 27,038,251 | 22,513 | 530 | 92 | one in the harness (below), then none |
+
+FACT: the counts libFuzzer printed. Rates are lower than on 2026-12-12 because
+two targets shared the four cores with each other and with builds, and the
+connection fixture now compresses. Coverage on both connection targets rose
+from the first pass (5,958 to 7,926 edges on HTTP/1.1, 8,155 to 8,229 on
+HTTP/2), mostly from the compression path.
+
+### Harness finding: `worker_stream` asserted more than the reader promises
+
+The first `worker_stream` run stopped after a few seconds on
+`body ended early without an error`: a response that declares 5,000 body bytes
+and sends part frames carrying fewer, then a last part. The harness asserted
+that the reader returns exactly the declared length. The reader does not
+promise that; it bounds the message by its limit and leaves matching the
+declared length to its caller, `PhpWorker::finish_body`, which refuses a
+shorter and a longer body alike (a test there covers both). So the server
+never sent a `Content-Length` that disagrees with the bytes; the assertion
+was wrong. The harness now treats a mismatch as an error, as the server does,
+and asserts the reader's own contract (no empty piece, no piece larger than
+the read size, never more than the limit). Regression test:
+`worker_stream_parts_that_disagree_with_the_body_are_refused`; the crashing
+input is the seed `fuzz/seeds/worker_stream/parts_end_before_body`. The rerun
+of 1,200 seconds is the row above.
 
 ### Finding 1, fixed: an HTTP/2 client that grants no window held a connection forever
 
@@ -159,9 +208,13 @@ AAASBAAAAAAAu8uDYZbcNP0oESl8pFBAEwAAAAAECAAAAAAAPn8AAQAALwEGAAAAAYKGQYsInVwLgXDc
 - TLS: the targets start above it. rustls is fuzzed upstream; Hamster's TLS
   code is the certificate selection and reload around it, which a byte
   stream cannot reach.
-- The socket wrappers (`WriteProgressTimeout`, lingering close), the PHP
-  worker's frame reader (the length prefix and its limit) and the reverse
-  proxy's response path.
+- The socket wrappers (`WriteProgressTimeout`, lingering close) and the
+  reverse proxy's response path. The PHP worker's frame reader is covered
+  by `worker_stream` since 2026-12-13.
+- The server log, request identifiers, redirects and location headers, which
+  were added after the 2026-12-13 runs; their parsing is configuration, and
+  what reaches them from a request (the routed host, the request target, a
+  trusted identifier) is covered by unit and integration tests.
 - Configuration parsing (`toml`), which only the operator controls.
 - Anything slower than one connection per execution: concurrency between
   connections, reloads under load. The soak test (`doc/SOAK.md`) covers
