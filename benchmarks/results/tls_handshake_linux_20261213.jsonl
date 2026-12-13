@@ -1,0 +1,16 @@
+{"cell": "handshake full TLS 1.3 C4", "server": "hamster", "cps": [2297, 2323, 2354], "resumed": 0.0, "cpu_us": 417.5, "rss_mib": 11.2, "failed": 0}
+{"cell": "handshake full TLS 1.3 C4", "server": "hamster_no_resumption", "cps": [2376, 2410, 2439], "resumed": 0.0, "cpu_us": 382.1, "rss_mib": 10.9, "failed": 0}
+{"cell": "handshake full TLS 1.3 C4", "server": "hamster_tickets", "cps": [2270, 2327, 2365], "resumed": 0.0, "cpu_us": 415.1, "rss_mib": 10.9, "failed": 0}
+{"cell": "handshake full TLS 1.3 C4", "server": "frankenphp", "cps": [1998, 2050, 2052], "resumed": 0.0, "cpu_us": 661.8, "rss_mib": 74.1, "failed": 0}
+{"cell": "handshake resumed TLS 1.3 C4", "server": "hamster", "cps": [3492, 3547, 3617], "resumed": 1.0, "cpu_us": 355.1, "rss_mib": 11.4, "failed": 0}
+{"cell": "handshake resumed TLS 1.3 C4", "server": "hamster_no_resumption", "cps": [2364, 2389, 2420], "resumed": 0.0, "cpu_us": 390.1, "rss_mib": 10.7, "failed": 0}
+{"cell": "handshake resumed TLS 1.3 C4", "server": "hamster_tickets", "cps": [3442, 3455, 3637], "resumed": 1.0, "cpu_us": 364.6, "rss_mib": 10.8, "failed": 0}
+{"cell": "handshake resumed TLS 1.3 C4", "server": "frankenphp", "cps": [2849, 2859, 2992], "resumed": 1.0, "cpu_us": 549.8, "rss_mib": 73.8, "failed": 0}
+{"cell": "handshake full TLS 1.2 C4", "server": "hamster", "cps": [2351, 2375, 2403], "resumed": 0.0, "cpu_us": 386.0, "rss_mib": 11.1, "failed": 0}
+{"cell": "handshake full TLS 1.2 C4", "server": "hamster_no_resumption", "cps": [2356, 2433, 2439], "resumed": 0.0, "cpu_us": 371.4, "rss_mib": 10.8, "failed": 0}
+{"cell": "handshake full TLS 1.2 C4", "server": "hamster_tickets", "cps": [2235, 2268, 2403], "resumed": 0.0, "cpu_us": 403.4, "rss_mib": 10.9, "failed": 0}
+{"cell": "handshake full TLS 1.2 C4", "server": "frankenphp", "cps": [2042, 2049, 2099], "resumed": 0.0, "cpu_us": 648.4, "rss_mib": 73.2, "failed": 0}
+{"cell": "handshake resumed TLS 1.2 C4", "server": "hamster", "cps": [6254, 6402, 6455], "resumed": 1.0, "cpu_us": 212.4, "rss_mib": 10.9, "failed": 0}
+{"cell": "handshake resumed TLS 1.2 C4", "server": "hamster_no_resumption", "cps": [2222, 2353, 2384], "resumed": 0.0, "cpu_us": 384.6, "rss_mib": 10.7, "failed": 0}
+{"cell": "handshake resumed TLS 1.2 C4", "server": "hamster_tickets", "cps": [5782, 5950, 6027], "resumed": 1.0, "cpu_us": 230.6, "rss_mib": 10.7, "failed": 0}
+{"cell": "handshake resumed TLS 1.2 C4", "server": "frankenphp", "cps": [4190, 4195, 4643], "resumed": 1.0, "cpu_us": 395.5, "rss_mib": 74.1, "failed": 0}

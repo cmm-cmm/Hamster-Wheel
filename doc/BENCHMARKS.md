@@ -3490,3 +3490,35 @@ Rows are in the same results file (`"cell": "transport"`). INFERENCE: the Unix s
 option here; it is for deployments that want the pool reachable only through
 file permissions. Not measured: `keep_connections = false`, pools larger than
 four workers, PHP 8.5 under PHP-FPM.
+
+## TLS handshakes, full and resumed, against FrankenPHP (Linux, 2026-12-13)
+
+Method:  `benchmarks/tls_handshake_linux.py` (Linux,
+4 vCPU, release build, FrankenPHP 1.14.1 for comparison, ECDSA P-256
+certificate, 22-byte static page). Every request is a new TCP and TLS
+connection; four Python `ssl` client processes run on the same machine for
+10 s, three runs per arm, median shown. Results:
+`benchmarks/results/tls_handshake_linux_20261213.jsonl`.
+
+FACT, server CPU per connection (whole process tree, from /proc):
+
+| Cell | Hamster default | Hamster `session_cache = 0` | Hamster tickets | FrankenPHP | FrankenPHP / Hamster |
+| --- | --- | --- | --- | --- | --- |
+| TLS 1.3, full | 418 µs | 382 µs | 415 µs | 662 µs | 1.58x |
+| TLS 1.3, resumed | 355 µs | 390 µs (not resumed) | 365 µs | 550 µs | 1.55x |
+| TLS 1.2, full | 386 µs | 371 µs | 403 µs | 648 µs | 1.68x |
+| TLS 1.2, resumed | 212 µs | 385 µs (not resumed) | 231 µs | 396 µs | 1.86x |
+
+Connections per second (median): TLS 1.3 full 2,323 against 2,050, resumed
+3,547 against 2,859; TLS 1.2 full 2,375 against 2,049, resumed 6,402 against
+4,195. Resident memory 11 MiB against 74 MiB. Every resumed arm resumed 100%
+of connections and no run had a failed connection.
+
+INFERENCE: the Python client uses most of the CPU, so connections per second
+understate the server difference and CPU per connection is the fair measure.
+Sending tickets costs a full handshake about 35 µs (`session_cache = 0` sends
+none), which a single resumption more than repays. The cache and tickets cost
+the same within noise, so the default stays the cache; tickets matter when
+clients spread over several processes or machines behind one name.
+
+Options and their semantics: `doc/TLS_OPTIONS.md`.

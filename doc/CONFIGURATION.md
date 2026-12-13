@@ -405,6 +405,40 @@ knows HTTP version code 3. Changing the key needs a restart, like the rest of
 the listener. See `doc/HTTP2.md`, `doc/TLS_V1.md` and
 `doc/TLS_CERTIFICATE_RELOAD.md` for the full semantics.
 
+Four more keys tune the handshake (`doc/TLS_OPTIONS.md`):
+
+```toml
+[server.tls]
+listen = "0.0.0.0:443"
+min_version = "1.2"           # "1.2" (default) or "1.3"
+session_cache = 256           # sessions kept for resumption, 0-1048576; 0: none
+session_tickets = false       # stateless tickets, key rotated every 6 hours
+
+[server.tls.client_auth]      # present: every client must show a certificate
+ca = "certs/clients-ca.pem"   # PEM, one or more CA certificates
+
+[[server.tls.certificates]]
+cert = "certs/site-chain.pem"
+key = "certs/site-key.pem"
+names = ["example.com"]
+ocsp = "certs/site.ocsp"      # DER OCSP response to staple; optional
+```
+
+`min_version = "1.3"` refuses TLS 1.2 clients. A returning client resumes its
+session instead of doing a full handshake when its session is still in the
+cache, or, with `session_tickets = true`, from a ticket the server can read
+without keeping any state; the cache and the ticket key survive a certificate
+reload. `[server.tls.client_auth]` makes every TLS client present a
+certificate that chains to one of the CAs in `ca`, or the handshake fails;
+there is no optional mode, and the application is not told which certificate
+was shown. `ocsp` staples the DER response in that file to the certificate's
+handshakes; the server checks only that the file is DER, so refreshing it
+(for example with `openssl ocsp ... -respout`) before it expires is the
+operator's job. The `ca` and `ocsp` files are reread with the certificates on
+a certificate reload; the other keys, like the rest of the listener, need a
+restart. `--validate` prints them on a `tls` line and `ocsp=stapled` on each
+certificate that has one.
+
 An optional local control endpoint gives a server with no console the graceful
 stop and the certificate reload that Ctrl+C and Ctrl+Break provide in one:
 

@@ -30,6 +30,8 @@ listen = "0.0.0.0:80"
 listen = "0.0.0.0:443"
 http2 = true
 redirect_cleartext = true             # port 80 answers 308 to https://
+# min_version, session_cache, session_tickets, client_auth, ocsp:
+# doc/TLS_OPTIONS.md
 [[server.tls.certificates]]
 cert = "/etc/hamster-wheel/tls/site.pem"
 key = "/etc/hamster-wheel/tls/site.key"

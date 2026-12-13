@@ -75,6 +75,10 @@ impl Pki {
         }
     }
 
+    pub(crate) fn ca_der(&self) -> CertificateDer<'static> {
+        self.ca.clone()
+    }
+
     /// A client that verifies the chain and name against this CA.
     pub(crate) fn client(&self, alpn: &[&[u8]]) -> TlsConnector {
         let mut roots = RootCertStore::empty();
@@ -107,6 +111,7 @@ pub(crate) fn source(leaf: &Leaf, names: &[&str], default: bool) -> CertificateS
             .map(|name| TlsName::parse(name).expect("valid test name"))
             .collect(),
         default,
+        ocsp: None,
     }
 }
 
@@ -129,6 +134,7 @@ pub(crate) fn listener_with_http2(
             listen: address,
             handshake_timeout,
             http2,
+            options: super::TlsOptions::default(),
             certificates,
         })
         .expect("compile test TLS listener"),
@@ -150,6 +156,7 @@ pub(crate) fn recording_client(
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Recording {
             seen: Arc::clone(&seen),
+            ocsp: None,
             provider,
         }))
         .with_no_client_auth();
@@ -168,9 +175,28 @@ pub(crate) async fn connect(
     connector.connect(name, stream).await
 }
 
+/// A client that accepts any certificate and records the OCSP response the
+/// server stapled (empty when none).
+pub(crate) fn ocsp_recording_client() -> (TlsConnector, Arc<Mutex<Option<Vec<u8>>>>) {
+    let ocsp = Arc::new(Mutex::new(None));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .expect("client versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Recording {
+            seen: Arc::new(Mutex::new(None)),
+            ocsp: Some(Arc::clone(&ocsp)),
+            provider,
+        }))
+        .with_no_client_auth();
+    (TlsConnector::from(Arc::new(config)), ocsp)
+}
+
 #[derive(Debug)]
 struct Recording {
     seen: Arc<Mutex<Option<CertificateDer<'static>>>>,
+    ocsp: Option<Arc<Mutex<Option<Vec<u8>>>>>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -180,10 +206,13 @@ impl ServerCertVerifier for Recording {
         end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
+        ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         *self.seen.lock().expect("record certificate") = Some(end_entity.clone().into_owned());
+        if let Some(ocsp) = &self.ocsp {
+            *ocsp.lock().expect("record OCSP") = Some(ocsp_response.to_vec());
+        }
         Ok(ServerCertVerified::assertion())
     }
 

@@ -43,17 +43,19 @@ pub fn report(config: &RuntimeConfig) -> String {
             tls.handshake_timeout().as_secs(),
             tls.http2()
         );
+        let _ = writeln!(out, "tls {}", tls.options_summary());
         for certificate in certificates.iter() {
             // Expiry is the one fact about a certificate file that an operator
             // most often wants before a deployment, and loading it is the main
             // thing that can fail here.
             let _ = writeln!(
                 out,
-                "certificate={} names={} not_after={} days_left={}",
+                "certificate={} names={} not_after={} days_left={} ocsp={}",
                 single_line(&certificate.field),
                 single_line(&certificate.names),
                 single_line(&certificate.not_after),
-                certificate.days_left
+                certificate.days_left,
+                if certificate.ocsp { "stapled" } else { "none" }
             );
             if let Some(note) = certificate.note {
                 let _ = writeln!(

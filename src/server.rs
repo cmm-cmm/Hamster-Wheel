@@ -318,8 +318,9 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
             }
             Some(tls) => {
                 log_info!(
-                    "Hamster Wheel listening on https://{address} ({} certificate(s), TLS 1.2/1.3, ALPN {}, handshake timeout {} s)",
+                    "Hamster Wheel listening on https://{address} ({} certificate(s), {}, ALPN {}, handshake timeout {} s)",
                     tls.certificates().len(),
+                    tls.versions_label(),
                     if tls.http2() {
                         "h2,http/1.1"
                     } else {
@@ -339,7 +340,14 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                     if let Some(note) = certificate.note {
                         log_info!("TLS certificate {}: note: {note}", certificate.field);
                     }
+                    if certificate.ocsp {
+                        log_info!(
+                            "TLS certificate {}: OCSP response stapled",
+                            certificate.field
+                        );
+                    }
                 }
+                log_info!("TLS settings: {}", tls.options_summary());
             }
         }
     }
