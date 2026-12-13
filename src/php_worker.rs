@@ -2139,7 +2139,7 @@ impl PhpWorkerPool {
             Ok(response) => match http_response(response) {
                 Ok(response) => response,
                 Err(error) => {
-                    errln!("invalid PHP worker response: {error}");
+                    log_error!("invalid PHP worker response: {error}");
                     simple_response(StatusCode::BAD_GATEWAY, "PHP Worker Error")
                 }
             },
@@ -2151,14 +2151,14 @@ impl PhpWorkerPool {
                 "PHP Worker Pool Unavailable",
             ),
             Err(PoolExecuteError::Worker(error)) => {
-                errln!("PHP worker request failed: {error}");
+                log_warn!("PHP worker request failed: {error}");
                 simple_response(StatusCode::BAD_GATEWAY, "PHP Worker Unavailable")
             }
             // The worker did not return within the configured deadline. A 504
             // describes that cause; it says nothing about whether PHP already
             // made side effects. The actor never replays this transaction.
             Err(PoolExecuteError::ExecutionTimeout(error)) => {
-                errln!("PHP worker execution timeout: {error}");
+                log_warn!("PHP worker execution timeout: {error}");
                 simple_response(StatusCode::GATEWAY_TIMEOUT, "PHP Worker Execution Timeout")
             }
         }
@@ -2273,7 +2273,7 @@ impl PoolShared {
                     job = returned;
                 }
                 Err(mpsc::error::TrySendError::Full(WorkerCommand::Job(returned))) => {
-                    errln!(
+                    log_error!(
                         "PHP worker pool {} slot {} generation {} published an invalid full idle mailbox",
                         self.config.label,
                         idle_worker.slot,
@@ -2480,7 +2480,7 @@ impl PoolShared {
         if outage < POOL_OUTAGE_NOTICE_AFTER.as_millis() as u64 {
             return;
         }
-        errln!(
+        log_info!(
             "PHP worker pool {} recovered: {} of {} workers live after {outage} ms with none",
             self.config.label,
             self.live_workers.load(Ordering::Acquire),
@@ -2517,7 +2517,7 @@ impl PoolShared {
             {
                 return;
             }
-            errln!(
+            log_error!(
                 "PHP worker pool {} has no live worker after {} ms; requests are refused until one is READY",
                 shared.config.label,
                 POOL_OUTAGE_NOTICE_AFTER.as_millis()
@@ -2891,7 +2891,7 @@ async fn run_worker_generation(
                     let _ = job.response_tx.send(Err(job_error(&error, message)));
                 }
                 shared.mark_unavailable(slot, generation);
-                errln!(
+                log_warn!(
                     "PHP worker pool {} slot {slot} generation {generation} became unavailable: {error}",
                     shared.config.label
                 );
@@ -2991,7 +2991,7 @@ fn cleanup_failed(
     error: &PhpWorkerError,
 ) -> GenerationExit {
     shared.mark_unavailable(slot, generation);
-    errln!(
+    log_warn!(
         "PHP worker pool {} slot {slot} generation {generation} became unavailable: {error}",
         shared.config.label
     );
@@ -3303,7 +3303,7 @@ fn handle_serving_exit(
                 shared.release_recycle(exit.slot);
             }
             let timeouts = shared.record_execution_timeout(exit.slot);
-            errln!(
+            log_info!(
                 "PHP worker pool {} slot {} scheduling generation {} immediately (execution timeout {timeouts}; slot failure history unchanged)",
                 shared.config.label,
                 exit.slot,
@@ -3335,7 +3335,7 @@ fn handle_serving_exit(
             }
             let failures = shared.increment_failure(exit.slot);
             let delay = replacement_delay(failures);
-            errln!(
+            log_info!(
                 "PHP worker pool {} slot {} scheduling generation {} after {} ms (failure {failures}{})",
                 shared.config.label,
                 exit.slot,
@@ -3375,7 +3375,7 @@ fn handle_serving_exit(
                 Ok(()) => "generation stopped".to_owned(),
                 Err(error) => error.to_string(),
             };
-            errln!(
+            log_warn!(
                 "PHP worker pool {} slot {} generation {} stopped unexpectedly: {reason}",
                 shared.config.label,
                 exit.slot,
@@ -3690,7 +3690,7 @@ async fn dispatcher_task(
                     job = returned;
                 }
                 Err(mpsc::error::TrySendError::Full(WorkerCommand::Job(returned))) => {
-                    errln!(
+                    log_error!(
                         "PHP worker pool {} slot {} generation {} published an invalid full idle mailbox",
                         shared.config.label,
                         idle_worker.slot,
@@ -3736,12 +3736,12 @@ pub(crate) fn spawn_stderr_drain(
         loop {
             match stderr.read(&mut buffer).await {
                 Ok(0) => break,
-                Ok(length) => errln!(
+                Ok(length) => log_warn!(
                     "PHP worker pool {label} stderr: {}",
                     String::from_utf8_lossy(&buffer[..length]).trim_end()
                 ),
                 Err(error) => {
-                    errln!("failed to drain PHP worker pool {label} stderr: {error}");
+                    log_warn!("failed to drain PHP worker pool {label} stderr: {error}");
                     break;
                 }
             }

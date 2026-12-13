@@ -377,9 +377,11 @@ With `rotate_bytes` the log's own writer rotates the file at that size and
 keeps `keep` archives beside it, splitting only at a record boundary. The file is opened at startup,
 before pools start and before listeners bind, so a path that cannot be written
 is a startup failure; a path naming an existing directory, an empty path and a
-queue outside the range are configuration errors. Hamster appends and never
-rotates: stream rotation belongs to the Service wrapper or to an out-of-process
-tool.
+queue outside the range are configuration errors. Without `rotate_bytes`
+Hamster only appends; an external tool can then rotate the file with
+`copytruncate` (the file is opened for appending, so writes continue at the new
+end), but must not rename it, because the server keeps writing to the handle it
+opened.
 
 No headers other than the validated authority are logged, and no bodies. A
 query string is omitted unless `include_query = true`, in which case the values
@@ -388,6 +390,46 @@ and never waited on: when it is full the record is dropped, counted, reported
 in the log as a `log_dropped` record and shown by the control endpoint's
 `status` as `access_log=<target> queued= written= dropped= failed=`. See
 `doc/ACCESS_LOG_0_8.md` for the record fields and the complete behaviour.
+
+The server's own lines (listeners bound, workers ready or replaced, backend
+errors, reloads) form a second, separate log. Without a section they are what
+they have always been: info lines on stdout, everything else on stderr, with
+no prefix, which is what systemd's journal and container runtimes expect. A
+`[server.log]` section gives them a level, a format and, if wanted, a file:
+
+```toml
+[server.log]
+level = "info"               # "error", "warn", "info" (default) or "debug"
+format = "text"              # "text" (default): 2026-12-13T04:40:01.123Z WARN  message
+                             # "json": {"ts":"...","level":"warn","msg":"..."}
+path = "logs/server.log"     # omit for stderr; relative resolves beside this file
+rotate_bytes = 10485760      # 0 or absent: never rotate; at least 4096; needs path
+keep = 4                     # archives kept, 0-64; needs rotate_bytes
+```
+
+A reload may change `level`; a change to anything else in the section is
+refused until a restart, because the file is open and the format is what a log
+shipper parses. `debug` adds per-connection detail that is normal on a public
+listener (a client that closed during a graceful close). See
+`doc/SERVER_LOG.md`.
+
+Each request can carry an identifier that the response, the access log and the
+application all see:
+
+```toml
+[server.request_id]
+header = "X-Request-Id"      # default
+trust_incoming = false       # default: a client's value is replaced
+response_header = true       # default: the response carries the identifier
+```
+
+The identifier is 32 hex digits, unique across processes and restarts. It is
+set as a request header before routing, so a PHP worker or FastCGI script reads
+it as `$_SERVER['HTTP_X_REQUEST_ID']` and a proxied upstream receives the
+header. The access record gains a `request_id` field. Set `trust_incoming` only
+behind a proxy that sets the header itself; even then a value longer than 128
+bytes, empty, or not visible ASCII is replaced. The section may be added,
+changed or removed by a reload.
 
 A configuration file can be checked without running it:
 
@@ -410,7 +452,8 @@ graph, static roots, `deny_paths`, `deny_names`, host aliases, and the
 per-connection timeouts — and refuses it by name otherwise. Everything that
 owns operating-system state is carried unchanged into the published
 generation, so `server.listen`, `server.tls`, `server.control`,
-`server.admin`, `server.access_log`, `server.max_body_memory`,
+`server.admin`, `server.access_log`, `server.log` (except its `level`),
+`server.max_body_memory`,
 `server.http1_max_buffer_size`, and any change to a PHP pool, proxy upstream
 or FastCGI endpoint (including adding or removing one) need a restart instead.
 `max_connections` is read once by the accept loop. See

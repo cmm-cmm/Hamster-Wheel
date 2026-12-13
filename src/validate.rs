@@ -93,6 +93,29 @@ pub fn report(config: &RuntimeConfig) -> String {
             access_log.queue_capacity()
         );
     }
+    if let Some(log) = config.log() {
+        let _ = writeln!(
+            out,
+            "log={} level={} format={} rotate_bytes={} keep={}",
+            log.path().map_or_else(
+                || "stderr".to_owned(),
+                |path| single_line(&path.display().to_string())
+            ),
+            log.level().name(),
+            log.format().name(),
+            log.rotate_bytes().unwrap_or(0),
+            log.keep()
+        );
+    }
+    if let Some(request_id) = config.request_id() {
+        let _ = writeln!(
+            out,
+            "request_id={} trust_incoming={} response_header={}",
+            request_id.header(),
+            request_id.trust_incoming(),
+            request_id.response_header()
+        );
+    }
 
     for pool in config.php_workers() {
         let _ = writeln!(
@@ -200,6 +223,22 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("access_log="), "{report}");
+    }
+
+    #[test]
+    fn the_server_log_and_request_ids_are_reported() {
+        let report = report(&compiled(&format!(
+            "[server]\nlisten = \"127.0.0.1:8080\"\n\n[server.log]\nlevel = \"warn\"\nformat = \"json\"\n\n\
+             [server.request_id]\ntrust_incoming = true{HOSTS}"
+        )));
+        assert!(
+            report.contains("log=stderr level=warn format=json rotate_bytes=0 keep=4\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("request_id=x-request-id trust_incoming=true response_header=true\n"),
+            "{report}"
+        );
     }
 
     #[test]

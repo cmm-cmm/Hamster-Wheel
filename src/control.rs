@@ -623,7 +623,7 @@ mod windows {
             loop {
                 while let Some(result) = exchanges.try_join_next() {
                     if let Err(error) = result {
-                        errln!("control exchange task failed: {error}");
+                        log_warn!("control exchange task failed: {error}");
                     }
                 }
                 // The waiting instance is created here rather than right after
@@ -639,7 +639,7 @@ mod windows {
                         }
                         Err(error) => {
                             if !renewal_reported {
-                                errln!("control endpoint cannot accept for now: {error}");
+                                log_warn!("control endpoint cannot accept for now: {error}");
                                 renewal_reported = true;
                             }
                             tokio::select! {
@@ -663,7 +663,7 @@ mod windows {
                     // before ConnectNamedPipe completed. Replace that instance
                     // rather than losing the endpoint for the process lifetime.
                     if error.raw_os_error() != Some(232) {
-                        errln!("control endpoint accept failed: {error}");
+                        log_error!("control endpoint accept failed: {error}");
                         break;
                     }
                     self.server.take();
