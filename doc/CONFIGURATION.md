@@ -297,6 +297,22 @@ duplicate host and port is rejected, setting both `upstream` and `upstreams`
 is rejected, and `fail_timeout` without `upstreams` is rejected. The other keys
 apply to every member. Adding, removing or reordering members needs a restart.
 
+An optional active health check probes every member in the background:
+
+```toml
+[hosts.locations.proxy.health_check]
+path = "/health"   # required; origin form, a query is allowed
+interval = 5       # seconds, 1-3600
+timeout = 2        # seconds, 1-3600, at most interval
+fails = 2          # 1-100
+passes = 2         # 1-100
+```
+
+A 2xx or 3xx status passes. After `fails` failures in a row a member is out of
+turn until `passes` successes in a row; if every member is out, each is still
+tried. `health_check` needs `upstreams` and changing it needs a restart. See
+`doc/REVERSE_PROXY_V1.md`.
+
 A FastCGI location runs the PHP scripts under `root` through FastCGI endpoints
 the operator starts, for example `php-cgi.exe -b 127.0.0.1:9001` with
 `PHP_FCGI_MAX_REQUESTS=0`, or a PHP-FPM pool on Linux. Hamster never starts or

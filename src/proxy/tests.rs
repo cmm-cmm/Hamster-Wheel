@@ -23,7 +23,10 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{ProxyConfig, Upstream, UpstreamGroup, UpstreamSnapshot};
+use super::{
+    HealthCheck, ProxyConfig, Upstream, UpstreamGroup, UpstreamSnapshot, start_health_check,
+    status_of,
+};
 use crate::{
     config::HttpLimits,
     router::{Handler, HostRouter, LocationRouter, VirtualHost},
@@ -85,6 +88,7 @@ fn proxy_config(address: SocketAddr) -> ProxyConfig {
         websocket: false,
         websocket_idle_timeout: Duration::from_secs(60),
         max_buf_size: 64 * 1_024,
+        health: None,
     }
 }
 
@@ -2404,4 +2408,205 @@ async fn a_websocket_handshake_moves_past_a_refused_upstream() {
     drop(client);
     drop(origin);
     proxy.stop().await;
+}
+
+/// An origin whose `/health` answers the status in `health`; every other
+/// path answers 200 with `name`. Returns (non-health requests, health probes).
+fn spawn_checked(
+    listener: TcpListener,
+    name: &'static str,
+    health: Arc<std::sync::atomic::AtomicU16>,
+) -> (Arc<AtomicUsize>, Arc<AtomicUsize>, JoinHandle<()>) {
+    let served = Arc::new(AtomicUsize::new(0));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let (served_count, probe_count) = (Arc::clone(&served), Arc::clone(&probes));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (served, probes, health) = (
+                Arc::clone(&served_count),
+                Arc::clone(&probe_count),
+                Arc::clone(&health),
+            );
+            tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                while let Some((head, _)) = read_request(&mut stream, &mut buffer).await {
+                    let path = head
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let (code, body) = if path.starts_with("/health") {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        (health.load(Ordering::SeqCst), "health".to_owned())
+                    } else {
+                        served.fetch_add(1, Ordering::SeqCst);
+                        (200, name.to_owned())
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if stream.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (served, probes, task)
+}
+
+fn checked_member(address: SocketAddr, index: usize) -> Arc<Upstream> {
+    upstream_with(address, |config| {
+        config.label = Arc::from(format!("127.0.0.1/[{index}]").as_str());
+        config.connect_timeout = Duration::from_secs(8);
+        config.health = Some(HealthCheck {
+            path: "/health".to_owned(),
+            interval: Duration::from_millis(40),
+            timeout: Duration::from_secs(2),
+            fails: 2,
+            passes: 2,
+        });
+    })
+}
+
+async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting: {what}"
+        );
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_failing_health_check_takes_a_member_out_of_turn_until_it_passes_again() {
+    let first = upstream_listener(None).await;
+    let second = upstream_listener(None).await;
+    let first_member = checked_member(first.local_addr().unwrap(), 0);
+    let second_member = checked_member(second.local_addr().unwrap(), 1);
+    let first_health = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let second_health = Arc::new(std::sync::atomic::AtomicU16::new(503));
+    let (first_served, _, _a) = spawn_checked(first, "first", Arc::clone(&first_health));
+    let (second_served, second_probes, _b) =
+        spawn_checked(second, "second", Arc::clone(&second_health));
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&first_member), Arc::clone(&second_member)],
+        Duration::from_secs(30),
+    );
+    start_health_check(&first_member);
+    start_health_check(&second_member);
+    // Asking twice starts nothing more.
+    start_health_check(&second_member);
+    wait_until("the failing member to be marked", || {
+        second_member.snapshot().unhealthy
+    })
+    .await;
+    assert!(second_probes.load(Ordering::SeqCst) >= 2);
+    assert!(!first_member.snapshot().unhealthy);
+    let proxy = Proxy::start_group(Arc::clone(&group)).await;
+    for _ in 0..6 {
+        let (head, body) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200);
+        assert_eq!(body, b"first");
+    }
+    assert_eq!(first_served.load(Ordering::SeqCst), 6);
+    assert_eq!(second_served.load(Ordering::SeqCst), 0);
+    let snapshot = second_member.snapshot();
+    assert!(snapshot.down, "an unhealthy member reads as down");
+    assert!(snapshot.health_check_failures >= 2);
+    assert_eq!(
+        snapshot.connect_failures, 0,
+        "no request was spent finding out"
+    );
+    assert_eq!(first_member.snapshot().health_check_failures, 0);
+
+    second_health.store(200, Ordering::SeqCst);
+    wait_until("the member to pass again", || {
+        !second_member.snapshot().unhealthy
+    })
+    .await;
+    for _ in 0..4 {
+        let (head, _) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200);
+    }
+    assert_eq!(second_served.load(Ordering::SeqCst), 2, "back in turn");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn when_every_member_fails_its_health_check_requests_still_go_through() {
+    let first = upstream_listener(None).await;
+    let second = upstream_listener(None).await;
+    let first_member = checked_member(first.local_addr().unwrap(), 0);
+    let second_member = checked_member(second.local_addr().unwrap(), 1);
+    let failing = Arc::new(std::sync::atomic::AtomicU16::new(500));
+    let (first_served, _, _a) = spawn_checked(first, "first", Arc::clone(&failing));
+    let (second_served, _, _b) = spawn_checked(second, "second", Arc::clone(&failing));
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&first_member), Arc::clone(&second_member)],
+        Duration::from_secs(30),
+    );
+    start_health_check(&first_member);
+    start_health_check(&second_member);
+    wait_until("both members to be marked", || {
+        first_member.snapshot().unhealthy && second_member.snapshot().unhealthy
+    })
+    .await;
+    let proxy = Proxy::start_group(Arc::clone(&group)).await;
+    for _ in 0..4 {
+        let (head, _) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200, "a health page is not the application");
+    }
+    assert_eq!(
+        first_served.load(Ordering::SeqCst) + second_served.load(Ordering::SeqCst),
+        4
+    );
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_health_check_marks_the_member_and_does_not_keep_it_alive() {
+    let dead = crate::test_ports::unused_outside_dynamic_range();
+    let member_ = upstream_with(dead, |config| {
+        config.health = Some(HealthCheck {
+            path: "/health".to_owned(),
+            interval: Duration::from_millis(20),
+            timeout: Duration::from_millis(500),
+            fails: 1,
+            passes: 1,
+        });
+    });
+    start_health_check(&member_);
+    wait_until("the refused member to be marked", || {
+        member_.snapshot().unhealthy
+    })
+    .await;
+    let weak = Arc::downgrade(&member_);
+    drop(member_);
+    // The check holds the member only while a probe runs.
+    wait_until("the member to be freed", || weak.upgrade().is_none()).await;
+}
+
+#[test]
+fn a_health_status_line_passes_only_for_2xx_and_3xx() {
+    assert!(status_of(b"HTTP/1.1 200 OK").is_ok());
+    assert!(status_of(b"HTTP/1.0 204 No Content").is_ok());
+    assert!(status_of(b"HTTP/1.1 302 Found").is_ok());
+    assert_eq!(
+        status_of(b"HTTP/1.1 503 Busy"),
+        Err("status 503".to_owned())
+    );
+    assert_eq!(
+        status_of(b"HTTP/1.1 101 Switching"),
+        Err("status 101".to_owned())
+    );
+    assert!(status_of(b"SSH-2.0-OpenSSH").is_err());
+    assert!(status_of(b"HTTP/1.1 2000 OK").is_err());
+    assert!(status_of(b"HTTP/2 200").is_err());
 }

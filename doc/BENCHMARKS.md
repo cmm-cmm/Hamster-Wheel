@@ -3753,3 +3753,14 @@ than the gap, so the difference is within noise. With one member the branch
 adds no atomic operation to choosing the member and nothing to a reused pooled
 connection; only opening a new connection adds one relaxed load. That agrees
 with the reading.
+
+**Active health check (FACT).** Same two Python upstreams, now answering
+`/health` with 200 or, while a flag file exists, 503 while the application
+path keeps answering 200 (`upstream_with_health.py`, `health_check.toml`:
+interval 1 s, timeout 1 s, fails 2, passes 2). With both healthy, six requests
+split 3 A / 3 B. With B's `/health` at 503 for 3 s, `upstream_unhealthy` was 1
+for B, one warning was logged, and six requests all went to A. With B's
+`/health` back at 200 for 3 s, `upstream_unhealthy` was 0, one information
+line was logged, and requests split 3 / 3 again. The single health-check
+failure counted on A is the first probe at startup, which ran before the
+Python server was listening; with `fails = 2` it changed nothing.

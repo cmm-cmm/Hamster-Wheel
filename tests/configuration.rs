@@ -2021,3 +2021,71 @@ fn rejects_inconsistent_upstream_lists() {
         assert!(message.contains(expected), "{proxy}: {message}");
     }
 }
+
+#[test]
+fn a_health_check_compiles_onto_every_member_with_its_defaults() {
+    let runtime = config::compile_str(
+        &proxy_config(
+            "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]\nhealth_check = { path = \"/health?deep=1\", interval = 7, fails = 3 }",
+        ),
+        Path::new("."),
+    )
+    .expect("a health check compiles");
+    for upstream in runtime.upstreams() {
+        let health = upstream.health().expect("every member has the check");
+        assert_eq!(health.path, "/health?deep=1");
+        assert_eq!(health.interval, std::time::Duration::from_secs(7));
+        assert_eq!(health.timeout, std::time::Duration::from_secs(2));
+        assert_eq!(health.fails, 3);
+        assert_eq!(health.passes, 2);
+    }
+    let without = config::compile_str(
+        &proxy_config("upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]"),
+        Path::new("."),
+    )
+    .expect("no health check compiles");
+    assert!(without.upstreams()[0].health().is_none());
+}
+
+#[test]
+fn rejects_inconsistent_health_checks() {
+    let two = "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]";
+    for (proxy, expected) in [
+        (
+            "upstream = \"http://127.0.0.1:3000\"\nhealth_check = { path = \"/health\" }"
+                .to_owned(),
+            "health_check is set but there is only one upstream",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"health\" }}"),
+            "must be an origin-form path",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/he alth\" }}"),
+            "must be an origin-form path",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/health#top\" }}"),
+            "must be an origin-form path",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/health\", interval = 0 }}"),
+            "health_check.interval must be between 1 and 3600 seconds",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/health\", interval = 2, timeout = 3 }}"),
+            "timeout must not be longer than",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/health\", fails = 0 }}"),
+            "health_check.fails must be between 1 and 100",
+        ),
+        (
+            format!("{two}\nhealth_check = {{ path = \"/health\", passes = 101 }}"),
+            "health_check.passes must be between 1 and 100",
+        ),
+    ] {
+        let message = validation_message(&proxy_config(&proxy));
+        assert!(message.contains(expected), "{proxy}: {message}");
+    }
+}

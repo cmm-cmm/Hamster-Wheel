@@ -187,11 +187,23 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     for upstream in config.upstreams() {
         // The address was resolved once during configuration and is never
         // re-resolved, so it is printed where the operator will look for it.
-        log_info!(
-            "Proxy upstream {} -> http://{}",
-            upstream.label(),
-            upstream.address()
-        );
+        match upstream.health() {
+            None => log_info!(
+                "Proxy upstream {} -> http://{}",
+                upstream.label(),
+                upstream.address()
+            ),
+            Some(health) => log_info!(
+                "Proxy upstream {} -> http://{} (health check GET {} every {} s)",
+                upstream.label(),
+                upstream.address(),
+                health.path,
+                health.interval.as_secs()
+            ),
+        }
+        // A reload carries members and never creates one, so starting each
+        // check here, once, covers the life of the process.
+        crate::proxy::start_health_check(upstream);
     }
     for backend in config.fastcgi_backends() {
         // Hamster does not start or supervise these endpoints; saying where

@@ -79,7 +79,40 @@ each member, and each member keeps its own connection pool and counters.
 - **Reload.** A member's settings follow the usual reload rules. Adding,
   removing or reordering members needs a restart.
 
-There is no active health check: a member is judged only by real connects.
+### Active health checks
+
+```toml
+[hosts.locations.proxy.health_check]
+path = "/health"   # required; origin form, a query is allowed
+interval = 5       # seconds between probes, 1-3600
+timeout = 2        # seconds per probe, 1-3600, at most interval
+fails = 2          # failures in a row that take a member out of turn, 1-100
+passes = 2         # successes in a row that bring it back, 1-100
+```
+
+Without `health_check`, a member is judged only by real connects. With it,
+every member gets its own background check: a `GET <path>` with the member's
+configured `Host`, `Connection: close` and `User-Agent:
+hamster-wheel-health-check`, on a connection of its own that never enters the
+pool. A 2xx or 3xx status line within `timeout` passes; a refused connect, a
+timeout, a close before the status line or any other status fails. Only the
+status line is read.
+
+- A member starts healthy, so startup does not wait for the first probe.
+- After `fails` failures in a row the member is out of turn, exactly like a
+  member within `fail_timeout`: it is tried only after every member in turn.
+  It stays out until `passes` successes in a row; a successful real connect
+  does not bring it back, because the check may be failing for a reason a
+  connect cannot see (an application answering 503).
+- When every member is out, each is still tried, so a broken health page can
+  never take a whole location down.
+- Each transition is logged once, as a warning going out and as information
+  coming back. A probe is never logged on its own.
+- The check holds its member weakly and ends with it. It runs on the server's
+  runtime and stops when the server does.
+- `health_check` needs `upstreams`; with a single `upstream` it is rejected,
+  because there is nothing to fail over to. Changing it needs a restart, like
+  any other member setting.
 
 ## Architecture
 
@@ -451,7 +484,9 @@ It is recorded as the most promising lever, with too little evidence to ship.
 `Upstream::snapshot()` returns `active_exchanges`, `idle_connections`,
 `connections_opened`, `connections_reused`, `safe_retries`, `connect_failures`,
 `upstream_timeouts`, `upstream_failures`, `failovers` (requests moved away
-from this member after its connect failed) and `down` (skipped right now).
+from this member after its connect failed), `down` (skipped right now, after
+a connect failure or a failing health check), `health_check_failures` and
+`unhealthy` (out of turn because of its health check).
 `connections_reused` counts successful idle checkouts, including one that
 subsequently fails before the request is sent. Failures are reported on
 standard error with the upstream's label and address, at most once per 60 s per
@@ -496,7 +531,7 @@ does not erase them:
   probe, and every scheduler interleaving close to response EOF, driver failure,
   and shutdown.
 - **Future features:** upstream TLS, HTTP/2, HTTP/3, protocol upgrades other
-  than WebSocket, CONNECT, weighted or least-connection balancing, active health checks, and
+  than WebSocket, CONNECT, weighted or least-connection balancing, and
   DNS re-resolution.
 
 Checkpoint hygiene: HEAD `a7a31b45448d2d4aa324980965c834c7166aa5bb`
@@ -521,8 +556,8 @@ integration tests; environment-dependent ignored tests were not run). Native
 Linux remains NOT VERIFIED.
 
 Deliberately not in v1 (more than one endpoint per location and round-robin
-balancing were added later, in "Several upstreams"): upstream TLS, active health
-checks, circuit breaking, retry of possibly-started requests,
+balancing and active health checks were added later, in "Several upstreams"):
+upstream TLS, circuit breaking, retry of possibly-started requests,
 WebSocket and any `Upgrade`/`CONNECT` tunnelling, HTTP/2 and HTTP/3 on either
 side, caching, compression, trusted-proxy chains, `Forwarded`/`Via`
 generation, DNS re-resolution, Unix sockets and named pipes, path-prefix
