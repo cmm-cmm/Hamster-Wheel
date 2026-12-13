@@ -3804,3 +3804,34 @@ CPU per request at C32 was 23.0 µs against FrankenPHP's 56.75 µs; RSS 8.6 MiB
 against 75.6 MiB. The earlier 1.57× for this cell was measured on a busier
 afternoon of the same host; part of the difference between 1.57× and about
 2× is the host, not this change (INFERENCE).
+
+## FastCGI record reads without a zeroed buffer (Linux, 2026-12-13)
+
+Results: `benchmarks/results/fastcgi_read_20261213/`.
+
+**Where the classic cells stand (FACT).** `frankenphp_linux.py worker classic
+compress` against FrankenPHP 1.14.1 on dev 62dc824: worker 1.82× (W4 C4) to
+2.90× (echo W1 C1), compress 1.83× and 2.04×, classic hello C1 2.30×, classic
+json C16 1.36× (22,867 against 16,870 rps). The classic cells go through
+`php-cgi` 8.3 over TCP with 4 children; FrankenPHP runs PHP in its own
+threads.
+
+**What callgrind showed (FACT).** Under classic json load, 37% of Hamster's
+user-space instructions were `memset` from `RecordReader::poll_record`: every
+call, including each one that found no data yet, cleared a 16 KiB stack array
+before reading into it, then copied the bytes into the record buffer. It now
+reads straight into the buffer's spare capacity. Totals for 3000 requests:
+216.4 M instructions before, 144.1 M after (start-up included). A unit test
+feeds records of 0 to 40,000 bytes, a padded record and a cut stream through
+reads of 1 byte to 70,000 bytes at a time.
+
+**What it changed in time (FACT, then INFERENCE).** `linux_http.py fcgi`,
+interleaved, 10 runs each: hello C1 median 8,552 to 8,898 rps, hello C4
+21,771 to 22,087, json C16 26,300 to 26,690; Hamster CPU per request 48 to
+54, 59 to 58 and 52 to 53 µs. That is within noise: clearing 16 KiB is many
+instructions but few cycles with AVX stores. With the process CPU split by
+`/proc`, Hamster used about 50 µs per classic json request and the four
+`php-cgi` children about 31 µs; Hamster on static files uses about 20 µs. The
+difference is the second connection per request (to `php-cgi`) and the
+queueing of 16 clients onto 4 backend slots. A Unix socket to `php-cgi`
+measured the same as TCP (three interleaved pairs: 49-56 µs against 50-61 µs).

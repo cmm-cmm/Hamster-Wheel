@@ -42,7 +42,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
     time::Duration,
 };
 
@@ -950,6 +950,9 @@ pub(crate) struct Record {
 }
 
 /// Reads whole records from a backend connection.
+/// How much one read asks the backend for, as the zeroed array it replaced.
+const READ_CHUNK: usize = 16 * 1024;
+
 pub(crate) struct RecordReader<R> {
     inner: R,
     buffer: BytesMut,
@@ -986,12 +989,10 @@ impl<R: AsyncRead + Unpin> RecordReader<R> {
                     })));
                 }
             }
-            let mut chunk = [0_u8; 16 * 1024];
-            let mut read = ReadBuf::new(&mut chunk);
-            match Pin::new(&mut self.inner).poll_read(cx, &mut read) {
+            match self.poll_fill(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) if read.filled().is_empty() => {
+                Poll::Ready(Ok(0)) => {
                     return Poll::Ready(if self.buffer.is_empty() {
                         Ok(None)
                     } else {
@@ -1001,9 +1002,40 @@ impl<R: AsyncRead + Unpin> RecordReader<R> {
                         ))
                     });
                 }
-                Poll::Ready(Ok(())) => self.buffer.extend_from_slice(read.filled()),
+                Poll::Ready(Ok(_)) => {}
             }
         }
+    }
+
+    /// Reads once straight into the buffer's spare capacity, growing it by
+    /// up to [`READ_CHUNK`] first, and returns how many bytes arrived.
+    ///
+    /// The previous form read into a zeroed 16 KiB stack array and copied
+    /// the bytes over: every call, pending ones included, cleared 16 KiB,
+    /// which was over a third of the instructions of a small FastCGI
+    /// response. Reading into uninitialized capacity clears nothing.
+    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        if self.buffer.capacity() - self.buffer.len() < READ_CHUNK / 4 {
+            self.buffer.reserve(READ_CHUNK);
+        }
+        let spare = self.buffer.spare_capacity_mut();
+        let start = spare.as_ptr();
+        let mut read = ReadBuf::uninit(spare);
+        ready!(Pin::new(&mut self.inner).poll_read(cx, &mut read))?;
+        // A reader may swap in a buffer of its own; then nothing it filled is
+        // in ours.
+        if read.filled().as_ptr() != start.cast() {
+            return Poll::Ready(Err(io::Error::other(
+                "FastCGI reader replaced the read buffer",
+            )));
+        }
+        let filled = read.filled().len();
+        // SAFETY: `ReadBuf` guarantees its first `filled` bytes are
+        // initialized, and the check above shows they are the first `filled`
+        // bytes of this buffer's spare capacity, so they directly follow the
+        // initialized `len` bytes.
+        unsafe { self.buffer.set_len(self.buffer.len() + filled) };
+        Poll::Ready(Ok(filled))
     }
 
     pub(crate) async fn next(&mut self) -> io::Result<Option<Record>> {
