@@ -1,0 +1,18 @@
+Static, branch vs dev (interleaved, linux_http.py)
+  6 runs  static 22 B C1   dev     median  17,243 rps  CPU  33.4 us/req  p99 0.11 ms
+  6 runs  static 22 B C1   branch  median  18,248 rps  CPU  33.0 us/req  p99 0.10 ms
+  6 runs  static 22 B C32  dev     median 111,794 rps  CPU 20.45 us/req  p99 1.01 ms
+  6 runs  static 22 B C32  branch  median 121,800 rps  CPU 18.45 us/req  p99 0.96 ms
+  12 runs static 22 B C1   dev     median  20,550 rps  CPU  27.6 us/req  p99 0.09 ms
+  12 runs static 22 B C1   branch  median  20,185 rps  CPU  27.4 us/req  p99 0.09 ms
+  12 runs static 22 B C32  dev     median 106,687 rps  CPU 21.55 us/req  p99 1.09 ms
+  12 runs static 22 B C32  branch  median 111,214 rps  CPU 20.45 us/req  p99 1.03 ms
+
+Hamster (branch) vs FrankenPHP 1.14.1 (frankenphp_linux.py static)
+  static 22 B C1   Hamster  20,294  FrankenPHP  8,396  ratio 2.42x  CPU 27.8 vs 150.2 us  RSS 7.9 vs 70.2 MiB
+  static 22 B C32  Hamster 100,372  FrankenPHP 50,335  ratio 1.99x  CPU 23.0 vs 56.75 us  RSS 8.6 vs 75.6 MiB
+  static 22 B C1   Hamster  19,847  FrankenPHP  8,024  ratio 2.47x  CPU 28.4 vs 155.2 us  RSS 7.6 vs 71.5 MiB
+  static 22 B C32  Hamster 110,044  FrankenPHP 53,600  ratio 2.05x  CPU 20.85 vs 53.15 us  RSS 8.7 vs 75.3 MiB
+
+Callgrind, 3000 requests /index.html: dev 101.0 M instr, branch 86.9 M (~4,700 fewer per request)
+Gates: fmt, clippy x2, 424 tests, PHP 10/79/2, FPM 25, audit, Windows check, bench build: all pass
