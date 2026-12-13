@@ -162,6 +162,8 @@ respond_before_cleanup = false
 prefork = false
 # Largest response, in bytes, 8388608-4294967296. Defaults to 536870912 (512 MiB).
 max_response_size = 536870912
+# Largest request body, in bytes, 1024-6291456. Defaults to 1048576 (1 MiB).
+max_request_body = 1048576
 
 # Optional extra environment for the worker process.
 [hosts.locations.php.env]
@@ -850,7 +852,13 @@ only switch. `max_response_size` bounds one response in bytes, 8 MiB to 4 GiB,
 default 512 MiB. A response larger than one 8 MiB protocol frame is sent by the
 worker in parts and collected by Hamster up to this size; the worker is told
 the value through `HAMSTER_MAX_RESPONSE_SIZE`, which `php.env` may not set, and
-the bundled adapters answer `500 Response Too Large` above it. `prefork` is a
+the bundled adapters answer `500 Response Too Large` above it.
+`max_request_body` bounds one request body in bytes, 1 KiB to 6 MiB, default
+1 MiB; a larger body is `413` before the worker sees it. The whole request
+travels in one 8 MiB protocol frame next to a head of up to 1 MiB, which is why
+6 MiB is the ceiling. It may not exceed `server.max_body_memory` when that is
+not 0, because a body is charged to that budget before it is read. Everywhere
+this page speaks of the 1 MiB PHP body limit, read this value. `prefork` is a
 boolean, default false, accepted only on Linux: the pool boots one PHP process
 and forks its workers from it, so they share the booted application's memory;
 code changes then need a reload, and the worker script must call

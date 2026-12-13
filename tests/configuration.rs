@@ -421,6 +421,10 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "max_response_size = 8388607",
         "max_response_size = 4294967297",
         "env = { HAMSTER_MAX_RESPONSE_SIZE = \"1\" }",
+        // Below 1 KiB it refuses ordinary form posts; above 6 MiB the body and
+        // a full request head would not fit one protocol frame.
+        "max_request_body = 1023",
+        "max_request_body = 6291457",
     ] {
         let source = not_found_config(&format!("{base}{field}\n"));
         assert!(matches!(
@@ -456,6 +460,26 @@ fn validates_php_pool_worker_and_queue_bounds() {
         runtime.php_worker().unwrap().max_response_size(),
         8 * 1024 * 1024
     );
+
+    // Unset keeps the 1 MiB that was fixed before the key existed.
+    assert_eq!(pool.max_request_body(), 1024 * 1024);
+    let source = not_found_config(&format!("{base}max_request_body = 6291456\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert_eq!(
+        runtime.php_worker().unwrap().max_request_body(),
+        6 * 1024 * 1024
+    );
+    // A body is charged to server.max_body_memory before it is read, so a
+    // limit above that budget could never be admitted.
+    let source = not_found_config(&format!("{base}max_request_body = 4194304\n")).replacen(
+        "[server]\n",
+        "[server]\nmax_body_memory = 2097152\n",
+        1,
+    );
+    let Err(error) = config::compile_str(&source, &temporary.path) else {
+        panic!("a body limit above server.max_body_memory must be refused");
+    };
+    assert!(error.to_string().contains("max_body_memory"), "{error}");
 
     let source = not_found_config(&format!("{base}startup_timeout = 120\n"));
     let runtime = config::compile_str(&source, &temporary.path).unwrap();
