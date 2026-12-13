@@ -42,10 +42,25 @@ check_php_worker_closure() {
     return "$missing"
 }
 
+# THIRD_PARTY_LICENSES.md records the Cargo.lock it was generated from;
+# packaging a list for other crates than the binary links would be wrong.
+check_third_party_licenses() {
+    local recorded current
+    recorded=$(sed -n 's/^Cargo.lock sha256 (line endings normalised): //p' \
+        "$repo_root/THIRD_PARTY_LICENSES.md")
+    current=$(tr -d '\r' <"$repo_root/Cargo.lock" | sha256sum | cut -d' ' -f1)
+    [[ -n "$recorded" && "$recorded" == "$current" ]] || {
+        echo "packaging: THIRD_PARTY_LICENSES.md is out of date with Cargo.lock;" \
+            "run python3 packaging/third-party-licenses.py" >&2
+        return 1
+    }
+}
+
 # stage_common BINARY DEST_BIN DEST_PHP DEST_DOC
 stage_common() {
     local binary=$1 dest_bin=$2 dest_php=$3 dest_doc=$4 file
     check_php_worker_closure
+    check_third_party_licenses
     install -D -m 0755 "$binary" "$dest_bin/hamster-wheel"
     mkdir -p "$dest_php" "$dest_doc"
     for file in $(php_worker_files); do
@@ -58,6 +73,7 @@ stage_common() {
         install -m 0644 "$repo_root/doc/$file" "$dest_doc/$file"
     done
     install -m 0644 "$repo_root/LICENSE" "$dest_doc/LICENSE"
+    install -m 0644 "$repo_root/THIRD_PARTY_LICENSES.md" "$dest_doc/THIRD_PARTY_LICENSES.md"
     git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
 }
 

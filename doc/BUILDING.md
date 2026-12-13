@@ -135,7 +135,7 @@ Copy-Item target\release\hamster-wheel.exe $out
 Get-Content packaging\php-worker-files.txt |
     Where-Object { $_ -and -not $_.StartsWith('#') } |
     ForEach-Object { Copy-Item "fixtures\php-worker\$_" "$out\php-worker\" }
-Copy-Item LICENSE $out
+Copy-Item LICENSE, THIRD_PARTY_LICENSES.md $out
 ```
 
 then write `C:\hamster\hamster.toml` as above, with `script` pointing at

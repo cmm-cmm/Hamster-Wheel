@@ -62,7 +62,10 @@ them:
 1. **A license.** Decided on 2026-12-12: MIT. `LICENSE` is at the repository
    root, `Cargo.toml` says `license = "MIT"`, the tarball and `.deb` carry the
    text, the `.deb` has a Debian `copyright` file and the image a
-   `org.opencontainers.image.licenses` label.
+   `org.opencontainers.image.licenses` label. The licenses of the 86 Rust
+   crates the binary links are in `THIRD_PARTY_LICENSES.md`, which the
+   tarball, the `.deb` and the image carry next to `LICENSE` (added
+   2026-12-13).
 2. **A maintainer identity** for package metadata (`DEB_MAINTAINER`) and image
    labels. The default is a placeholder that says "local build".
 3. **The version `main` receives.** Decided on 2026-12-12: 0.9.0, to match
@@ -94,9 +97,21 @@ them:
 | B. Benchmarks | **not met** since 2026-12-13 afternoon: on `62dc824` against FrankenPHP 1.14.1 every cell is above 1.5x except classic PHP `json` at 4 processes and 16 connections, 1.36x (`doc/BENCHMARKS.md`). The owner chose to keep FastCGI for classic PHP rather than embed PHP, so this cell stays a known gap; the criterion is met again only if the owner accepts it or it rises above 1.5x |
 | C. Owner decisions | license (MIT), version (0.9.0) and runtime compression decided; maintainer, HTTP/2 default and publishing still open |
 
-So `dev` is not ready for `main` today: the Windows run, the owner's
-remaining decisions and the classic PHP `json` cell (or the owner's word on
-it) are missing. Everything else is in place.
+So `dev` is not ready for `main` today. What is left, all of it the
+owner's:
+
+1. **Windows run.** Build on a Windows host by `doc/BUILDING.md` and run the
+   gates and the ignored suites there (item A).
+2. **Maintainer identity** for `DEB_MAINTAINER` and the image labels (C2).
+   The repository is public, so whatever goes there is public too.
+3. **HTTP/2 default** (C4): stays opt-in, or on by default with TLS.
+4. **Classic PHP `json` at 16 connections, 1.36x** (B. Benchmarks): accept it
+   as a known gap of the FastCGI design, or keep `main` waiting.
+5. **Publishing** (where, and signing): needed before a release, not before
+   the merge itself.
+
+Everything else is in place, including the third-party license list
+(`THIRD_PARTY_LICENSES.md`) in every package.
 
 ## E. How the merge is done
 

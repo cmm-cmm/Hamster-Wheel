@@ -15,6 +15,11 @@ WORKDIR /src
 ARG HAMSTER_BUILD_STAMP=
 ENV HAMSTER_BUILD_STAMP=$HAMSTER_BUILD_STAMP
 COPY . .
+# THIRD_PARTY_LICENSES.md must describe this Cargo.lock (see
+# packaging/third-party-licenses.py).
+RUN test "$(tr -d '\r' <Cargo.lock | sha256sum | cut -d' ' -f1)" = \
+         "$(sed -n 's/^Cargo.lock sha256 (line endings normalised): //p' THIRD_PARTY_LICENSES.md)" \
+    || { echo "THIRD_PARTY_LICENSES.md is out of date with Cargo.lock" >&2; exit 1; }
 RUN cargo build --release --locked \
     && install -D -m 0755 target/release/hamster-wheel /out/usr/bin/hamster-wheel \
     && mkdir -p /out/usr/share/hamster-wheel/php-worker \
@@ -23,7 +28,8 @@ RUN cargo build --release --locked \
        done \
     && install -D -m 0644 packaging/linux/public/index.html /out/usr/share/hamster-wheel/public/index.html \
     && install -D -m 0644 packaging/docker/hamster.toml /out/etc/hamster-wheel/hamster.toml \
-    && install -D -m 0644 LICENSE /out/usr/share/doc/hamster-wheel/LICENSE
+    && install -D -m 0644 LICENSE /out/usr/share/doc/hamster-wheel/LICENSE \
+    && install -D -m 0644 THIRD_PARTY_LICENSES.md /out/usr/share/doc/hamster-wheel/THIRD_PARTY_LICENSES.md
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.licenses="MIT"
