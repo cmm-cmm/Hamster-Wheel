@@ -1,5 +1,10 @@
 # Runtime Configuration
 
+Every key, with its default and range, is listed in
+`doc/hamster.reference.toml`; a test keeps that file complete. For a
+walk-through from install to a monitored, reloadable server, see
+`doc/DEPLOYMENT.md`.
+
 For startup, backend ownership, readiness and signal procedures on Windows,
 see `doc/WINDOWS_OPERATIONS.md`.
 

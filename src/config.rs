@@ -2776,6 +2776,98 @@ fn compile_router_error(hostname: &str, field: &str, error: RouterBuildError) ->
 mod tests {
     use super::*;
 
+    /// `doc/hamster.reference.toml` is the one place an operator sees every
+    /// key. This fails when a field is added to a `Raw*` struct and not to
+    /// the reference, when a `Raw*` struct is added without a table here, and
+    /// (through `deny_unknown_fields`) when the reference lists a key the
+    /// server no longer accepts.
+    #[test]
+    fn the_reference_lists_every_key() {
+        const TABLES: &[(&str, &str)] = &[
+            ("RawConfig", ""),
+            ("RawServer", "server"),
+            ("RawLog", "server.log"),
+            ("RawRequestId", "server.request_id"),
+            ("RawAdmin", "server.admin"),
+            ("RawAccessLog", "server.access_log"),
+            ("RawControl", "server.control"),
+            ("RawTls", "server.tls"),
+            ("RawCertificate", "server.tls.certificates"),
+            ("RawHost", "hosts"),
+            ("RawLocation", "hosts.locations"),
+            ("RawFastCgi", "hosts.locations.fastcgi"),
+            ("RawProxy", "hosts.locations.proxy"),
+            ("RawPhpWorker", "hosts.locations.php"),
+        ];
+        fn collect(value: &toml::Value, path: &str, keys: &mut std::collections::BTreeSet<String>) {
+            match value {
+                toml::Value::Table(table) => {
+                    for (key, child) in table {
+                        let child_path = if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        keys.insert(child_path.clone());
+                        collect(child, &child_path, keys);
+                    }
+                }
+                toml::Value::Array(items) => {
+                    for item in items {
+                        collect(item, path, keys);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let reference = include_str!("../doc/hamster.reference.toml");
+        let raw: Result<RawConfig, _> = toml::from_str(reference);
+        assert!(raw.is_ok(), "the reference is not accepted: {raw:?}");
+        let value: toml::Value = toml::from_str(reference).expect("reference is TOML");
+        let mut keys = std::collections::BTreeSet::new();
+        collect(&value, "", &mut keys);
+
+        let source = include_str!("config.rs");
+        let mut missing = Vec::new();
+        let mut structs = 0;
+        for (name, prefix) in TABLES {
+            let opening = format!("struct {name} {{\n");
+            let start = source
+                .find(&opening)
+                .unwrap_or_else(|| panic!("struct {name} not found"))
+                + opening.len();
+            let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+            for line in body.lines().map(str::trim) {
+                if line.starts_with("//") || line.starts_with('#') {
+                    continue;
+                }
+                let Some((field, _)) = line.split_once(": ") else {
+                    continue;
+                };
+                let path = if prefix.is_empty() {
+                    field.to_owned()
+                } else {
+                    format!("{prefix}.{field}")
+                };
+                if !keys.contains(&path) {
+                    missing.push(path);
+                }
+            }
+            structs += 1;
+        }
+        assert!(
+            missing.is_empty(),
+            "missing from the reference: {missing:?}"
+        );
+        let declared =
+            source.matches("\nstruct Raw").count() + source.matches("\npub struct Raw").count();
+        assert_eq!(
+            declared, structs,
+            "a Raw* struct has no entry in TABLES, so its keys are unchecked"
+        );
+    }
+
     fn localhost() -> hyper::HeaderMap {
         let mut headers = hyper::HeaderMap::new();
         headers.insert(
