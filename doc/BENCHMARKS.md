@@ -3675,3 +3675,54 @@ not pinned; `node_ws.jsonl`) is bound by Node: throughput ratios 0.92-1.08,
 proxy CPU per round trip 1.11-1.54x lower for Hamster, RSS 25 against 129 MiB.
 A browser-style handshake through Hamster reached the origin with
 `X-Forwarded-For: 127.0.0.1` and `X-Forwarded-Proto: http`.
+
+## Re-run after the TLS options, body limit and WebSocket work (Linux, 2026-12-13)
+
+Why: PRs #29 to #31 changed serving code after the full comparison above
+(5cbc1ad), and the release criteria ask for the comparison again when that
+happens. Host and method as above: 4 vCPU VM, release builds, one run after
+another with nothing else on the host, FrankenPHP 1.14.1.
+
+Commands:
+`benchmarks/frankenphp_linux.py --frankenphp frankenphp-1.14.1 --oha oha static worker`
+on the security-review branch (dev `ae0e13b` plus the client-certificate
+check), then
+`benchmarks/linux_http.py --runs 3 --bin hamster-5cbc1ad --bin hamster-branch static php`
+and, after the per-request extension change below,
+`benchmarks/linux_http.py --runs 5 --bin 5cbc1ad --bin branch --bin branch-with-fix static`.
+Rows: `benchmarks/results/rerun_linux_20261213b/`.
+
+FACT, against FrankenPHP (median of three, order H F F H H F):
+
+| Cell | Hamster rps | FrankenPHP rps | Ratio | CPU per request, H / F | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| static 22 B C1 | 19,761 | 6,080 | 3.25 | 29 / 210 µs | 7.34 |
+| static 22 B C32 | 80,847 | 51,605 | 1.57 | 30 / 56 µs | 1.89 |
+| worker hello W1 C1 | 9,402 | 3,444 | 2.73 | 79 / 369 µs | 4.70 |
+| worker json W1 C1 | 9,045 | 3,532 | 2.56 | 82 / 357 µs | 4.35 |
+| worker echo 12 B W1 C1 | 8,027 | 3,135 | 2.56 | 116 / 378 µs | 3.25 |
+| worker hello W4 C4 | 20,870 | 11,492 | 1.82 | 95 / 214 µs | 2.24 |
+| worker hello W4 C32 | 34,402 | 14,595 | 2.36 | 76 / 175 µs | 2.32 |
+
+Every cell is above 1.5x in throughput and in CPU per request. Both servers
+measured lower than in the full comparison on several worker cells
+(FrankenPHP W1 C1 4,958 then 3,444), so the host was slower during this run.
+
+FACT, Hamster against itself, interleaved (median rps; min to max):
+
+| Cell | 5cbc1ad | branch | branch + fix |
+| --- | ---: | ---: | ---: |
+| static 22 B C1 (3 runs) | 20,349 | 19,759 | |
+| static 22 B C32 (3 runs) | 86,134 | 78,992 | |
+| php hello W1 C1 (3 runs) | 10,115 | 9,968 | |
+| php hello W4 C4 (3 runs) | 24,768 | 25,391 | |
+| php hello W4 C32 (3 runs) | 37,246 | 37,257 | |
+| static 22 B C1 (5 runs) | 16,441 | 17,667 | 17,161 |
+| static 22 B C32 (5 runs) | 88,107 | 94,092 | 87,396 |
+
+INFERENCE: the three builds are within the run-to-run spread (static C32
+ranges 70k to 102k across runs of one binary), so #29 to #31 cost nothing
+measurable on these cells. Reading the code for the C32 dip still found one
+avoidable cost: every HTTP/1 request got the WebSocket tunnel slot as a
+request extension, and the first extension allocates a map. The slot is now
+attached only to requests that carry `Upgrade`.

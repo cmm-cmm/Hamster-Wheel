@@ -13,6 +13,7 @@ session_tickets = false       # stateless tickets instead of / beside the cache
 
 [server.tls.client_auth]      # present: every client must show a certificate
 ca = "certs/clients-ca.pem"   # PEM, one or more CA certificates
+allow_cleartext = false       # see "Plain HTTP beside client certificates"
 
 [[server.tls.certificates]]
 cert = "certs/site-chain.pem"
@@ -86,6 +87,24 @@ Deliberate limits:
   identity has to happen elsewhere.
 - No certificate revocation list is checked.
 
+### Plain HTTP beside client certificates
+
+Every host is served on every listener, so with `server.listen` configured
+the same sites answer on plain HTTP, where no certificate can be asked for.
+A configuration with `[server.tls.client_auth]`, `server.listen` and
+`redirect_cleartext = false` is therefore refused at start-up, by
+`--validate` and on a reload:
+
+```text
+server.tls.client_auth requires a client certificate over HTTPS, but server.listen serves the same sites over plain HTTP without one; ...
+```
+
+Either set `redirect_cleartext = true` (plain HTTP then only answers 308 to
+HTTPS, where the certificate is required), remove `server.listen`, or, when a
+plain listener is really meant to stay open (for example on a loopback
+address for local scripts), set `allow_cleartext = true` in the
+`client_auth` table. The key changes nothing else.
+
 The `ca` file is reread on a certificate reload (SIGHUP, Ctrl+Break or
 `--control reload-certificates`, `doc/TLS_CERTIFICATE_RELOAD.md`): replacing it and reloading switches the accepted CAs without a
 restart. A `ca` file that cannot be read, is not PEM or contains no
@@ -123,6 +142,7 @@ clients that check it, so remove the key if responses cannot be kept fresh.
 | contents of the `ca` file | certificate reload |
 | contents of an `ocsp` file | certificate reload |
 | `ocsp` added, removed, or its path changed | restart |
+| `client_auth.allow_cleartext` | configuration reload (checked like any other key) |
 
 A configuration reload that changes any of the restart-only keys is refused
 with `server.tls changed ... restart to apply it`, as for the rest of the

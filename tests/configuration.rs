@@ -1902,3 +1902,49 @@ fn rejects_invalid_tls_options() {
         "{message}"
     );
 }
+
+#[test]
+fn client_certificates_beside_plain_http_need_a_redirect_or_an_explicit_opt_in() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    write_certificate(&directory.path, "clients", &["clients.test"]);
+    let certificates = certificate_table("site", "[\"localhost\"]", "");
+    let compile = |listen: Option<&str>, extra: &str| {
+        config::compile_str(&tls_config(listen, extra, &certificates), &directory.path)
+    };
+    // Plain HTTP would serve the same sites with no certificate at all.
+    let message = match compile(
+        Some("127.0.0.1:8080"),
+        "[server.tls.client_auth]\nca = \"clients.crt\"",
+    ) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("client_auth beside an open cleartext listener compiled"),
+    };
+    assert!(
+        message.contains("server.tls.client_auth requires a client certificate over HTTPS")
+            && message.contains("redirect_cleartext")
+            && message.contains("allow_cleartext"),
+        "{message}"
+    );
+    for (listen, extra) in [
+        (None, "[server.tls.client_auth]\nca = \"clients.crt\""),
+        (
+            Some("127.0.0.1:8080"),
+            "redirect_cleartext = true\n[server.tls.client_auth]\nca = \"clients.crt\"",
+        ),
+        (
+            Some("127.0.0.1:8080"),
+            "[server.tls.client_auth]\nca = \"clients.crt\"\nallow_cleartext = true",
+        ),
+    ] {
+        let compiled = compile(listen, extra).unwrap_or_else(|error| panic!("{extra}: {error}"));
+        assert!(
+            compiled
+                .tls()
+                .expect("TLS listener")
+                .options_summary()
+                .ends_with("client_auth=required"),
+            "{extra}"
+        );
+    }
+}
