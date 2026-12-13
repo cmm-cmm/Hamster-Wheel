@@ -89,3 +89,85 @@ clean exit (code 0) on SIGTERM.** `/ready` answered 200 after every cycle.
   (`doc/FUZZING.md`) cover malformed input, not this.
 - Longer than an hour, or memory pressure. A slow leak smaller than about
   1 MiB per hour would not show here.
+
+# Soak run, Linux, every production section on (2026-12-13)
+
+The same driver and host as above, with `--full`: the run above had none of
+the sections a deployment turns on. Raw data:
+[`soak_linux_20261213.jsonl`](../benchmarks/results/soak_linux_20261213.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 60 --cycle 60 --oha /root/bin/oha --full --php-fpm /usr/sbin/php-fpm8.3`
+
+- **Binary:** release build of `dev` at `74fdef7` (Merge #27), rustc 1.97.0.
+- **Added to the configuration of the first run:**
+  - `[server.log]` as JSON to a file, rotated at 1 MiB, 3 kept;
+    `[server.access_log]` rotated at 64 MiB, 2 kept; `[server.request_id]`.
+  - The static location sets `compress = ["zstd", "br", "gzip"]`,
+    `compress_min_length = 64`, and two response headers (HSTS and
+    `X-Content-Type-Options`). It serves a temporary site with a 16 KiB
+    `page.html`, because `public/index.html` (22 bytes) is under the minimum
+    and would never be compressed.
+  - `php.prefork = true` on the worker pool (4 workers forked from one parent).
+  - `/fpm` is a `fastcgi` location on a PHP-FPM 8.3.6 pool (`pm = static`,
+    4 children, `pm.max_requests = 20000`) over a Unix socket, concurrency 8,
+    running `fixtures/php-cgi/bench.php`.
+- **Five clients per 60-second cycle:** the four of the first run, with
+  `h1_static` now loading `/page.html` and sending
+  `Accept-Encoding: gzip, br, zstd`, plus `fpm` (4 connections to `/fpm/`).
+- **Before load** the driver asks for `/page.html` once per coding and records
+  the `Content-Encoding` it gets back.
+- Reloads every fifth cycle, and the samples after each cycle, as above.
+
+## Result
+
+FACT: 59 cycles in 60.2 minutes, 61,055,888 requests, no response other than
+200, no client error, 11 configuration and certificate reloads, `/ready`
+answered 200 after every cycle, and the server exited 0 on `SIGTERM`.
+
+Before load, `/page.html` (16,400 bytes) came back as `zstd` (89 bytes), `br`
+(76 bytes) and `gzip` (169 bytes), and uncompressed for `identity`. The page
+repeats one row, so these ratios say nothing about real pages.
+
+| Client | Requests | req/s min / median / max | p99 ms min / median / max | Cut at deadline |
+|---|---:|---|---|---:|
+| h1_static (compressed page) | 26,801,474 | 6,396 / 7,587 / 8,465 | 3.88 / 4.45 / 5.35 | 934 |
+| h1_churn | 4,214,362 | 1,020 / 1,195 / 1,321 | 5.41 / 6.15 / 7.27 | 230 |
+| h2_static | 20,727,486 | 4,854 / 5,850 / 6,611 | 5.09 / 5.94 / 7.28 | 921 |
+| worker (prefork) | 5,872,575 | 1,396 / 1,661 / 1,874 | 7.81 / 8.97 / 10.97 | 464 |
+| fpm (PHP-FPM, Unix socket) | 3,439,991 | 817 / 975 / 1,085 | 6.36 / 7.38 / 9.18 | 228 |
+
+| Server | First cycle | Min | Median | Max | Last cycle |
+|---|---:|---:|---:|---:|---:|
+| RSS (KiB) | 18,944 | 18,012 | 19,272 | 19,884 | 18,564 |
+| Open descriptors | 29 | 27 | 30 | 31 | 30 |
+| Threads | 8 | 8 | 9 | 9 | 9 |
+| PHP worker processes (4 + prefork parent) | 5 | 5 | 5 | 5 | 5 |
+| PHP worker RSS total (KiB) | 615,420 | 614,700 | 614,740 | 615,900 | 614,740 |
+
+- **Memory:** the server's RSS stayed between 17.6 and 19.4 MiB for the whole
+  hour; the median of the last ten cycles (18,694 KiB) is below that of the
+  first ten (19,128 KiB). It is about 6 MiB above the first run, which had no
+  compression, logs to files, FastCGI pool or request identifiers.
+- **Workers:** about 294 worker recycles (5.87 million requests at
+  `max_requests = 20000`), each one a fork from the prefork parent; five
+  processes in every sample and no failed worker request. The RSS total
+  counts pages the forks share with the parent more than once.
+- **Logs:** the access log rotated and kept exactly two old files
+  (`access.jsonl.1`, `access.jsonl.2`); the server log had 125 lines and did
+  not reach its 1 MiB rotation size. Of those lines, 77 are
+  `failed to serve connection ... :8443: connection error` (the HTTP/2
+  clients cut at their deadline at the end of each cycle, about 1.3 a cycle),
+  22 reload lines, 24 certificate lines and 4 worker lines; the last two are
+  the shutdown lines.
+- **Rates** are lower than in the first run because five clients and a PHP-FPM
+  pool now share the four CPUs and every `h1_static` response is compressed.
+  They are not a throughput comparison.
+
+## Not covered by this run
+
+- Windows, a real application, slow or hostile clients over time, and runs
+  longer than an hour, as for the first run.
+- Rotation of the server log under load (it did not reach its size), and the
+  redirect handler and `redirect_cleartext`, which the fixture does not use.

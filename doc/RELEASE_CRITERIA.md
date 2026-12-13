@@ -80,22 +80,22 @@ them:
 6. **Whether to publish at all**: a tag, a GitHub release, a `.deb`, an
    image in a registry. Each is a separate yes.
 
-## D. Status on 2026-12-12
+## D. Status on 2026-12-13
 
 | Item | Status |
 |---|---|
-| A. Gates (Linux) | met on `dev` at the commit that adds this file: fmt, both Clippy runs, bench build, audit, 317 tests |
-| A. Ignored suites (Linux) | met on 2026-12-12 with PHP 8.3 and Laravel (`doc/LINUX_VERIFICATION.md`) |
-| A. Windows | **not met**: no Windows host was available for the 0.9 Linux and HTTP/2 work; only cross-target Clippy ran |
-| B. Soak | met on Linux: 60 minutes, 207 million requests, no errors, 11 reloads, flat memory and descriptors (`doc/SOAK.md`); Windows not run |
-| B. Fuzzing | met: five targets, 20 minutes each, two findings fixed, one upstream debug-only assertion recorded |
-| B. Packages | met for the tarball and `.deb`; the container image built and ran, and the configuration permission fix was checked in a systemd container |
-| B. Security review | met for Linux and HTTP/2; the Windows sections are from October and predate HTTP/2 |
-| B. Benchmarks | met: the HTTPS, HTTP/2 and static comparisons were re-run on 2026-12-12; the fixes since touch only HTTP/2 connections that make no progress and error logging |
-| C. Owner decisions | license (MIT) and version (0.9.0) decided on 2026-12-12; maintainer, HTTP/2 default and publishing still open |
+| A. Gates (Linux) | met on `dev` `74fdef7`: fmt, both Clippy runs, bench build, audit, 381 tests, also with no `php/8.5/php` link |
+| A. Ignored suites (Linux) | met on `dev` `325a27e` with PHP 8.3 and Laravel: lib 10, `php_worker` 78, `unix_signals` 2, PHP-FPM 25 (`doc/LINUX_VERIFICATION.md`); #27 changed only the fuzz harness and one non-ignored test |
+| A. Windows | **not met**: no Windows host was available for any 0.9 work; only cross-target Clippy ran |
+| B. Soak | met on Linux, twice: 2026-12-12 (60 minutes, 207 million requests) and 2026-12-13 on `74fdef7` with file logs, rotation, request identifiers, compression, prefork and PHP-FPM on (60 minutes, 61 million requests, no errors, 11 reloads, RSS 17.6 to 19.4 MiB) (`doc/SOAK.md`); Windows not run |
+| B. Fuzzing | met: six targets, 20 minutes each on 2026-12-13, no finding in the server; one harness finding fixed (`doc/FUZZING.md`) |
+| B. Packages | met: on `325a27e` the binary, tarball and `.deb` each built twice with the same SHA-256 (`doc/LINUX_PACKAGING.md`); the systemd container check is from 2026-12-12 |
+| B. Security review | met for Linux, HTTP/2 and the 2026-12-13 features (three findings, fixed in #26); the Windows sections are from October |
+| B. Benchmarks | **owed**: the last FrankenPHP comparison ran before #23, and #23 to #26 change the request path, so it runs again on the commit that goes to `main` |
+| C. Owner decisions | license (MIT), version (0.9.0) and runtime compression decided; maintainer, HTTP/2 default and publishing still open |
 
-So `dev` is not ready for `main` today: the Windows run and the owner's
-remaining decisions are missing. Everything else is in place.
+So `dev` is not ready for `main` today: the Windows run, the benchmark re-run
+and the owner's remaining decisions are missing. Everything else is in place.
 
 ## E. How the merge is done
 

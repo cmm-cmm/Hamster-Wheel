@@ -194,3 +194,24 @@ server. Why that binary differs was not investigated.
 `protocol_php_decoder_passes_adversarial_checks` expected 18 checks after
 phase 3b added a 19th (HTTP version code 3); the expected count is corrected.
 
+
+## Ignored suites on 13/12/2026 (dev `325a27e`)
+
+Same host. With `php/8.5/php` pointing at Ubuntu's PHP 8.3.6 CLI and
+`HAMSTER_LARAVEL_TEST_PATH` at `www/pms-scratch`:
+
+```sh
+cargo test --lib --test php_worker --test unix_signals -- --ignored --test-threads=4
+HAMSTER_PHP_FPM=/usr/sbin/php-fpm8.3 cargo test --test php_cgi php_ -- --ignored
+```
+
+| Suite | Result | Covers since 12/12 |
+| --- | --- | --- |
+| library, ignored | 10 / 10 | prefork parent and children, socket directories, kill handling |
+| `php_worker` | 78 / 78 | large and streamed responses, prefork, respond before cleanup, pool faults, Laravel/Octane |
+| `unix_signals` | 2 / 2 | reload and stop by signal |
+| `php_cgi` with PHP-FPM 8.3.6 | 25 / 25 | FastCGI over TCP and over a Unix socket |
+
+The default `cargo test` run on the same commit: 381 passed, 0 failed.
+These are the suites `doc/RELEASE_CRITERIA.md` section A names for Linux; the
+Windows suites were not run (no Windows host).
