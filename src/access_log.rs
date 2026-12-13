@@ -370,6 +370,7 @@ impl AccessLog {
             .map(Box::from);
         RequestStart {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            request_id: None,
             generation,
             at_ms: unix_millis(),
             method: Box::from(request.method().as_str()),
@@ -412,6 +413,8 @@ impl AccessLog {
 /// Everything known about a request before its response exists.
 pub(crate) struct RequestStart {
     id: u64,
+    /// The request identifier (`[server.request_id]`), when one was made.
+    request_id: Option<Box<str>>,
     /// The configuration generation that admitted this request, so a record
     /// can be placed in the configuration it was served under.
     generation: u64,
@@ -422,6 +425,14 @@ pub(crate) struct RequestStart {
     version: &'static str,
     scheme: &'static str,
     peer: SocketAddr,
+}
+
+impl RequestStart {
+    /// Adds the request identifier the server assigned before routing.
+    pub(crate) fn with_request_id(mut self, value: Option<&hyper::header::HeaderValue>) -> Self {
+        self.request_id = value.and_then(|value| value.to_str().ok()).map(Box::from);
+        self
+    }
 }
 
 /// One finished request, or one note from the log about itself.
@@ -498,6 +509,10 @@ impl Record {
                     start.at_ms, start.id, start.generation
                 );
                 escape_json(&start.method, out);
+                if let Some(request_id) = &start.request_id {
+                    out.push_str(r#"","request_id":""#);
+                    escape_json(request_id, out);
+                }
                 out.push_str(r#"","target":""#);
                 escape_json(&start.target, out);
                 out.push('"');
@@ -796,7 +811,7 @@ impl FileSink {
             Ok(()) => self.reported_failure = false,
             Err(error) => {
                 if !self.reported_failure {
-                    errln!(
+                    log_warn!(
                         "access log rotation failed, still writing to {}: {error}",
                         self.path.display()
                     );
@@ -887,7 +902,7 @@ fn first_record(records: &[u8]) -> usize {
 ///
 /// With `keep` of zero the active file is simply removed, which is what an
 /// operator asking for no archives means.
-fn shift_archives(path: &Path, keep: usize) -> io::Result<()> {
+pub(crate) fn shift_archives(path: &Path, keep: usize) -> io::Result<()> {
     let archive = |index: usize| {
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{index}"));
@@ -968,7 +983,7 @@ async fn write_records(
                     // Once: a log target that has gone away would otherwise
                     // report every batch, and this report goes to the same
                     // stream the records may be using.
-                    errln!("access log write failed; records are being dropped: {error}");
+                    log_error!("access log write failed; records are being dropped: {error}");
                     reported_failure = true;
                 }
             }
@@ -976,7 +991,7 @@ async fn write_records(
     }
 }
 
-fn unix_millis() -> u64 {
+pub(crate) fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
@@ -1030,7 +1045,7 @@ fn is_redacted_key(key: &str) -> bool {
 ///
 /// A record is one line, and a client controls the request target, so an
 /// unescaped newline or quote would let a request write its own log record.
-fn escape_json(value: &str, out: &mut String) {
+pub(crate) fn escape_json(value: &str, out: &mut String) {
     for character in value.chars() {
         match character {
             '"' => out.push_str("\\\""),

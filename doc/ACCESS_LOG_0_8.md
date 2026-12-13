@@ -60,7 +60,8 @@ second record.
 |---|---|
 | `kind` | `access` for a request, `log_dropped` for the log's own note |
 | `ts_ms` | Unix epoch milliseconds when the request was accepted by the handler path |
-| `id` | Per-process request counter, starting at 1; the correlation key |
+| `id` | Per-process request counter, starting at 1 |
+| `request_id` | The request identifier from `[server.request_id]`, when configured: the value the response and the application also see, so the correlation key across processes and restarts (`doc/SERVER_LOG.md`) |
 | `generation` | The configuration generation that admitted the request (`doc/CONFIG_RELOAD_0_8.md`) |
 | `method`, `target`, `version` | As received; `target` is the path, plus the query only when configured |
 | `host` | The authority the router validated. The only header value a record carries |
@@ -308,13 +309,14 @@ that rate through the real release binary.
   format, no field selection.
 - Lifecycle records cover the events listed above. Errors that are neither a
   request outcome nor one of those events — a malformed connection, a worker
-  stderr line — are still only operational output on stderr.
+  stderr line — go to the server log (`[server.log]`, `doc/SERVER_LOG.md`),
+  which has levels and its own file and rotation.
 - Rotation is size-based only: no age-based rotation, no compression, and no
   reopen-on-signal for an external rotator. Renaming the active file under a
   running server sends records to the old handle until the next rotation.
-- The `id` field is per process; it restarts at 1 on restart. The
+- The `id` field is per process; it restarts at 1 on restart. Use
+  `request_id` (`[server.request_id]`) for a key that does not. The
   `generation` field names the configuration that served the request, and also
   restarts at 1.
-- No rotation, no reopen, no size or age bound inside Hamster.
 - No sampling and no per-location control: a configured log logs every request.
 - Linux is unverified, as everywhere else in this project.

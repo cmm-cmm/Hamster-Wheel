@@ -194,7 +194,7 @@ impl Zygote {
             Some(parent) if alive => parent,
             Some(parent) => {
                 parent.discard().await;
-                errln!(
+                log_warn!(
                     "PHP worker pool {} prefork parent exited; starting it again",
                     self.label
                 );

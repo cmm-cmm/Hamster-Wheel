@@ -119,6 +119,37 @@ struct RawServer {
     control: Option<RawControl>,
     access_log: Option<RawAccessLog>,
     admin: Option<RawAdmin>,
+    log: Option<RawLog>,
+    request_id: Option<RawRequestId>,
+}
+
+/// The operational log (`src/oplog.rs`). Absent means the output the server
+/// has always written: info on stdout, the rest on stderr, unprefixed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLog {
+    /// `error`, `warn`, `info` (default) or `debug`. A reload may change it.
+    level: Option<String>,
+    /// `text` (default) or `json`.
+    format: Option<String>,
+    /// Log file, resolved beside this configuration file. Absent means stderr.
+    path: Option<String>,
+    rotate_bytes: Option<u64>,
+    keep: Option<usize>,
+}
+
+/// Request identifiers (`src/request_id.rs`). Absent means none are made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRequestId {
+    /// The header that carries the identifier. Defaults to `X-Request-Id`.
+    header: Option<String>,
+    /// Keep an identifier the client sent instead of replacing it. Only for a
+    /// server behind a proxy that sets the header itself.
+    #[serde(default)]
+    trust_incoming: bool,
+    /// Send the identifier back on the response. Defaults to true.
+    response_header: Option<bool>,
 }
 
 /// The administrative listener. Absent means health, readiness and metrics are
@@ -375,6 +406,8 @@ pub struct RuntimeConfig {
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
+    log: Option<crate::oplog::Settings>,
+    request_id: Option<Arc<crate::request_id::Settings>>,
     router: Arc<HostRouter>,
     php_pools: Vec<Arc<PhpWorkerPool>>,
     upstreams: Vec<Arc<Upstream>>,
@@ -554,6 +587,18 @@ impl RuntimeConfig {
     /// The compiled per-request log settings, when logging was configured.
     pub fn access_log(&self) -> Option<&crate::access_log::Settings> {
         self.access_log.as_ref()
+    }
+
+    /// The operational log settings, when `[server.log]` was configured.
+    pub fn log(&self) -> Option<&crate::oplog::Settings> {
+        self.log.as_ref()
+    }
+
+    /// The request identifier settings, when `[server.request_id]` was
+    /// configured. Per generation: a reload may turn them on, off or change
+    /// them.
+    pub fn request_id(&self) -> Option<&Arc<crate::request_id::Settings>> {
+        self.request_id.as_ref()
     }
 
     /// The administrative listener's settings, when one was configured.
@@ -880,6 +925,8 @@ fn builtin_raw_config() -> RawConfig {
             control: None,
             access_log: None,
             admin: None,
+            log: None,
+            request_id: None,
             listen: Some(DEFAULT_LISTEN.to_owned()),
             tls: None,
             max_connections: default_max_connections(),
@@ -1034,6 +1081,8 @@ pub(crate) struct ValidatedConfig {
     control: Option<String>,
     access_log: Option<crate::access_log::Settings>,
     admin: Option<crate::admin::Settings>,
+    log: Option<crate::oplog::Settings>,
+    request_id: Option<Arc<crate::request_id::Settings>>,
     hosts: Vec<ValidatedHost>,
 }
 
@@ -1200,6 +1249,14 @@ pub(crate) fn validate_raw(
     let admin = match raw.server.admin {
         None => None,
         Some(settings) => Some(validate_admin(settings, listen, tls.as_ref())?),
+    };
+    let log = match raw.server.log {
+        None => None,
+        Some(settings) => Some(validate_log(settings, base_directory)?),
+    };
+    let request_id = match raw.server.request_id {
+        None => None,
+        Some(settings) => Some(Arc::new(validate_request_id(settings)?)),
     };
     if raw.hosts.is_empty() {
         return Err(ConfigError::Validation(
@@ -1576,6 +1633,8 @@ pub(crate) fn validate_raw(
         control,
         access_log,
         admin,
+        log,
+        request_id,
         hosts,
     })
 }
@@ -2243,6 +2302,8 @@ pub(crate) fn compile_validated_from(
         control: validated.control,
         access_log: validated.access_log,
         admin: validated.admin,
+        log: validated.log,
+        request_id: validated.request_id,
         router: Arc::new(router),
         php_pools,
         upstreams,
@@ -2292,6 +2353,8 @@ pub(crate) struct ReloadIdentity {
     control: Option<String>,
     admin: Option<SocketAddr>,
     access_log: Option<String>,
+    /// The log's destination and format; its level may change on reload.
+    log: Option<String>,
     /// The body budget is one allocation shared by every pool, so its size is
     /// fixed for the life of the process.
     max_body_memory: usize,
@@ -2313,6 +2376,10 @@ impl ReloadIdentity {
             control: validated.control.clone(),
             admin: validated.admin.map(|admin| admin.listen()),
             access_log: validated.access_log.as_ref().map(fingerprint_access_log),
+            log: validated
+                .log
+                .as_ref()
+                .map(crate::oplog::Settings::fingerprint),
             max_body_memory: validated.http_limits.max_body_memory(),
             http1_max_buffer_size: validated.http_limits.http1_max_buffer_size(),
             threads: validated.threads,
@@ -2334,6 +2401,7 @@ impl ReloadIdentity {
             (self.control != next.control, "server.control"),
             (self.admin != next.admin, "server.admin"),
             (self.access_log != next.access_log, "server.access_log"),
+            (self.log != next.log, "server.log (other than level)"),
             (
                 self.max_body_memory != next.max_body_memory,
                 "server.max_body_memory",
@@ -2429,6 +2497,124 @@ fn validate_admin(
 /// a path that cannot be written. Validation here is about values a
 /// configuration can get wrong: an unusable queue depth, or a path that names
 /// a directory that is already there.
+fn validate_log(raw: RawLog, base_directory: &Path) -> Result<crate::oplog::Settings, ConfigError> {
+    use crate::oplog::{Format, Level};
+    let level = match raw.level.as_deref() {
+        None => Level::Info,
+        Some(name) => Level::parse(name).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "server.log.level {name:?} is not one of \"error\", \"warn\", \"info\", \"debug\""
+            ))
+        })?,
+    };
+    let format = match raw.format.as_deref() {
+        None => Format::Text,
+        Some(name) => Format::parse(name).ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "server.log.format {name:?} is not \"text\" or \"json\""
+            ))
+        })?,
+    };
+    let (path, rotate_bytes, keep) = validate_log_file(
+        "server.log",
+        "stderr",
+        raw.path,
+        raw.rotate_bytes,
+        raw.keep,
+        base_directory,
+    )?;
+    Ok(crate::oplog::Settings::new(
+        level,
+        format,
+        path,
+        rotate_bytes,
+        keep,
+    ))
+}
+
+/// The file, rotation and retention keys shared by `server.log` and
+/// `server.access_log`, checked the same way for both.
+fn validate_log_file(
+    section: &str,
+    otherwise: &str,
+    path: Option<String>,
+    rotate_bytes: Option<u64>,
+    keep: Option<usize>,
+    base_directory: &Path,
+) -> Result<(Option<PathBuf>, Option<u64>, usize), ConfigError> {
+    let rotate = match rotate_bytes {
+        None | Some(0) => None,
+        Some(bytes) if bytes < crate::access_log::MIN_ROTATE_BYTES => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.rotate_bytes must be 0 or at least {}",
+                crate::access_log::MIN_ROTATE_BYTES
+            )));
+        }
+        Some(bytes) => Some(bytes),
+    };
+    let kept = match keep {
+        None => crate::access_log::DEFAULT_KEEP,
+        Some(keep) if keep > crate::access_log::MAX_KEEP => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.keep must be at most {}",
+                crate::access_log::MAX_KEEP
+            )));
+        }
+        Some(keep) => keep,
+    };
+    if rotate.is_none() && keep.is_some() {
+        return Err(ConfigError::Validation(format!(
+            "{section}.keep needs {section}.rotate_bytes"
+        )));
+    }
+    if rotate.is_some() && path.is_none() {
+        return Err(ConfigError::Validation(format!(
+            "{section}.rotate_bytes needs {section}.path; {otherwise} is rotated by whoever owns it"
+        )));
+    }
+    let path = match path {
+        None => None,
+        Some(path) if path.trim().is_empty() => {
+            return Err(ConfigError::Validation(format!(
+                "{section}.path must not be empty; omit it to log to {otherwise}"
+            )));
+        }
+        Some(path) => {
+            let resolved = resolve_path(base_directory, PathBuf::from(path));
+            if resolved.is_dir() {
+                return Err(ConfigError::Validation(format!(
+                    "{section}.path {} is a directory",
+                    resolved.display()
+                )));
+            }
+            Some(resolved)
+        }
+    };
+    Ok((path, rotate, kept))
+}
+
+fn validate_request_id(raw: RawRequestId) -> Result<crate::request_id::Settings, ConfigError> {
+    let name = raw
+        .header
+        .as_deref()
+        .unwrap_or(crate::request_id::DEFAULT_HEADER);
+    let header = hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+        ConfigError::Validation(format!(
+            "server.request_id.header {name:?} is not a valid header name"
+        ))
+    })?;
+    if crate::request_id::RESERVED.contains(&header.as_str()) {
+        return Err(ConfigError::Validation(format!(
+            "server.request_id.header {name:?} is a header the server itself manages"
+        )));
+    }
+    Ok(crate::request_id::Settings::new(
+        header,
+        raw.trust_incoming,
+        raw.response_header.unwrap_or(true),
+    ))
+}
+
 fn validate_access_log(
     raw: RawAccessLog,
     base_directory: &Path,
@@ -2439,58 +2625,18 @@ fn validate_access_log(
             "server.access_log.queue_capacity must be between {MIN_QUEUE_CAPACITY} and {MAX_QUEUE_CAPACITY}"
         )));
     }
-    let rotate_bytes = match raw.rotate_bytes {
-        None | Some(0) => None,
-        Some(bytes) if bytes < crate::access_log::MIN_ROTATE_BYTES => {
-            return Err(ConfigError::Validation(format!(
-                "server.access_log.rotate_bytes must be 0 or at least {}",
-                crate::access_log::MIN_ROTATE_BYTES
-            )));
-        }
-        Some(bytes) => Some(bytes),
-    };
-    let keep = match raw.keep {
-        None => crate::access_log::DEFAULT_KEEP,
-        Some(keep) if keep > crate::access_log::MAX_KEEP => {
-            return Err(ConfigError::Validation(format!(
-                "server.access_log.keep must be at most {}",
-                crate::access_log::MAX_KEEP
-            )));
-        }
-        Some(keep) => keep,
-    };
-    if rotate_bytes.is_none() && raw.keep.is_some() {
-        // Keeping archives of a file that never rotates is a configuration an
-        // operator cannot have meant, and silently ignoring the key would
-        // leave them believing in rotation they do not have.
-        return Err(ConfigError::Validation(
-            "server.access_log.keep needs server.access_log.rotate_bytes".to_owned(),
-        ));
-    }
-    if rotate_bytes.is_some() && raw.path.is_none() {
-        return Err(ConfigError::Validation(
-            "server.access_log.rotate_bytes needs server.access_log.path; stdout is rotated by whoever owns it"
-                .to_owned(),
-        ));
-    }
-    let path = match raw.path {
-        None => None,
-        Some(path) if path.trim().is_empty() => {
-            return Err(ConfigError::Validation(
-                "server.access_log.path must not be empty; omit it to log to stdout".to_owned(),
-            ));
-        }
-        Some(path) => {
-            let resolved = resolve_path(base_directory, PathBuf::from(path));
-            if resolved.is_dir() {
-                return Err(ConfigError::Validation(format!(
-                    "server.access_log.path {} is a directory",
-                    resolved.display()
-                )));
-            }
-            Some(resolved)
-        }
-    };
+    // Keeping archives of a file that never rotates is a configuration an
+    // operator cannot have meant, and silently ignoring the key would leave
+    // them believing in rotation they do not have: `validate_log_file`
+    // refuses it, for this log and for `server.log`.
+    let (path, rotate_bytes, keep) = validate_log_file(
+        "server.access_log",
+        "stdout",
+        raw.path,
+        raw.rotate_bytes,
+        raw.keep,
+        base_directory,
+    )?;
     Ok(crate::access_log::Settings::new(
         path,
         raw.include_query,

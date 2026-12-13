@@ -1532,3 +1532,100 @@ fn validates_host_file_denials_before_runtime_start() {
         );
     }
 }
+
+fn with_server_section(section: &str) -> String {
+    format!(
+        "[server]\nlisten = \"127.0.0.1:0\"\n\n{section}\n\n\
+         [[hosts]]\nname = \"localhost\"\n\n\
+         [[hosts.locations]]\npath = \"/\"\nhandler = \"not_found\"\n"
+    )
+}
+
+#[test]
+fn compiles_the_server_log_and_request_id_sections() {
+    use hamster_wheel::oplog::{Format, Level};
+    let runtime = config::compile_str(
+        &with_server_section(
+            "[server.log]\nlevel = \"warn\"\nformat = \"json\"\npath = \"logs/server.log\"\n\
+             rotate_bytes = 1048576\nkeep = 3\n\n\
+             [server.request_id]\nheader = \"X-Correlation-Id\"\ntrust_incoming = true",
+        ),
+        Path::new("/srv/site"),
+    )
+    .unwrap();
+    let log = runtime.log().unwrap();
+    assert_eq!(log.level(), Level::Warn);
+    assert_eq!(log.format(), Format::Json);
+    assert_eq!(log.path(), Some(Path::new("/srv/site/logs/server.log")));
+    assert_eq!((log.rotate_bytes(), log.keep()), (Some(1_048_576), 3));
+    let request_id = runtime.request_id().unwrap();
+    assert_eq!(request_id.header().as_str(), "x-correlation-id");
+    assert!(request_id.trust_incoming() && request_id.response_header());
+
+    let defaults = config::compile_str(
+        &with_server_section("[server.log]\n\n[server.request_id]"),
+        Path::new("."),
+    )
+    .unwrap();
+    let log = defaults.log().unwrap();
+    assert_eq!(
+        (log.level(), log.format(), log.path()),
+        (Level::Info, Format::Text, None)
+    );
+    let request_id = defaults.request_id().unwrap();
+    assert_eq!(request_id.header().as_str(), "x-request-id");
+    assert!(!request_id.trust_incoming() && request_id.response_header());
+
+    let absent = config::compile_str(&with_server_section(""), Path::new(".")).unwrap();
+    assert!(absent.log().is_none() && absent.request_id().is_none());
+}
+
+#[test]
+fn rejects_unusable_server_log_and_request_id_values() {
+    for (section, expected) in [
+        (
+            "[server.log]\nlevel = \"trace\"",
+            "server.log.level \"trace\"",
+        ),
+        (
+            "[server.log]\nlevel = \"INFO\"",
+            "server.log.level \"INFO\"",
+        ),
+        (
+            "[server.log]\nformat = \"logfmt\"",
+            "server.log.format \"logfmt\"",
+        ),
+        (
+            "[server.log]\npath = \"\"",
+            "server.log.path must not be empty",
+        ),
+        (
+            "[server.log]\nkeep = 2",
+            "server.log.keep needs server.log.rotate_bytes",
+        ),
+        (
+            "[server.log]\nrotate_bytes = 1048576",
+            "server.log.rotate_bytes needs server.log.path",
+        ),
+        (
+            "[server.log]\npath = \"x.log\"\nrotate_bytes = 100",
+            "server.log.rotate_bytes must be 0 or at least",
+        ),
+        ("[server.log]\ncolour = true", "unknown field `colour`"),
+        (
+            "[server.request_id]\nheader = \"bad header\"",
+            "server.request_id.header \"bad header\" is not a valid header name",
+        ),
+        (
+            "[server.request_id]\nheader = \"Content-Length\"",
+            "a header the server itself manages",
+        ),
+        ("[server.request_id]\necho = true", "unknown field `echo`"),
+    ] {
+        let error = match config::compile_str(&with_server_section(section), Path::new(".")) {
+            Ok(_) => panic!("{section} should be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains(expected), "{section}: {error}");
+    }
+}
