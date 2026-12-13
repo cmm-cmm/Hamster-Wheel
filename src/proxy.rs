@@ -1007,7 +1007,7 @@ pub(crate) async fn serve(
         .await
         {
             Ok(connection) => connection,
-            Err(response) => return response,
+            Err(response) => return *response,
         },
     };
     let mut retried = false;
@@ -1049,7 +1049,7 @@ pub(crate) async fn serve(
                         .await
                         {
                             Ok(connection) => connection,
-                            Err(response) => return response,
+                            Err(response) => return *response,
                         };
                     }
                     _ => {
@@ -1126,7 +1126,7 @@ async fn serve_websocket<'a>(
     .await
     {
         Ok(connection) => connection,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let response = connection.sender.try_send_request(request);
     lease.connection = Some(connection);
@@ -1252,7 +1252,8 @@ fn connect_failure_response(failure: &ConnectFailure) -> HandlerResponse {
 /// its lease move to the next candidate of the group and the attempt is
 /// repeated: nothing of the request has been sent anywhere yet, so this is
 /// as safe as the first attempt. Without another candidate the last
-/// failure is the answer.
+/// failure is the answer, boxed because it is the cold path and a response
+/// is large next to a connection.
 async fn open_connection<'a>(
     group: &UpstreamGroup,
     candidates: &mut Candidates<'a>,
@@ -1260,7 +1261,7 @@ async fn open_connection<'a>(
     lease: &mut Lease,
     request: &mut Request<RequestBody>,
     upgrades: bool,
-) -> Result<Connection, HandlerResponse> {
+) -> Result<Connection, Box<HandlerResponse>> {
     loop {
         match upstream.connect(upgrades).await {
             Ok(connection) => {
@@ -1271,7 +1272,7 @@ async fn open_connection<'a>(
                 record_connect_failure(upstream, &failure);
                 group.connect_failed(upstream);
                 let Some(next) = candidates.next() else {
-                    return Err(connect_failure_response(&failure));
+                    return Err(Box::new(connect_failure_response(&failure)));
                 };
                 upstream.counters.failovers.fetch_add(1, Ordering::Relaxed);
                 let mut moved = Lease::new(next);

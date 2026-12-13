@@ -2647,18 +2647,18 @@ async fn one_bad_slot_does_not_disturb_healthy_slots() {
 
     let snapshot = pool.snapshot();
     assert!(snapshot.workers[0].consecutive_failures > 10);
-    for slot in 1..4 {
+    for (slot, worker) in snapshot.workers.iter().enumerate().take(4).skip(1) {
         assert_eq!(
-            snapshot.workers[slot].consecutive_failures, 0,
+            worker.consecutive_failures, 0,
             "healthy slot {slot} must not inherit slot 0's failure history"
         );
         assert!(
             matches!(
-                snapshot.workers[slot].state,
+                worker.state,
                 WorkerLifecycleState::Ready | WorkerLifecycleState::Busy
             ),
             "healthy slot {slot} must keep serving, was {:?}",
-            snapshot.workers[slot].state
+            worker.state
         );
     }
     assert!(

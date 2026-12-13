@@ -43,7 +43,7 @@ pub(super) struct Faults {
 impl Faults {
     pub(super) fn take_read_eof(&self) -> bool {
         self.read_eofs
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |armed| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |armed| {
                 armed.checked_sub(1)
             })
             .is_ok()
