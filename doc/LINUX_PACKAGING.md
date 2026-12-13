@@ -95,8 +95,22 @@ HAMSTER_LARAVEL_PATH = "/var/www/my-app"
 Both archives take every timestamp from `SOURCE_DATE_EPOCH`, or the last
 commit's time when it is unset, with owner `root:root` and a sorted file list.
 Two builds of the same binary gave byte-identical files (the same SHA-256 for
-the tarball and for the `.deb`). The binary itself is not claimed to be
-reproducible; that was not tested.
+the tarball and for the `.deb`).
+
+Checked again on 2026-12-13 at dev `325a27e`, with rustc 1.97.0 (2d8144b78 2026-07-07) on Ubuntu 24.04
+x86_64 (FACT):
+
+- `cargo build --release --locked` into `target/` and again into an empty
+  `CARGO_TARGET_DIR` gave the same binary, SHA-256 `267e5024...08010b9`,
+  13,621,248 bytes.
+- `build-tarball.sh` and `build-deb.sh` run twice on that binary gave the same
+  tarball (`ddc97997...a8981fb`) and the same `.deb` (`c524466f...a7535295`).
+
+What that does and does not show (INFERENCE): the build is reproducible on one
+machine, from one checkout path, with one toolchain. A build from another path
+or another user's cargo registry embeds different source paths in panic
+messages and debug sections; `--remap-path-prefix` would be needed for that,
+and it was not tried.
 
 ## The systemd unit
 

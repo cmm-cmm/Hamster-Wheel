@@ -1,6 +1,47 @@
 # AI Handoff
 
-## Current: fuzzing, soak, Linux security review, release criteria (2026-12-12, phase 5)
+## Current: deployable 0.9 on `dev`, pull requests #10 to #27 (2026-12-13)
+
+`dev` is at `74fdef7` (Merge #27) or later; `main` is still 0.1.0 at
+`cf4bf06`. Each pull request was merged into `dev` after the gates in
+`doc/RELEASE_CRITERIA.md` section A passed on Linux (no CI; run by hand).
+
+| PR | What it added | Where it is described |
+|---|---|---|
+| #10 | `php.respond_before_cleanup`: a worker may answer before its per-request cleanup | `doc/PHP_WORKER.md`, `doc/BENCHMARKS.md` |
+| #11 | MIT license | `LICENSE` |
+| #12 | version 0.9.0 | `Cargo.toml` |
+| #13 | runtime compression (`compress`, zstd, br, gzip) | `doc/COMPRESSION.md` |
+| #14 | fewer server threads beside PHP workers, direct dispatch | `doc/BENCHMARKS.md` |
+| #15 to #18 | PHP responses larger than one frame, read into one buffer, written without a frame copy, streamed to the client | `doc/PHP_WORKER.md` |
+| #19 | `php.prefork`: Linux workers forked from one booted parent | `doc/PHP_WORKER.md` |
+| #20 | a pool keeps serving through worker faults; cleanup after a killed server | `doc/PHP_WORKER.md` |
+| #21 | worker requests decoded in place | `doc/BENCHMARKS.md` |
+| #22 | FastCGI over Unix sockets; PHP-FPM on Linux | `doc/FASTCGI_V1.md` |
+| #23 | leveled server log (`[server.log]`) and request identifiers (`[server.request_id]`) | `doc/SERVER_LOG.md` |
+| #24 | `doc/hamster.reference.toml` with every key (a test keeps it complete) and a deployment guide | `doc/DEPLOYMENT.md` |
+| #25 | `redirect` handler, per-location `headers`, `server.tls.redirect_cleartext` | `doc/CONFIGURATION.md` |
+| #26 | security fixes: a relative redirect target cannot leave the host, control characters escaped in both logs, new log files created 0640 | `doc/SECURITY_REVIEW_0_9.md` |
+| #27 | sixth fuzz target `worker_stream`, the 2026-12-13 fuzz results; a pool test that no longer needs PHP | `doc/FUZZING.md` |
+
+FACT (2026-12-13, Linux, rustc 1.97.0): on `dev` `325a27e` the default
+`cargo test` ran 381 tests with none failing; the ignored suites passed (lib
+10, `php_worker` 78, `unix_signals` 2, PHP-FPM 25), see
+`doc/LINUX_VERIFICATION.md`. The release binary, tarball and `.deb` each
+built twice with the same SHA-256 (`doc/LINUX_PACKAGING.md`). Six fuzz
+targets ran 20 minutes each with no finding in the server
+(`doc/FUZZING.md`). A 60-minute soak with every production section on is in
+`doc/SOAK.md` (2026-12-13).
+
+Not done: no Windows run of any of this; the FrankenPHP comparison was last
+run before #23 (`doc/BENCHMARKS.md`, PHP-FPM section), and #23 to #26 touch
+the request path, so it is owed again on the commit that goes to `main`.
+
+Next: the owner's open decisions in `doc/RELEASE_CRITERIA.md` section C
+(package maintainer, HTTP/2 default, publishing) and a Windows run. No tag,
+release or package is published without the owner's yes.
+
+## Previous: fuzzing, soak, Linux security review, release criteria (2026-12-12, phase 5)
 
 Branch `claude/phase5-fuzz-soak` from `dev` 8d69ce1. Records:
 `doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md` (section
