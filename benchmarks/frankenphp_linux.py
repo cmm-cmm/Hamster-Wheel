@@ -11,8 +11,9 @@ does.
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
       [--laravel APP] [--respond-before-cleanup] [--compress] [GROUP ...]
 
-GROUP is static, worker, classic, compress, laravel or all (the default;
-laravel only with --laravel). The compress group serves a 32 KiB HTML page
+GROUP is static, worker, classic, compress, laravel, rows or all (the
+default; laravel and rows only with --laravel, and all leaves rows out because
+one run takes several minutes). The compress group serves a 32 KiB HTML page
 (the start of doc/CONFIGURATION.md) compressed at request time: Hamster with
 `compress = ["zstd", "br", "gzip"]`, FrankenPHP with `encode zstd br gzip`,
 both asked with Chrome's `Accept-Encoding: gzip, deflate, br, zstd`, so both
@@ -22,8 +23,11 @@ worker stub into its public/ directory and removes it afterwards.
 --respond-before-cleanup sets php.respond_before_cleanup on Hamster's Laravel
 pool (the order FrankenPHP's Octane worker uses); Laravel rows record it.
 --compress turns on the same request-time compression for both servers in the
-Laravel cells and sends the same Accept-Encoding; Laravel rows record it. Build
-release first. Ports 8080 and 9101 must be free.
+Laravel cells and sends the same Accept-Encoding; Laravel rows record it.
+The rows group runs laravel_rows.py on the application first and measures
+GET /rows: one million database rows rendered by Blade into one 140 MB page,
+with no pagination. Use a FrankenPHP whose PHP matches php/8.5/php so both
+servers run the same PHP. Build release first. Ports 8080 and 9101 must be free.
 """
 import argparse
 import json
@@ -35,6 +39,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import laravel_rows  # noqa: E402
 import linux_http as lh  # noqa: E402
 
 REPO = lh.REPO
@@ -173,7 +178,8 @@ def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, 
                  'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "php_worker"\n'
                  f'{encodings}[hosts.locations.php]\nexecutable = "{REPO}/php/8.5/php"\n'
                  f'script = "{REPO}/fixtures/php-worker/laravel_worker.php"\nworkers = 4\n'
-                 f'queue_capacity = 64\nrespond_before_cleanup = {early}\n'
+                 f'queue_capacity = 64\nrequest_timeout = 120\n'
+                 f'respond_before_cleanup = {early}\n'
                  f'[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
                  f'PHPRC = "{php_ini}"\n{env}')
 
@@ -231,8 +237,10 @@ def main():
     groups = args.groups
     if "all" in groups:
         groups = ["static", "worker", "classic", "compress"] + (["laravel"] if laravel else [])
-    if "laravel" in groups and not laravel:
-        parser.error("the laravel group needs --laravel")
+    if ("laravel" in groups or "rows" in groups) and not laravel:
+        parser.error("the laravel and rows groups need --laravel")
+    if "rows" in groups:
+        laravel_rows.install(laravel, laravel_rows.DEFAULT_ROWS)
 
     with tempfile.TemporaryDirectory(prefix="hamster-vs-frankenphp-") as directory:
         hamster_configs = lh.configs(directory)
@@ -286,16 +294,19 @@ def main():
             ("laravel", "laravel /login W4 C16", "laravel", "laravel", "/login", 10000, 16, 200),
             ("laravel", "laravel welcome W4 C1", "laravel", "laravel", "/", 2000, 1, 200),
             ("laravel", "laravel welcome W4 C16", "laravel", "laravel", "/", 5000, 16, 200),
+            ("rows", "laravel 1M rows W4 C1", "laravel", "laravel", "/rows", 5, 1, 200),
+            ("rows", "laravel 1M rows W4 C4", "laravel", "laravel", "/rows", 8, 4, 200),
         ]
         try:
             for group, cell, ham, fr, path, requests, concurrency, expected, *rest in plan:
                 if group not in groups:
                     continue
                 method, body = (rest[0], rest[1]) if rest else ("GET", None)
-                warmup = 200 if group == "classic" else 1000
-                frankenphp_environment = laravel_environment if group == "laravel" else None
+                warmup = {"classic": 200, "rows": concurrency}.get(group, 1000)
+                laravel_like = group in ("laravel", "rows")
+                frankenphp_environment = laravel_environment if laravel_like else None
                 headers = ((ACCEPT,) if group == "compress"
-                           or (group == "laravel" and args.compress) else ())
+                           or (laravel_like and args.compress) else ())
                 arms = {"hamster": (hamster(ham), None),
                         "frankenphp": (franken(fr), frankenphp_environment)}
                 rows = {arm: [] for arm in arms}
@@ -310,12 +321,13 @@ def main():
                     runs.sort(key=lambda r: r["rps"])
                     median = runs[len(runs) // 2]
                     extra = ({"respond_before_cleanup": args.respond_before_cleanup}
-                             if group == "laravel" and arm == "hamster" else {})
-                    if group == "laravel":
+                             if laravel_like and arm == "hamster" else {})
+                    if laravel_like:
                         extra["compress"] = args.compress
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
-                        rps=[round(r["rps"]) for r in runs],
+                        rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)
+                             for r in runs],
                         **{k: median[k] for k in ("p50", "p95", "p99", "cpu_us", "rss_mib")},
                         unexpected=sum(r["unexpected"] for r in runs),
                         errors=sum(r["errors"] for r in runs))), flush=True)

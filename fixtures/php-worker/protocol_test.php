@@ -84,6 +84,43 @@ foreach ([
     check_protocol("{$what} fails closed", $rejected, true);
 }
 
+// A response larger than one frame goes as PART frames whose slices join
+// back into the RESPONSE payload; only when the server announced a limit.
+putenv('HAMSTER_MAX_RESPONSE_SIZE');
+check_protocol('no announced limit means one frame', hamster_max_response_size(), HAMSTER_MAX_FRAME);
+putenv('HAMSTER_MAX_RESPONSE_SIZE=' . (3 * HAMSTER_MAX_FRAME));
+$big = hamster_encode_response([
+    'id' => 9,
+    'status' => 200,
+    'headers' => [['Content-Type', 'text/html']],
+    'body' => str_repeat('r', 2 * HAMSTER_MAX_FRAME + 5),
+]);
+$out = fopen('php://memory', 'w+b');
+hamster_write_frame($out, $big);
+rewind($out);
+$joined = '';
+$kinds = [];
+while (($prefix = fread($out, 4)) !== '' && $prefix !== false) {
+    $length = unpack('Nlength', $prefix)['length'];
+    $frame = '';
+    while (strlen($frame) < $length) {
+        $frame .= fread($out, $length - strlen($frame));
+    }
+    check_protocol('a part fits one frame', $length <= HAMSTER_MAX_FRAME, true);
+    $kinds[] = ord($frame[0]);
+    $joined .= substr($frame, 1);
+}
+check_protocol('parts end with LAST_PART', $kinds, [HAMSTER_PART, HAMSTER_PART, HAMSTER_LAST_PART]);
+check_protocol('parts join into the RESPONSE payload', $joined === $big, true);
+$refused = false;
+try {
+    hamster_write_frame(fopen('php://memory', 'w+b'), $big . str_repeat('x', HAMSTER_MAX_FRAME));
+} catch (RuntimeException) {
+    $refused = true;
+}
+check_protocol('a response over the announced limit is refused', $refused, true);
+putenv('HAMSTER_MAX_RESPONSE_SIZE');
+
 if ($failures !== 0) {
     fwrite(STDERR, "{$failures} of {$checks} checks failed\n");
     exit(1);

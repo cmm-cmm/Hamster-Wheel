@@ -21,6 +21,12 @@ const SHUTDOWN_ACK: u8 = 5;
 /// busy until the matching [`CLEANUP_DONE`].
 const RESPONSE_BEFORE_CLEANUP: u8 = 6;
 const CLEANUP_DONE: u8 = 7;
+/// A piece of a message too large for one frame. Every piece but the last is
+/// a PART; the last is a LAST_PART. The pieces' bytes after the kind byte,
+/// joined in order, are the payload of one ordinary frame, so a RESPONSE of
+/// any size up to `php.max_response_size` can cross the 8 MiB frame limit.
+const PART: u8 = 8;
+const LAST_PART: u8 = 9;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
@@ -34,6 +40,11 @@ pub(crate) enum ProtocolError {
     Io(io::Error),
     Invalid(String),
     FrameTooLarge(usize),
+    /// A message sent in parts grew past the pool's `php.max_response_size`.
+    MessageTooLarge {
+        length: usize,
+        limit: usize,
+    },
 }
 
 impl fmt::Display for ProtocolError {
@@ -45,6 +56,10 @@ impl fmt::Display for ProtocolError {
                 formatter,
                 "protocol frame is {length} bytes; maximum is {MAX_FRAME_LEN}"
             ),
+            Self::MessageTooLarge { length, limit } => write!(
+                formatter,
+                "response reached {length} bytes; php.max_response_size is {limit}"
+            ),
         }
     }
 }
@@ -53,7 +68,7 @@ impl std::error::Error for ProtocolError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Invalid(_) | Self::FrameTooLarge(_) => None,
+            Self::Invalid(_) | Self::FrameTooLarge(_) | Self::MessageTooLarge { .. } => None,
         }
     }
 }
@@ -223,6 +238,51 @@ where
     let mut payload = vec![0; length];
     reader.read_exact(&mut payload).await?;
     Ok(payload)
+}
+
+/// Reads one message: an ordinary frame, or a payload the worker sent as PART
+/// frames ending in a LAST_PART because it is larger than one frame. `limit`
+/// bounds the joined payload; going past it is an error, and the caller must
+/// give the worker up because the rest of its parts are still unread.
+pub(crate) async fn read_message<R>(reader: &mut R, limit: usize) -> Result<Vec<u8>, ProtocolError>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut part = read_frame(reader).await?;
+    if part[0] != PART && part[0] != LAST_PART {
+        return Ok(part);
+    }
+    let mut message = Vec::new();
+    loop {
+        let last = part[0] == LAST_PART;
+        let piece = &part[1..];
+        let length = message.len() + piece.len();
+        if length > limit {
+            return Err(ProtocolError::MessageTooLarge { length, limit });
+        }
+        if message.is_empty() {
+            // Pieces are nearly a frame each; start with room for a few so a
+            // large response is not grown one frame at a time.
+            message.reserve(limit.min(piece.len().saturating_mul(4)));
+        }
+        message.extend_from_slice(piece);
+        if last {
+            break;
+        }
+        part = read_frame(reader).await?;
+        if part[0] != PART && part[0] != LAST_PART {
+            return Err(ProtocolError::Invalid(format!(
+                "frame kind {} inside a message sent in parts",
+                part[0]
+            )));
+        }
+    }
+    if message.is_empty() {
+        return Err(ProtocolError::Invalid(
+            "message sent in parts is empty".to_owned(),
+        ));
+    }
+    Ok(message)
 }
 
 pub(crate) fn decode_ready(payload: &[u8]) -> Result<ReadyFrame, ProtocolError> {
@@ -669,6 +729,58 @@ mod tests {
                 assert!(frame.body.is_empty(), "body {size}");
             }
         }
+    }
+
+    fn framed(kind: u8, piece: &[u8]) -> Vec<u8> {
+        let mut frame = u32::try_from(piece.len() + 1)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        frame.push(kind);
+        frame.extend_from_slice(piece);
+        frame
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_in_parts_is_joined_back_into_one_payload() {
+        let payload: Vec<u8> = (0..MAX_FRAME_LEN * 2 + 10).map(|i| i as u8).collect();
+        let cut = MAX_FRAME_LEN - 1;
+        let mut wire = framed(PART, &payload[..cut]);
+        wire.extend(framed(PART, &payload[cut..cut * 2]));
+        wire.extend(framed(LAST_PART, &payload[cut * 2..]));
+        // An ordinary frame after it is read as its own message.
+        wire.extend(framed(CLEANUP_DONE, &7_u64.to_be_bytes()));
+        let mut reader = &wire[..];
+
+        let joined = read_message(&mut reader, payload.len()).await.unwrap();
+        assert!(joined == payload, "the parts must join into the payload");
+        let next = read_message(&mut reader, payload.len()).await.unwrap();
+        assert_eq!(decode_cleanup_done(&next).unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_message_in_parts_fails_past_its_limit_or_with_a_foreign_frame() {
+        let mut wire = framed(PART, &[1; 100]);
+        wire.extend(framed(LAST_PART, &[2; 100]));
+        assert!(matches!(
+            read_message(&mut &wire[..], 150).await,
+            Err(ProtocolError::MessageTooLarge {
+                length: 200,
+                limit: 150
+            })
+        ));
+
+        let mut wire = framed(PART, &[1; 10]);
+        wire.extend(framed(RESPONSE, &[2; 10]));
+        assert!(matches!(
+            read_message(&mut &wire[..], 1000).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("inside a message")
+        ));
+
+        assert!(matches!(
+            read_message(&mut &framed(LAST_PART, &[])[..], 1000).await,
+            Err(ProtocolError::Invalid(message)) if message.contains("empty")
+        ));
     }
 
     #[test]

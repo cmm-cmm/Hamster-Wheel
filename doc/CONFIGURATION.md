@@ -152,6 +152,8 @@ max_worker_age = 3600
 # Send the response before the worker's per-request cleanup. OFF by default;
 # needs a worker script that supports it. See doc/PHP_WORKER.md.
 respond_before_cleanup = false
+# Largest response, in bytes, 8388608-4294967296. Defaults to 536870912 (512 MiB).
+max_response_size = 536870912
 
 # Optional extra environment for the worker process.
 [hosts.locations.php.env]
@@ -679,7 +681,13 @@ false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
 meanwhile may already be written to its pipe, and gets `502` if that cleanup
 fails (`doc/PHP_WORKER.md`, "Responding before cleanup"). `php.env` may not set `HAMSTER_RESPOND_BEFORE_CLEANUP`; the key is the
-only switch. Each `php_worker` location owns an independent fixed
+only switch. `max_response_size` bounds one response in bytes, 8 MiB to 4 GiB,
+default 512 MiB. A response larger than one 8 MiB protocol frame is sent by the
+worker in parts and collected by Hamster up to this size; the worker is told
+the value through `HAMSTER_MAX_RESPONSE_SIZE`, which `php.env` may not set, and
+the bundled adapters answer `500 Response Too Large` above it. Hamster holds
+the whole response in memory before sending it, so each busy worker can hold
+up to this much. Each `php_worker` location owns an independent fixed
 pool. Multiple locations may coexist on one host or across virtual hosts;
 diagnostics identify a pool as `<host><normalized-location-path>`. Unknown
 fields are errors.

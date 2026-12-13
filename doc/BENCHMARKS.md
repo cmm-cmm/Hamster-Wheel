@@ -3118,3 +3118,58 @@ by up to 30% between runs on this host (static C1 FrankenPHP 8,017 then
 INFERENCE: what remains at 4 connections is wake-up latency between the
 server, the worker processes and oha on 4 shared CPUs, not CPU: Hamster used
 103 µs of CPU per request against FrankenPHP's 183.
+
+### 2026-12-13 — Laravel page of one million rows, no pagination (Linux)
+
+Asked for: a Laravel page that means something, in place of the welcome page:
+one million database rows on one page, without pagination.
+
+**The page.** `benchmarks/laravel_rows.py` fills `bench_rows` in the scratch
+application's SQLite database with 1,000,000 deterministic rows (id, name,
+email, city, amount, date) and adds `GET /rows`, which reads them with the
+query builder's `cursor()` and renders every row into one HTML table with
+Blade. The page is 139,609,930 bytes. The `rows` group of
+`benchmarks/frankenphp_linux.py` runs that script and measures the page.
+
+**What it needed first.** Hamster could not serve it: a response was one
+protocol frame of at most 8 MiB, so the page failed (and the default 5 s
+`request_timeout` ended it first). A worker now sends a larger response as
+`PART`/`LAST_PART` frames that Hamster joins back, up to the new
+`php.max_response_size` (default 512 MiB); see `doc/PHP_WORKER.md`,
+"Responses larger than a frame". The harness's Hamster Laravel pool sets
+`request_timeout = 120`. FACT: `curl` received the same 139,609,930 bytes from
+both servers (`cmp` found no difference).
+
+**Setup.** Same host as the entries above (4 vCPU Xeon @ 2.10 GHz, 16 GB),
+FrankenPHP 1.12.0, whose PHP 8.5.3 is also the binary Hamster's workers run.
+FrankenPHP 1.14.1 embeds PHP 8.6, which this application does not boot under
+(a deprecation in `ArraySessionHandler` stops the Octane worker), so it is not
+used here. 4 workers each, `memory_limit = 512M`, OPcache on, order H F F H H
+F, warmup of one request per connection; C1 measures 5 requests per run, C4 8.
+Raw rows: `benchmarks/results/frankenphp_linux_laravel_rows_20261213.jsonl`.
+
+| Cell | Run | Hamster | FrankenPHP | H/F | CPU s per request H / F | RSS MiB H / F |
+|---|---|---:|---:|---:|---|---|
+| 1M rows W4 C1 | 1 | p50 6.71 s | p50 6.68 s | 1.00 | 6.76 / 6.57 | 777 / 232 |
+| 1M rows W4 C1 | 2 | 0.149 req/s | 0.160 req/s | 0.93 | 6.72 / 6.19 | 706 / 270 |
+| 1M rows W4 C4 | 1 | p50 8.75 s | p50 8.76 s | 1.00 | 8.12 / 8.40 | 791 / 268 |
+| 1M rows W4 C4 | 2 | 0.544 req/s | 0.487 req/s | 1.12 | 7.00 / 7.76 | 741 / 299 |
+
+Run 1 had the harness's integer rounding of req/s, so its ratio is of p50
+latency (F/H). Run 2 keeps three decimals below 10 req/s.
+
+FACT: both servers spend 6-9 seconds of CPU on each request, and the two
+runs put Hamster at 0.93-1.12x FrankenPHP. FACT: a bare
+`fp-v1.12.0 php-cli -r 'sleep(4);'` holds 145 MiB RSS (115 MiB anonymous, 30
+MiB shared memory) before running any PHP code, and Hamster runs four such
+processes; Hamster's own server process held 7 MiB after serving the page.
+INFERENCE: nearly all of the time is PHP (the query, Blade and building the
+140 MB string), which is the same code on the same PHP in both servers, so the
+server's share is too small for a 1.5x difference to come from it; the
+difference between runs is this host's noise. INFERENCE: the RSS gap is
+mostly the static FrankenPHP binary used as Hamster's PHP CLI; a distribution
+`php-cli` starts far smaller. FACT: at C1 Hamster used 3-8% more CPU per
+request in both runs. INFERENCE: part of that is copying the 140 MB body
+several times on its way out (the encoded frame in PHP, each part, the join
+and the decode in Hamster), which can be reduced.
+

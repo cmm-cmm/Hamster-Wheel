@@ -494,8 +494,8 @@ function hamster_response_frame(int $id, int $status, array $headers, string $bo
 
         return hamster_plain_response_frame($id, 500, 'Response Not Representable');
     }
-    if (strlen($frame) > HAMSTER_MAX_FRAME) {
-        fwrite(STDERR, "{$adapter}: response of " . strlen($body) . " bytes exceeds the protocol frame limit\n");
+    if (strlen($frame) > hamster_max_response_size()) {
+        fwrite(STDERR, "{$adapter}: response of " . strlen($body) . " bytes exceeds php.max_response_size\n");
 
         return hamster_plain_response_frame($id, 500, 'Response Too Large');
     }
