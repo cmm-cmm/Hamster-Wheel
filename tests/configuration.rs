@@ -9,6 +9,7 @@ use std::{
 
 use hamster_wheel::{
     config::{self, ConfigError},
+    fastcgi::FastCgiAddress,
     router::{Handler, HandlerKind},
     server,
 };
@@ -1368,7 +1369,10 @@ fn validates_and_compiles_fastcgi_locations() {
     );
     let backend = &runtime.fastcgi_backends()[0];
     assert_eq!(backend.label(), "localhost/");
-    assert_eq!(backend.servers(), ["127.0.0.1:9000".parse().unwrap()]);
+    assert_eq!(
+        backend.servers(),
+        [FastCgiAddress::Tcp("127.0.0.1:9000".parse().unwrap())]
+    );
 
     let full = block(
         "concurrency = 4\nindex = \"app/front.php\"\nconnect_timeout = 2\nresponse_timeout = 120\nkeep_connections = false\nresolve_cache = 60",
@@ -1386,6 +1390,13 @@ fn validates_and_compiles_fastcgi_locations() {
         ("root = \"public\"", "", Some("")),
         ("root = \"public\"", "", Some("\"localhost:9000\"")),
         ("root = \"public\"", "", Some("\"127.0.0.1:0\"")),
+        ("root = \"public\"", "", Some("\"unix:\"")),
+        ("root = \"public\"", "", Some("\"unix:relative.sock\"")),
+        (
+            "root = \"public\"",
+            "",
+            Some("\"unix:/run/a.sock\", \"unix:/run/a.sock\""),
+        ),
         (
             "root = \"public\"",
             "",
@@ -1419,6 +1430,37 @@ fn validates_and_compiles_fastcgi_locations() {
             result.err()
         );
     }
+    // A Unix domain socket names an absolute path within `sun_path`, on Unix
+    // only; Windows refuses the form rather than reading it as a host name.
+    let unix_block =
+        "[hosts.locations.fastcgi]\nservers = [\"unix:/run/php/fpm.sock\", \"127.0.0.1:9000\"]\n";
+    let result = config::compile_str(&location("root = \"public\"", unix_block), &temporary.path);
+    #[cfg(unix)]
+    {
+        let runtime = result.expect("a unix: server compiles on Unix");
+        assert_eq!(
+            runtime.fastcgi_backends()[0].servers(),
+            [
+                FastCgiAddress::Unix(PathBuf::from("/run/php/fpm.sock")),
+                FastCgiAddress::Tcp("127.0.0.1:9000".parse().unwrap()),
+            ]
+        );
+        assert_eq!(
+            runtime.fastcgi_backends()[0].servers()[0].to_string(),
+            "unix:/run/php/fpm.sock"
+        );
+        let long = format!(
+            "[hosts.locations.fastcgi]\nservers = [\"unix:/{}\"]\n",
+            "s".repeat(120)
+        );
+        assert!(matches!(
+            config::compile_str(&location("root = \"public\"", &long), &temporary.path),
+            Err(ConfigError::Validation(_))
+        ));
+    }
+    #[cfg(not(unix))]
+    assert!(matches!(result, Err(ConfigError::Validation(_))));
+
     // The block is required, and not accepted on another handler.
     let missing = not_found_config(
         "\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"fastcgi\"\nroot = \"public\"\n",

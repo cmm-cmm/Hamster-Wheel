@@ -40,6 +40,15 @@ HAMSTER_PHP_APPS="$PWD/www/php-apps" cargo test --test php_applications -- --ign
 HAMSTER_PHP_APPS="$PWD/www/php-apps" cargo test --test php_cgi -- --ignored --test-threads=1
 ```
 
+The `php_cgi` fixture tests also run against PHP-FPM (`php_fpm_tcp::*`,
+`php_fpm_unix::*`); they start their own pools and need only the binary.
+Without `HAMSTER_PHP_FPM` they fail at start; on a host without PHP-FPM add the
+filter `php_cgi::` to the commands above to run the `php-cgi` ones only.
+
+```sh
+HAMSTER_PHP_FPM=/usr/sbin/php-fpm8.3 cargo test --test php_cgi php_fpm -- --ignored
+```
+
 The Linux script needs PHP 8.4 or newer for Symfony Demo 3.1.0 and leaves
 the extensions to the host PHP. `--no-dev` skips the Slim skeleton's
 development packages, whose `phpstan/phpstan` exists only as a GitHub archive.

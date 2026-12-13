@@ -21,8 +21,8 @@ use tokio::{
 };
 
 use super::{
-    BEGIN_REQUEST, END_REQUEST, FastCgiBackend, FastCgiConfig, KEEP_CONN, PARAMS, RecordReader,
-    STDERR, STDIN, STDOUT, Target, record, resolve,
+    BEGIN_REQUEST, END_REQUEST, FastCgiAddress, FastCgiBackend, FastCgiConfig, KEEP_CONN, PARAMS,
+    RecordReader, STDERR, STDIN, STDOUT, Target, record, resolve,
 };
 use crate::{
     config::HttpLimits,
@@ -295,7 +295,7 @@ impl Server {
             label: Arc::from("localhost/"),
             document_root: root.path.clone(),
             index: "index.php".to_owned(),
-            servers,
+            servers: servers.into_iter().map(FastCgiAddress::from).collect(),
             concurrency: 1,
             connect_timeout: Duration::from_secs(5),
             response_timeout: Duration::from_secs(5),
@@ -870,7 +870,7 @@ async fn canceled_blocking_connect_keeps_its_slot_until_the_attempt_exits() {
         label: Arc::from("test/"),
         document_root: root.path.clone(),
         index: "index.php".to_owned(),
-        servers: vec!["127.0.0.1:32000".parse().unwrap()],
+        servers: vec![FastCgiAddress::Tcp("127.0.0.1:32000".parse().unwrap())],
         concurrency: 1,
         connect_timeout: Duration::from_secs(1),
         response_timeout: Duration::from_secs(1),
@@ -945,7 +945,7 @@ fn queued_connect_timeout_and_cancellation_release_slots_before_blocking_pool_re
             label: Arc::from("queued-connect/"),
             document_root: root.path.clone(),
             index: "index.php".to_owned(),
-            servers: vec![address],
+            servers: vec![FastCgiAddress::Tcp(address)],
             concurrency: 1,
             connect_timeout: Duration::from_millis(100),
             response_timeout: Duration::from_secs(1),
@@ -967,7 +967,7 @@ fn queued_connect_timeout_and_cancellation_release_slots_before_blocking_pool_re
             },
         );
         let started = Instant::now();
-        let outcome = super::connect_server(&backend, address, attempt).await;
+        let outcome = super::connect_tcp(&backend, address, attempt).await;
         let waiter_elapsed = started.elapsed();
         assert!(matches!(outcome, super::ConnectOutcome::Detached(_)));
 
@@ -1002,7 +1002,7 @@ fn queued_connect_timeout_and_cancellation_release_slots_before_blocking_pool_re
             },
         );
         let fallback_started = Instant::now();
-        let fallback = super::connect_server(&backend, address, attempt).await;
+        let fallback = super::connect_tcp(&backend, address, attempt).await;
         let fallback_elapsed = fallback_started.elapsed();
         assert!(
             !matches!(fallback, super::ConnectOutcome::Detached(_)),
@@ -1047,7 +1047,7 @@ fn queued_connect_timeout_and_cancellation_release_slots_before_blocking_pool_re
             },
         );
         let queued_canceled_at = Instant::now();
-        let mut waiting = Box::pin(super::connect_server(&backend, address, attempt));
+        let mut waiting = Box::pin(super::connect_tcp(&backend, address, attempt));
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
         assert_eq!(backend.blocking_connect_slots.available_permits(), 0);
@@ -1492,7 +1492,7 @@ fn the_resolution_cache_stays_bounded_whatever_paths_clients_send() {
         label: Arc::from("bounded/"),
         document_root: root.path.clone(),
         index: "index.php".to_owned(),
-        servers: vec!["127.0.0.1:9".parse().unwrap()],
+        servers: vec![FastCgiAddress::Tcp("127.0.0.1:9".parse().unwrap())],
         concurrency: 1,
         connect_timeout: Duration::from_secs(1),
         response_timeout: Duration::from_secs(1),
@@ -1513,4 +1513,108 @@ fn the_resolution_cache_stays_bounded_whatever_paths_clients_send() {
             .cached_script(&format!("/{}", super::RESOLVE_CACHE_ENTRIES + 9))
             .is_some()
     );
+}
+
+/// A Unix domain socket under a fresh temporary directory, removed on drop.
+#[cfg(unix)]
+struct SocketDir(PathBuf);
+
+#[cfg(unix)]
+impl SocketDir {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hamster-fcgi-sock-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.0.join("fpm.sock")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_socket_server_keeps_its_connection_and_replaces_one_closed_while_idle() {
+    let directory = SocketDir::new();
+    let path = directory.socket();
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let unix = FastCgiAddress::Unix(path.clone());
+    let server = Server::start(Vec::new(), |config| {
+        keep(config);
+        config.servers = vec![unix];
+    })
+    .await;
+    let backend = tokio::spawn(async move {
+        // Two exchanges on one connection, which then closes while idle;
+        // the third exchange must open a new one rather than fail.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.split();
+        let mut reader = RecordReader::new(read);
+        let mut bodies = Vec::new();
+        for round in 0..2_u8 {
+            bodies.push(receive_kept(&mut reader, true).await.stdin);
+            write.write_all(&ok_reply(&[b'0' + round])).await.unwrap();
+        }
+        drop(reader);
+        drop(stream);
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut reader = RecordReader::new(&mut stream);
+        bodies.push(receive_kept(&mut reader, true).await.stdin);
+        drop(reader);
+        stream.write_all(&ok_reply(b"2")).await.unwrap();
+        bodies
+    });
+
+    let get = exchange(server.address, GET).await;
+    let post = exchange(
+        server.address,
+        b"POST /app.php HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let again = exchange(server.address, GET).await;
+    let bodies = backend.await.unwrap();
+
+    assert_eq!((get.status, get.body.as_slice()), (200, &b"0"[..]));
+    assert_eq!((post.status, post.body.as_slice()), (200, &b"1"[..]));
+    assert_eq!((again.status, again.body.as_slice()), (200, &b"2"[..]));
+    assert_eq!(bodies, [b"".to_vec(), b"hello".to_vec(), b"".to_vec()]);
+    let snapshot = server.backend.snapshot();
+    assert_eq!(
+        (snapshot.connections_opened, snapshot.connections_reused),
+        (2, 1)
+    );
+    assert_eq!(snapshot.backend_failures, 0);
+    server.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_missing_unix_socket_moves_to_the_next_server() {
+    let directory = SocketDir::new();
+    let missing = FastCgiAddress::Unix(directory.socket());
+    let (listener, address) = fake().await;
+    let server = Server::start(Vec::new(), |config| {
+        config.servers = vec![missing, FastCgiAddress::Tcp(address)];
+    })
+    .await;
+    tokio::spawn(one_reply(listener, ok_reply(b"tcp")));
+
+    let reply = exchange(server.address, GET).await;
+    assert_eq!((reply.status, reply.body.as_slice()), (200, &b"tcp"[..]));
+    let snapshot = server.backend.snapshot();
+    assert_eq!(snapshot.connect_failures, 1);
+    server.stop().await;
 }

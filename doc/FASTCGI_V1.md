@@ -1,9 +1,10 @@
-# FastCGI v1 (Windows, operator-managed endpoints)
+# FastCGI v1 (operator-managed endpoints)
 
 Status: v1 and its Windows corrective pass are in `dev` at `6e8fd34`.
 Operator-managed endpoints only; see `doc/WINDOWS_OPERATIONS.md` for the
-deployment boundary. Windows `x86_64-pc-windows-msvc` only. Native Linux:
-NOT VERIFIED.
+deployment boundary. Windows `x86_64-pc-windows-msvc` with `php-cgi`; Linux
+with PHP-FPM over TCP or a Unix domain socket, and with `php-cgi`, verified by
+the same fixture suite (2026-12-13, PHP-FPM 8.3 and `php-cgi` 8.3 on Ubuntu).
 
 ## Why
 
@@ -18,7 +19,8 @@ nginx. This is roadmap 0.6's compatibility path.
 
 - A `fastcgi` location runs scripts under a document root through FastCGI
   endpoints that the operator starts and supervises, for example
-  `php-cgi.exe -b 127.0.0.1:9000` with `PHP_FCGI_MAX_REQUESTS=0`.
+  `php-cgi.exe -b 127.0.0.1:9000` with `PHP_FCGI_MAX_REQUESTS=0`, or on Linux
+  a PHP-FPM pool (`listen = /run/php/app.sock` or `listen = 127.0.0.1:9000`).
 - Hamster does **not** start, restart or stop `php-cgi` in this slice. Whether
   it should (managed endpoints) is an Owner decision; see the end.
 - Nothing about persistent workers changes.
@@ -30,7 +32,7 @@ handler = "fastcgi"
 root = "sites/wiki"                 # document root, required
 
 [hosts.locations.fastcgi]
-servers = ["127.0.0.1:9001", "127.0.0.1:9002"]  # 1-64 numeric addresses, required
+servers = ["127.0.0.1:9001", "127.0.0.1:9002"]  # 1-64, numeric ip:port or unix:/path, required
 concurrency = 1                     # exchanges per server at once, 1-256, default 1
 index = "doku.php"                  # front controller and directory index, default "index.php"
 connect_timeout = 5                 # seconds, 1-3600: waiting for a slot, then the TCP connect
@@ -41,8 +43,37 @@ resolve_cache = 1                   # seconds, 0-60: reuse a path's script resol
 
 `php-cgi` on Windows serves one connection at a time per process, so each
 process is one `servers` entry with `concurrency = 1`; parallelism is the
-number of processes. `concurrency` above 1 is for endpoints that multiplex
-(a PHP-FPM pool on Linux, not verified).
+number of processes. `concurrency` above 1 is for endpoints that serve several
+connections at once, such as a PHP-FPM pool: set it to the pool's worker count
+(`pm.max_children` with `pm = static`), so Hamster queues what the pool could
+not start anyway.
+
+On Unix a server may be a Unix domain socket, written `unix:` and an absolute
+path (`servers = ["unix:/run/php/php8.3-fpm.sock"]`), at most 107 bytes on
+Linux and 103 elsewhere. Hamster needs read and write permission on the socket
+(`listen.owner`, `listen.group`, `listen.mode` in the pool). A socket that does
+not exist or refuses the connection is a connect failure like a refused TCP
+port: the request moves to the next server, and nothing was sent. Windows
+refuses `unix:` entries at validation. Over a Unix socket the kept-connection
+check before reuse is the same non-blocking peek as over TCP.
+
+```ini
+; /etc/php/8.3/fpm/pool.d/app.conf
+[app]
+user = www-data
+group = www-data
+listen = /run/php/app.sock
+listen.owner = hamster
+listen.mode = 0600
+pm = static
+pm.max_children = 8
+```
+
+```toml
+[hosts.locations.fastcgi]
+servers = ["unix:/run/php/app.sock"]
+concurrency = 8
+```
 
 ## Request mapping
 
@@ -262,7 +293,7 @@ operator would:
 
 | Application | Origin | Verified |
 |---|---|---|
-| `fixtures/php-cgi` | fixture, this repository | superglobals (`$_GET` arrays, `$_POST`, `$_COOKIE`), `$_FILES` with `is_uploaded_file()`/`move_uploaded_file()` of a 300 KB binary, `PATH_INFO` and `PHP_SELF`, `HTTP_PROXY` absent, `http_response_code(201)`, two `setcookie()`, repeated `header()`, `Location` redirect, native sessions shared by two php-cgi processes and never crossing clients, `flush()` streaming (first chunk well before the end), a 20 MiB response byte-exact, a fatal error as PHP's `500`, `exit`, source never served under `.`/space/case spellings, `404` for a missing script, static CSS, two endpoints in parallel and a third request waiting, an endpoint killed (skipped) and all killed (`502`) and restarted (used again), `504` at `response_timeout`, two hosts with separate roots and endpoints, shutdown draining a running script |
+| `fixtures/php-cgi` | fixture, this repository; the same tests against `php-cgi` (Windows and Linux) and PHP-FPM 8.3 over TCP and a Unix socket (Linux) | superglobals (`$_GET` arrays, `$_POST`, `$_COOKIE`), `$_FILES` with `is_uploaded_file()`/`move_uploaded_file()` of a 300 KB binary, `PATH_INFO` and `PHP_SELF`, `HTTP_PROXY` absent, `http_response_code(201)`, two `setcookie()`, repeated `header()`, `Location` redirect, native sessions shared by two php-cgi processes and never crossing clients, `flush()` streaming (first chunk well before the end), a 20 MiB response byte-exact, a fatal error as PHP's `500`, `exit`, source never served under `.`/space/case spellings, `404` for a missing script, static CSS, two endpoints in parallel and a third request waiting, an endpoint killed (skipped) and all killed (`502`) and restarted (used again), `504` at `response_timeout`, two hosts with separate roots and endpoints, shutdown draining a running script; under PHP-FPM also one pool of four workers serving four exchanges at once on one `unix:` server, with kept connections reused |
 | DokuWiki 2026-07-14c "Mort" | external, the release tarball unmodified | pages through the `doku.php` front controller, template assets served statically, its `DokuWiki` session cookie, a page edited through its form and read by another client, a PNG uploaded through its media manager and served back byte-exact by `lib/exe/fetch.php`; private directories closed by host-wide rules, including case/percent-encoded variants |
 | FlatPress 1.5.1 | external, pinned source tag unmodified | fresh installer over FastCGI, resulting public home page, private config/user/content paths denied; tested with two operator-managed endpoints |
 
@@ -275,7 +306,8 @@ No real PMS, MySQL or Redis was used.
   after that many requests (500 by default).
 - Kept connections are verified against `php-cgi` 8.5.10 on Windows. A
   backend that mishandles `FCGI_KEEP_CONN` can be served with
-  `keep_connections = false`. PHP-FPM and Linux are not verified.
+  `keep_connections = false`. On Linux they are verified against PHP-FPM
+  8.3 over TCP and over a Unix socket (`tests/php_cgi.rs`, `php_fpm_*`).
 - Request bodies need `Content-Length`; chunked uploads are `411`.
 - A timed-out or disconnected request's script keeps running in PHP.
 - The backend's `Content-Length` is dropped. A response that arrived whole

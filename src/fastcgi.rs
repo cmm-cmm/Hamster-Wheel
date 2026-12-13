@@ -1,5 +1,6 @@
 //! FastCGI v1: a `fastcgi` location runs ordinary PHP through FastCGI
-//! endpoints the operator starts (for example `php-cgi -b 127.0.0.1:9000`).
+//! endpoints the operator starts (for example `php-cgi -b 127.0.0.1:9000`, or a
+//! PHP-FPM pool listening on TCP or, on Unix, on a Unix domain socket).
 //!
 //! This is the compatibility path for applications written against a real
 //! SAPI: `header()`, `setcookie()`, native sessions, superglobals and
@@ -108,7 +109,7 @@ pub struct FastCgiConfig {
     pub document_root: PathBuf,
     /// Front controller and directory index, relative to the root.
     pub index: String,
-    pub servers: Vec<SocketAddr>,
+    pub servers: Vec<FastCgiAddress>,
     /// Exchanges one server accepts at once. `php-cgi` on Windows serves one.
     pub concurrency: usize,
     /// Waiting for a free exchange slot, and then for the TCP connection.
@@ -178,7 +179,7 @@ pub struct FastCgiBackend {
     in_flight: Box<[AtomicUsize]>,
     /// Kept connections per server, at most `concurrency` each: a connection
     /// exists only while its exchange holds that server's claim or waits here.
-    idle: Box<[std::sync::Mutex<Vec<TcpStream>>]>,
+    idle: Box<[std::sync::Mutex<Vec<BackendConnection>>]>,
     /// Script resolutions by raw request path, at most `RESOLVE_CACHE_ENTRIES`.
     resolved: std::sync::Mutex<std::collections::HashMap<Box<str>, CachedScript>>,
     next: AtomicUsize,
@@ -232,7 +233,7 @@ impl FastCgiBackend {
         &self.config.label
     }
 
-    pub fn servers(&self) -> &[SocketAddr] {
+    pub fn servers(&self) -> &[FastCgiAddress] {
         &self.config.servers
     }
 
@@ -307,7 +308,7 @@ impl FastCgiBackend {
     /// A kept connection to `server` that the backend has neither closed nor
     /// written to since its last exchange ended. The caller holds that
     /// server's claim.
-    fn take_idle(&self, server: usize) -> Option<TcpStream> {
+    fn take_idle(&self, server: usize) -> Option<BackendConnection> {
         loop {
             let candidate = self.idle[server]
                 .lock()
@@ -321,7 +322,7 @@ impl FastCgiBackend {
 
     /// Keeps a connection whose exchange ended cleanly for the next exchange
     /// on `server`. The caller still holds that server's claim.
-    fn keep_idle(&self, server: usize, stream: TcpStream) {
+    fn keep_idle(&self, server: usize, stream: BackendConnection) {
         self.idle[server]
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -399,10 +400,11 @@ impl FastCgiBackend {
 /// closed it; data is a protocol violation between exchanges; either way it
 /// is not reused. The peek is a direct system call rather than a reactor
 /// read, whose readiness may not yet reflect a close that already arrived.
-fn quiet(stream: &TcpStream) -> bool {
+fn quiet(stream: &BackendConnection) -> bool {
     #[cfg(windows)]
     let socket = {
         use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        let BackendConnection::Tcp(stream) = stream;
         // SAFETY: the socket stays owned by `stream`, which outlives this
         // borrowed view; `ManuallyDrop` keeps the view from closing it.
         std::mem::ManuallyDrop::new(unsafe {
@@ -412,11 +414,126 @@ fn quiet(stream: &TcpStream) -> bool {
     #[cfg(unix)]
     let socket = {
         use std::os::fd::{AsRawFd, FromRawFd};
-        // SAFETY: as above, for the file descriptor.
-        std::mem::ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(stream.as_raw_fd()) })
+        let fd = match stream {
+            BackendConnection::Tcp(stream) => stream.as_raw_fd(),
+            BackendConnection::Unix(stream) => stream.as_raw_fd(),
+        };
+        // SAFETY: as above, for the file descriptor. A Unix domain socket is
+        // viewed through `std::net::TcpStream` only for `peek`, which is a
+        // plain `recv(MSG_PEEK)` valid on any connected stream socket;
+        // `UnixStream::peek` is not yet stable.
+        std::mem::ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(fd) })
     };
     let mut probe = [0_u8; 1];
     matches!(socket.peek(&mut probe), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+}
+
+/// Where one FastCGI server listens: a numeric TCP address, or on Unix the
+/// path of a Unix domain socket (written `unix:/path` in configuration).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FastCgiAddress {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
+impl From<SocketAddr> for FastCgiAddress {
+    fn from(address: SocketAddr) -> Self {
+        Self::Tcp(address)
+    }
+}
+
+impl fmt::Display for FastCgiAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp(address) => address.fmt(formatter),
+            #[cfg(unix)]
+            Self::Unix(path) => write!(formatter, "unix:{}", path.display()),
+        }
+    }
+}
+
+/// One connection to a FastCGI server, over TCP or a Unix domain socket.
+pub(crate) enum BackendConnection {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+}
+
+impl BackendConnection {
+    fn set_nodelay(&self) {
+        match self {
+            Self::Tcp(stream) => {
+                let _ = stream.set_nodelay(true);
+            }
+            #[cfg(unix)]
+            Self::Unix(_) => {}
+        }
+    }
+}
+
+impl AsyncRead for BackendConnection {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for BackendConnection {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Tcp(stream) => stream.is_write_vectored(),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.is_write_vectored(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
 }
 
 /// The permit owns the active-exchange count, including while a Windows
@@ -488,7 +605,7 @@ impl Drop for ConnectAttempt {
 }
 
 enum ConnectOutcome {
-    Connected(ConnectAttempt, TcpStream),
+    Connected(ConnectAttempt, BackendConnection),
     Failed(ConnectAttempt, io::Error),
     /// The spawned connect still owns the claims, or dropped them on panic.
     #[cfg(windows)]
@@ -517,6 +634,30 @@ impl Drop for PendingConnect {
 }
 
 async fn connect_server(
+    backend: &FastCgiBackend,
+    address: &FastCgiAddress,
+    attempt: ConnectAttempt,
+) -> ConnectOutcome {
+    match address {
+        FastCgiAddress::Tcp(address) => connect_tcp(backend, *address, attempt).await,
+        #[cfg(unix)]
+        FastCgiAddress::Unix(path) => {
+            let duration = backend.config.connect_timeout;
+            match timeout(duration, tokio::net::UnixStream::connect(path)).await {
+                Ok(Ok(stream)) => {
+                    ConnectOutcome::Connected(attempt, BackendConnection::Unix(stream))
+                }
+                Ok(Err(error)) => ConnectOutcome::Failed(attempt, error),
+                Err(_) => ConnectOutcome::Failed(
+                    attempt,
+                    io::Error::new(io::ErrorKind::TimedOut, "connect deadline elapsed"),
+                ),
+            }
+        }
+    }
+}
+
+async fn connect_tcp(
     backend: &FastCgiBackend,
     address: SocketAddr,
     attempt: ConnectAttempt,
@@ -570,7 +711,7 @@ async fn connect_server(
         };
         match timeout_at(Instant::from_std(deadline), &mut pending.task).await {
             Ok(Ok(Some((attempt, Ok(stream))))) => match TcpStream::from_std(stream) {
-                Ok(stream) => ConnectOutcome::Connected(attempt, stream),
+                Ok(stream) => ConnectOutcome::Connected(attempt, BackendConnection::Tcp(stream)),
                 Err(error) => ConnectOutcome::Failed(attempt, error),
             },
             Ok(Ok(Some((attempt, Err(error))))) => ConnectOutcome::Failed(attempt, error),
@@ -592,7 +733,7 @@ async fn async_connect(
     attempt: ConnectAttempt,
 ) -> ConnectOutcome {
     match timeout(duration, TcpStream::connect(address)).await {
-        Ok(Ok(stream)) => ConnectOutcome::Connected(attempt, stream),
+        Ok(Ok(stream)) => ConnectOutcome::Connected(attempt, BackendConnection::Tcp(stream)),
         Ok(Err(error)) => ConnectOutcome::Failed(attempt, error),
         Err(_) => ConnectOutcome::Failed(
             attempt,
@@ -877,7 +1018,7 @@ impl<R: AsyncRead + Unpin> RecordReader<R> {
 
 // ----- Serving --------------------------------------------------------------
 
-type BackendStream = WriteProgressTimeout<TcpStream>;
+type BackendStream = WriteProgressTimeout<BackendConnection>;
 
 /// Serves one request through `backend`. Returns a synthetic response only
 /// before the backend's response head is accepted.
@@ -1241,10 +1382,10 @@ async fn run_script(
                 .fetch_add(1, Ordering::Relaxed);
             break (attempt.into_slot(), stream);
         }
-        let address = backend.config.servers[server];
+        let address = &backend.config.servers[server];
         match connect_server(backend, address, attempt).await {
             ConnectOutcome::Connected(attempt, stream) => {
-                let _ = stream.set_nodelay(true);
+                stream.set_nodelay();
                 backend
                     .counters
                     .connections_opened

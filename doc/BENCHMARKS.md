@@ -3445,3 +3445,48 @@ request there and the decoder's 3 µs cannot move them. INFERENCE: the W4 C4
 margin over 1.5x is a few percent on a host whose runs vary by about 10%; the
 remaining time is mostly the wake-ups between oha, the server and the worker
 process, which an out-of-process worker cannot avoid.
+
+### 2026-12-13 — Classic PHP through PHP-FPM on a Unix socket (Linux)
+
+Host: 4 vCPU Xeon 2.10 GHz VM, runs vary by about 10%. Release build at the
+commit that adds `unix:` FastCGI servers. Command:
+`benchmarks/frankenphp_linux.py --frankenphp fp-v1.12.0 --oha oha --fpm /usr/sbin/php-fpm8.3 classic`
+(runs 1 and 2), then the same without `--fpm` (run 3, `php-cgi` with
+`PHP_FCGI_CHILDREN=4` on TCP). Each cell runs both servers three times in the
+order H F F H H F and reports the median. Hamster: `fastcgi` location,
+`concurrency = 4`, kept connections; PHP-FPM pool `pm = static`,
+`pm.max_children = 4`, `output_buffering = 0`. FrankenPHP 1.12.0
+`php_server` with `num_threads 4`. Script `fixtures/php-cgi/bench.php`.
+Rows: `benchmarks/results/fastcgi_fpm_20261213.jsonl`.
+
+| Cell (median rps) | Backend | Hamster | FrankenPHP | Ratio | Hamster p99 ms | FrankenPHP p99 ms |
+|---|---|---:|---:|---:|---:|---:|
+| classic hello 4 C1, run 1 | PHP-FPM unix | 6261 | 2986 | 2.10 | 0.70 | 0.94 |
+| classic json 4 C16, run 1 | PHP-FPM unix | 17850 | 10571 | 1.69 | 2.20 | 4.99 |
+| classic hello 4 C1, run 2 | PHP-FPM unix | 4400 | 2155 | 2.04 | 0.72 | 1.15 |
+| classic json 4 C16, run 2 | PHP-FPM unix | 14456 | 8139 | 1.78 | 2.64 | 5.93 |
+| classic hello 4 C1, run 3 | php-cgi TCP | 6110 | 2763 | 2.21 | 0.76 | 0.98 |
+| classic json 4 C16, run 3 | php-cgi TCP | 22665 | 13326 | 1.70 | 1.75 | 3.60 |
+
+FACT: with PHP-FPM behind a Unix socket Hamster's classic cells were 1.69x to
+2.10x FrankenPHP's classic mode in both runs, with no unexpected status and
+no errors. FACT: the PHP versions differ: PHP-FPM and `php-cgi` are the host's
+PHP 8.3.6, FrankenPHP embeds PHP 8.5.3; the Hamster arm's CPU and memory
+include the PHP-FPM or `php-cgi` processes. FACT: run 3 was not interleaved
+with runs 1 and 2, so its absolute numbers are not a PHP-FPM against `php-cgi`
+comparison; each ratio compares servers measured side by side.
+
+Transport alone, same pool and Hamster configuration, `bench.php` at C16 for
+10 s after a 2 s warm-up, alternating (`oha -z 10s -c 16`):
+
+| Round | Unix socket rps / p99 ms | TCP loopback rps / p99 ms |
+|---|---:|---:|
+| 1 | 19,995 / 2.25 | 23,185 / 1.97 |
+| 2 | 22,620 / 1.73 | 23,781 / 1.72 |
+
+FACT: TCP loopback was ahead by 16% and 5% in two rounds; with about 10%
+spread between rounds on this host, two rounds do not settle the difference.
+Rows are in the same results file (`"cell": "transport"`). INFERENCE: the Unix socket is not a speed
+option here; it is for deployments that want the pool reachable only through
+file permissions. Not measured: `keep_connections = false`, pools larger than
+four workers, PHP 8.5 under PHP-FPM.

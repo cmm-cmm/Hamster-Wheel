@@ -1084,7 +1084,7 @@ enum ValidatedHandler {
     },
     FastCgi {
         resolved_root: PathBuf,
-        servers: Vec<SocketAddr>,
+        servers: Vec<crate::fastcgi::FastCgiAddress>,
         concurrency: usize,
         index: String,
         connect_timeout: Duration,
@@ -1580,6 +1580,56 @@ pub(crate) fn validate_raw(
     })
 }
 
+/// Longest Unix domain socket path `connect` accepts, excluding the NUL:
+/// `sun_path` holds 108 bytes on Linux and 104 on the BSDs and macOS.
+#[cfg(target_os = "linux")]
+const UNIX_SOCKET_PATH_MAX: usize = 107;
+#[cfg(all(unix, not(target_os = "linux")))]
+const UNIX_SOCKET_PATH_MAX: usize = 103;
+
+/// One `fastcgi.servers` entry: a numeric `ip:port`, or `unix:/absolute/path`
+/// on Unix. Names are not resolved, so validation never touches the network.
+fn fastcgi_address(
+    server: &str,
+    field: &str,
+) -> Result<crate::fastcgi::FastCgiAddress, ConfigError> {
+    if let Some(path) = server.strip_prefix("unix:") {
+        #[cfg(unix)]
+        {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(ConfigError::Validation(format!(
+                    "{field} {server:?} must name an absolute socket path"
+                )));
+            }
+            if path.as_os_str().len() > UNIX_SOCKET_PATH_MAX {
+                return Err(ConfigError::Validation(format!(
+                    "{field} {server:?} is longer than the {UNIX_SOCKET_PATH_MAX} bytes a Unix socket path allows"
+                )));
+            }
+            return Ok(crate::fastcgi::FastCgiAddress::Unix(path));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            return Err(ConfigError::Validation(format!(
+                "{field} {server:?}: Unix domain sockets are supported only on Unix; use a numeric ip:port"
+            )));
+        }
+    }
+    let address = server.parse::<SocketAddr>().map_err(|error| {
+        ConfigError::Validation(format!(
+            "{field} {server:?} is not a numeric IP socket address or unix:/path: {error}"
+        ))
+    })?;
+    if address.port() == 0 {
+        return Err(ConfigError::Validation(format!(
+            "{field} {server:?} must name a port"
+        )));
+    }
+    Ok(crate::fastcgi::FastCgiAddress::Tcp(address))
+}
+
 /// Validates a `fastcgi` location without touching the filesystem or the
 /// network: the root is canonicalized and the servers are used only at
 /// compilation and request time.
@@ -1596,16 +1646,7 @@ fn validate_fastcgi(
     let mut servers = Vec::with_capacity(fastcgi.servers.len());
     for (index, server) in fastcgi.servers.iter().enumerate() {
         let field = format!("{context}.fastcgi.servers[{index}]");
-        let address = server.parse::<SocketAddr>().map_err(|error| {
-            ConfigError::Validation(format!(
-                "{field} {server:?} is not a numeric IP socket address: {error}"
-            ))
-        })?;
-        if address.port() == 0 {
-            return Err(ConfigError::Validation(format!(
-                "{field} {server:?} must name a port"
-            )));
-        }
+        let address = fastcgi_address(server, &field)?;
         if servers.contains(&address) {
             return Err(ConfigError::Validation(format!(
                 "{field} {server:?} is listed twice"
