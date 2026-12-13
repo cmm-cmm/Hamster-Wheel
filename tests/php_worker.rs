@@ -246,13 +246,24 @@ fn php_runtime_with_env_and_early_response(
     env: &[(&str, &str)],
     respond_before_cleanup: bool,
 ) -> config::RuntimeConfig {
+    php_runtime_with_env_options(workers, script, env, respond_before_cleanup, "")
+}
+
+/// `options` is appended to the `[hosts.locations.php]` table as TOML lines.
+fn php_runtime_with_env_options(
+    workers: usize,
+    script: &Path,
+    env: &[(&str, &str)],
+    respond_before_cleanup: bool,
+    options: &str,
+) -> config::RuntimeConfig {
     let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
     assert!(
         executable.is_file(),
         "PHP integration test requires repository {PHP_RELATIVE_PATH}"
     );
     let mut source = format!(
-        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {workers}\nqueue_capacity = 8\nrespond_before_cleanup = {respond_before_cleanup}\n\n[hosts.locations.php.env]\n",
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {workers}\nqueue_capacity = 8\nrespond_before_cleanup = {respond_before_cleanup}\n{options}\n[hosts.locations.php.env]\n",
         toml_literal(&executable),
         toml_literal(script)
     );
@@ -1247,6 +1258,17 @@ async fn pms_responds_before_cleanup_and_still_isolates_requests_when_configured
 #[tokio::test]
 #[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
 async fn pms_w4_isolates_controllers_and_recovers_only_failed_slot() {
+    pms_w4_isolation("").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider and pcntl"]
+async fn pms_w4_forked_from_one_parent_isolates_controllers_and_recovers_only_failed_slot() {
+    pms_w4_isolation("prefork = true\n").await;
+}
+
+async fn pms_w4_isolation(options: &str) {
     let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let script = root.join("fixtures/php-worker/laravel_worker.php");
@@ -1266,7 +1288,7 @@ async fn pms_w4_isolates_controllers_and_recovers_only_failed_slot() {
         .replace('\\', "/");
     let failure_marker = marker_path("pms-w4-cleanup-failure");
     let failure_marker_env = failure_marker.to_string_lossy().replace('\\', "/");
-    let runtime = Arc::new(php_runtime_with_env(
+    let runtime = Arc::new(php_runtime_with_env_options(
         4,
         &script,
         &[
@@ -1281,6 +1303,8 @@ async fn pms_w4_isolates_controllers_and_recovers_only_failed_slot() {
             ("HAMSTER_PMS_PROBE", "1"),
             ("HAMSTER_PMS_FAILURE_MARKER", failure_marker_env.as_str()),
         ],
+        false,
+        options,
     ));
     let server = TestServer::start_runtime(runtime).await;
     let pool = server.runtime.php_worker().unwrap();
@@ -3997,7 +4021,7 @@ async fn replacement_generation_receives_the_configured_environment() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let snapshot = pool.snapshot();
-        if snapshot.ready_workers == 1 && snapshot.workers[0].pid != original {
+        if snapshot.live_workers == 1 && snapshot.workers[0].pid != original {
             break;
         }
         assert!(
@@ -4602,4 +4626,213 @@ async fn laravel_sees_https_from_the_tls_listener_and_not_from_a_forged_header()
         .await
         .expect("Laravel worker should stop cleanly");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+fn prefork_runtime(workers: usize, script: &str, options: &str) -> config::RuntimeConfig {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/php-worker")
+        .join(script);
+    php_runtime_with_env_options(
+        workers,
+        &script,
+        &[],
+        false,
+        &format!("prefork = true\n{options}"),
+    )
+}
+
+/// Whether a process exists and has not exited. A worker whose parent died
+/// is reparented, and may stay a zombie where nothing reaps it.
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .and_then(|(_, rest)| rest.chars().next())
+            .is_some_and(|state| state != 'Z' && state != 'X')
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn state_of(address: SocketAddr, path: &str) -> (u64, u64, u64, u64, u64) {
+    let response = request_at(address, &close_request(path)).await;
+    let (headers, body) = split_response(&response);
+    assert!(
+        headers.starts_with(b"HTTP/1.1 200 OK\r\n"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    (
+        json_number(body, "pid"),
+        json_number(body, "boot_pid"),
+        json_number(body, "parent"),
+        json_number(body, "bootstrap"),
+        json_number(body, "random"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with pcntl"]
+async fn prefork_workers_are_forked_from_one_booted_parent_and_stop_with_it() {
+    let server = TestServer::start_runtime(Arc::new(prefork_runtime(3, "worker.php", ""))).await;
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        let address = server.address;
+        tasks.push(tokio::spawn(async move {
+            state_of(address, "/state-delay?ms=100").await
+        }));
+    }
+    let mut pids = HashSet::new();
+    let mut boot_pids = HashSet::new();
+    let mut randoms = HashSet::new();
+    for task in tasks {
+        let (pid, boot_pid, parent, bootstrap, random) = task.await.unwrap();
+        assert_eq!(
+            bootstrap, 1,
+            "a forked worker must not boot the application again"
+        );
+        assert_ne!(
+            pid, boot_pid,
+            "requests must reach forked workers, not the parent"
+        );
+        assert_eq!(
+            parent, boot_pid,
+            "every worker is a child of the booted parent"
+        );
+        pids.insert(pid);
+        boot_pids.insert(boot_pid);
+        randoms.insert(random);
+    }
+    assert_eq!(pids.len(), 3);
+    assert_eq!(
+        boot_pids.len(),
+        1,
+        "one parent boots the application for the pool"
+    );
+    assert_eq!(
+        randoms.len(),
+        3,
+        "forked workers must not share a random sequence"
+    );
+    let pool_pids = server
+        .runtime
+        .php_worker()
+        .unwrap()
+        .pids()
+        .into_iter()
+        .map(u64::from)
+        .collect::<HashSet<_>>();
+    assert_eq!(pool_pids, pids);
+    let parent = *boot_pids.iter().next().unwrap();
+    assert!(process_alive(parent));
+
+    server.stop().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while (process_alive(parent) || pids.iter().any(|pid| process_alive(*pid)))
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !process_alive(parent),
+        "the prefork parent must stop with the pool"
+    );
+    for pid in pids {
+        assert!(
+            !process_alive(pid),
+            "forked worker {pid} must stop with the pool"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with pcntl"]
+async fn a_forked_worker_past_its_deadline_is_killed_and_forked_again() {
+    let server = TestServer::start_runtime(Arc::new(prefork_runtime(
+        1,
+        "worker.php",
+        "request_timeout = 1\n",
+    )))
+    .await;
+    let (first, boot_pid, _, _, _) = state_of(server.address, "/state").await;
+
+    let response = server.request(&close_request("/delay?ms=3000")).await;
+    assert!(
+        response.starts_with(b"HTTP/1.1 504 "),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    let pool = server.runtime.php_worker().unwrap();
+    wait_for_pool(pool, |snapshot| {
+        snapshot.live_workers == 1
+            && snapshot.workers[0]
+                .pid
+                .is_some_and(|pid| u64::from(pid) != first)
+    })
+    .await;
+    let (second, second_boot, parent, bootstrap, _) = state_of(server.address, "/state").await;
+    assert_ne!(second, first);
+    assert_eq!(
+        second_boot, boot_pid,
+        "the replacement is forked from the same parent"
+    );
+    assert_eq!(parent, boot_pid);
+    assert_eq!(bootstrap, 1);
+    assert!(!process_alive(first), "the timed-out worker must be killed");
+    server.stop().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with pcntl"]
+async fn a_prefork_parent_that_died_is_started_again_for_the_next_worker() {
+    let server = TestServer::start_runtime(Arc::new(prefork_runtime(1, "worker.php", ""))).await;
+    let (first, old_parent, _, _, _) = state_of(server.address, "/state").await;
+
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &old_parent.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    // The worker forked before the parent died keeps serving.
+    let (still, _, _, _, _) = state_of(server.address, "/state").await;
+    assert_eq!(still, first);
+
+    let crashed = server.request(&close_request("/crash")).await;
+    assert!(
+        crashed.starts_with(b"HTTP/1.1 502 "),
+        "{}",
+        String::from_utf8_lossy(&crashed)
+    );
+    let pool = server.runtime.php_worker().unwrap();
+    wait_for_pool(pool, |snapshot| {
+        snapshot.live_workers == 1
+            && snapshot.workers[0]
+                .pid
+                .is_some_and(|pid| u64::from(pid) != first)
+    })
+    .await;
+    let (replacement, new_parent, parent, bootstrap, _) = state_of(server.address, "/state").await;
+    assert_ne!(replacement, first);
+    assert_ne!(new_parent, old_parent, "a new parent boots the application");
+    assert_eq!(parent, new_parent);
+    assert_eq!(bootstrap, 1);
+    server.stop().await;
+    assert!(!process_alive(new_parent));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php"]
+async fn a_script_that_cannot_fork_its_workers_fails_the_pool_at_start() {
+    let runtime = prefork_runtime(2, "env_worker.php", "");
+    let error = tokio::time::timeout(Duration::from_secs(10), runtime.start_workers())
+        .await
+        .expect("a failed prefork start must be bounded")
+        .expect_err("a script that answers READY cannot run as a prefork parent");
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains("hamster_ready()"), "{diagnostic}");
+    assert!(runtime.php_worker().unwrap().pids().is_empty());
 }

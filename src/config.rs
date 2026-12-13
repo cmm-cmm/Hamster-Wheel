@@ -346,6 +346,10 @@ struct RawPhpWorker {
     /// Ceiling on one response, in bytes. A response larger than one protocol
     /// frame arrives in parts; this bounds what Hamster will collect.
     max_response_size: Option<u64>,
+    /// Boots the application once and forks the workers from that process,
+    /// so they share its memory. Linux only; see `doc/PHP_WORKER.md`.
+    #[serde(default)]
+    prefork: bool,
 }
 
 const fn default_php_workers() -> usize {
@@ -1065,6 +1069,7 @@ enum ValidatedHandler {
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
+        prefork: bool,
     },
     Proxy {
         upstream_host: String,
@@ -1441,6 +1446,11 @@ pub(crate) fn validate_raw(
                                 "{context}.php.env must not set {name}; use {context}.php.respond_before_cleanup"
                             )));
                         }
+                        if name == crate::php_worker::PREFORK_ENV {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.env must not set {name}; use {context}.php.prefork"
+                            )));
+                        }
                     }
                     let max_response_size = match php.max_response_size {
                         None => crate::php_worker::DEFAULT_MAX_RESPONSE_SIZE,
@@ -1467,6 +1477,11 @@ pub(crate) fn validate_raw(
                             )));
                         }
                     }
+                    if php.prefork && !cfg!(target_os = "linux") {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.prefork is supported only on Linux"
+                        )));
+                    }
                     ValidatedHandler::PhpWorker {
                         executable: resolve_path(base_directory, php.executable),
                         script: resolve_path(base_directory, php.script),
@@ -1479,6 +1494,7 @@ pub(crate) fn validate_raw(
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
+                        prefork: php.prefork,
                     }
                 }
                 "proxy" => {
@@ -2009,6 +2025,7 @@ pub(crate) fn compile_validated_from(
                     env,
                     respond_before_cleanup,
                     max_response_size,
+                    prefork,
                 } => {
                     let executable = canonical_file(
                         &executable,
@@ -2030,7 +2047,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2052,6 +2069,7 @@ pub(crate) fn compile_validated_from(
                                 env,
                                 respond_before_cleanup,
                                 max_response_size,
+                                prefork,
                             },
                             label,
                             workers,

@@ -22,6 +22,13 @@ const HAMSTER_CLEANUP_DONE = 7;
 const HAMSTER_PART = 8;
 const HAMSTER_LAST_PART = 9;
 const HAMSTER_PART_BYTES = HAMSTER_MAX_FRAME - 1;
+// Only when the server set HAMSTER_PREFORK=1 (php.prefork, Linux): the
+// process that boots the application answers ZYGOTE_READY instead of READY,
+// then forks one worker for each FORK the server sends and answers FORKED
+// with that worker's PID. See hamster_ready().
+const HAMSTER_ZYGOTE_READY = 10;
+const HAMSTER_FORK = 11;
+const HAMSTER_FORKED = 12;
 
 /** @return resource */
 function hamster_open_worker_stdin()
@@ -447,6 +454,134 @@ function hamster_send_ready($stdout): void
         $stdout,
         chr(HAMSTER_READY) . hamster_pack_u16(HAMSTER_PROTOCOL_VERSION) . hamster_pack_u32(getmypid())
     );
+}
+
+/** Whether the server asked this process to boot once and fork its workers. */
+function hamster_prefork(): bool
+{
+    return getenv('HAMSTER_PREFORK') === '1';
+}
+
+/**
+ * Tells the server that the application has booted and this worker is ready.
+ *
+ * With php.prefork the process that gets here is not a worker: it stays as
+ * the pool's booted parent, forks a worker each time the server asks, and
+ * returns only in a forked worker. That worker shares the parent's booted
+ * application and loaded code with the other workers instead of holding its
+ * own copy. Its $stdin and $stdout are replaced by its own connection to the
+ * server, so a caller that kept the old stream elsewhere must take the new one.
+ *
+ * $afterFork runs in each forked worker before it reports READY. Use it to
+ * drop anything that must not be shared between processes, such as a
+ * database connection the application opened while it booted.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ */
+function hamster_ready(&$stdin, &$stdout, ?callable $afterFork = null): void
+{
+    if (! hamster_prefork()) {
+        hamster_send_ready($stdout);
+        return;
+    }
+    $path = hamster_serve_forks($stdin, $stdout);
+    $connection = hamster_forked_worker_setup($stdin, $stdout, $path);
+    $stdin = $connection;
+    $stdout = $connection;
+    if ($afterFork !== null) {
+        $afterFork();
+    }
+    hamster_send_ready($stdout);
+}
+
+/**
+ * The booted parent's loop. Returns the server's socket path in a forked
+ * worker; the parent itself only ever exits.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ */
+function hamster_serve_forks($stdin, $stdout): string
+{
+    if (PHP_OS_FAMILY !== 'Linux' || ! function_exists('pcntl_fork')) {
+        throw new RuntimeException('php.prefork needs Linux and the pcntl extension');
+    }
+    // The kernel reaps exited workers, so none stays a zombie while the
+    // parent waits for the next FORK. The server watches each worker on its
+    // own and does not need the parent to report exits.
+    pcntl_signal(SIGCHLD, SIG_IGN);
+    hamster_write_frame(
+        $stdout,
+        chr(HAMSTER_ZYGOTE_READY) . hamster_pack_u16(HAMSTER_PROTOCOL_VERSION) . hamster_pack_u32(getmypid())
+    );
+    while (($frame = hamster_read_frame($stdin)) !== null) {
+        $kind = ord($frame[0]);
+        if ($kind === HAMSTER_SHUTDOWN) {
+            if (strlen($frame) !== 1) {
+                throw new RuntimeException('shutdown frame has trailing bytes');
+            }
+            hamster_send_shutdown_ack($stdout);
+            exit(0);
+        }
+        if ($kind !== HAMSTER_FORK) {
+            throw new RuntimeException("prefork parent received frame kind {$kind}");
+        }
+        $offset = 1;
+        $path = hamster_bytes_u16($frame, $offset);
+        if ($offset !== strlen($frame) || $path === '') {
+            throw new RuntimeException('malformed FORK frame');
+        }
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            return $path;
+        }
+        hamster_write_frame($stdout, chr(HAMSTER_FORKED) . hamster_pack_u32(max($pid, 0)));
+    }
+    exit(0);
+}
+
+/**
+ * Detaches a forked worker from its parent's pipes and connects it to the
+ * server.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ * @return resource
+ */
+function hamster_forked_worker_setup($stdin, $stdout, string $path)
+{
+    pcntl_signal(SIGCHLD, SIG_DFL);
+    // Holding the parent's pipes would keep the server from seeing the
+    // parent exit. Descriptors 0 and 1 are reopened on /dev/null so that
+    // nothing the application prints can reach a pipe; the statics keep
+    // them open for the rest of the process.
+    static $sinks = [];
+    foreach ([$stdin, $stdout] as $stream) {
+        if (is_resource($stream)) {
+            fclose($stream);
+        }
+    }
+    if (defined('STDIN') && is_resource(STDIN)) {
+        fclose(STDIN);
+        $sinks[] = fopen('/dev/null', 'rb');
+    }
+    if (defined('STDOUT') && is_resource(STDOUT)) {
+        fclose(STDOUT);
+        $sinks[] = fopen('/dev/null', 'wb');
+    }
+    // A worker must not repeat its parent's (and its siblings')
+    // mt_rand()/rand()/shuffle() sequence.
+    mt_srand();
+
+    $connection = @stream_socket_client('unix://' . $path, $errorCode, $errorMessage, 10);
+    if ($connection === false) {
+        throw new RuntimeException("forked worker cannot connect to the server: {$errorMessage}");
+    }
+    stream_set_blocking($connection, true);
+    stream_set_timeout($connection, 365 * 24 * 3600);
+    stream_set_write_buffer($connection, 0);
+    return $connection;
 }
 
 function hamster_send_shutdown_ack($stdout): void

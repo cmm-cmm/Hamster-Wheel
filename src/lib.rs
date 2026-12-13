@@ -23,6 +23,8 @@ mod handler;
 mod http2;
 mod lingering_close;
 pub mod metrics;
+#[cfg(target_os = "linux")]
+mod php_prefork;
 mod php_protocol;
 pub mod php_worker;
 #[cfg(feature = "profiling")]

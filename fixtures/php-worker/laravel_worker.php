@@ -101,7 +101,21 @@ try {
 }
 
 $stdin = hamster_open_worker_stdin();
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout, static function () use ($app): void {
+    // A connection the application opened while it booted belongs to the
+    // prefork parent; a forked worker opens its own on first use.
+    if ($app->resolved('db')) {
+        foreach (array_keys($app['db']->getConnections()) as $name) {
+            $app['db']->purge($name);
+        }
+    }
+    if ($app->resolved('redis')) {
+        foreach (array_keys($app['redis']->connections() ?? []) as $name) {
+            $app['redis']->purge($name);
+        }
+    }
+});
+$client->useStream($stdout);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

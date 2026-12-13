@@ -83,7 +83,7 @@ $appPath = rtrim($appPath, "/\\");
 require $appPath . '/vendor/autoload.php';
 
 $stdin = hamster_open_worker_stdin();
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

@@ -152,6 +152,9 @@ max_worker_age = 3600
 # Send the response before the worker's per-request cleanup. OFF by default;
 # needs a worker script that supports it. See doc/PHP_WORKER.md.
 respond_before_cleanup = false
+# Linux only: boot the application once and fork the workers from it, so they
+# share its memory. OFF by default; code changes then need a reload.
+prefork = false
 # Largest response, in bytes, 8388608-4294967296. Defaults to 536870912 (512 MiB).
 max_response_size = 536870912
 
@@ -685,7 +688,12 @@ only switch. `max_response_size` bounds one response in bytes, 8 MiB to 4 GiB,
 default 512 MiB. A response larger than one 8 MiB protocol frame is sent by the
 worker in parts and collected by Hamster up to this size; the worker is told
 the value through `HAMSTER_MAX_RESPONSE_SIZE`, which `php.env` may not set, and
-the bundled adapters answer `500 Response Too Large` above it. Hamster holds
+the bundled adapters answer `500 Response Too Large` above it. `prefork` is a
+boolean, default false, accepted only on Linux: the pool boots one PHP process
+and forks its workers from it, so they share the booted application's memory;
+code changes then need a reload, and the worker script must call
+`hamster_ready()` (`doc/PHP_WORKER.md`, "Forked workers"). `php.env` may not
+set `HAMSTER_PREFORK`. Hamster holds
 the whole response in memory before sending it, so each busy worker can hold
 up to this much. Each `php_worker` location owns an independent fixed
 pool. Multiple locations may coexist on one host or across virtual hosts;

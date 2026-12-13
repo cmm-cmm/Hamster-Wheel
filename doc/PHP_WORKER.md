@@ -407,6 +407,11 @@ Message kinds are:
   once the request's cleanup has succeeded.
 - `PART (8)` and `LAST_PART (9)`: the next slice of a `RESPONSE` or
   `RESPONSE_BEFORE_CLEANUP` payload too large for one frame (see below).
+- `ZYGOTE_READY (10)`: the same fields as `READY`. Sent instead of `READY` by
+  the prefork parent of a pool with `php.prefork = true` (see "Forked workers").
+- `FORK (11)`: socket path (`u16 + bytes`). Asks the prefork parent to fork one
+  worker that connects to that Unix socket.
+- `FORKED (12)`: worker PID `u32`, or `0` when the fork failed.
 
 ### Responses larger than a frame
 
@@ -493,6 +498,68 @@ frame or, above 8 MiB, in parts passed on to the client as they arrive. Header o
 duplicates are preserved, and values and bodies are binary-safe. The prototype
 accepts at most 128 headers and a 1 MiB HTTP request body. There is no
 streaming, multiplexing, or compression in the protocol.
+
+### Forked workers (Linux, opt-in)
+
+Without this option every worker is its own PHP process that loads and boots
+the application. A booted Laravel application is about 150 MiB of private
+memory per process, so a pool of four costs about four times that, and every
+replacement worker pays the full boot again.
+
+With `php.prefork = true` the pool starts one PHP process, the prefork parent,
+with `HAMSTER_PREFORK=1` (removed from the environment otherwise; `php.env` may
+not set it). The parent boots the application once and answers `ZYGOTE_READY`.
+For every worker it needs, Hamster binds a fresh Unix socket in a private
+`0700` directory under the temporary directory and sends `FORK` with its path.
+The parent calls `pcntl_fork()` and answers `FORKED` with the child's PID. The
+child closes the parent's pipes and its own standard input and output, seeds
+its random generator again, connects to the socket, runs the adapter's
+after-fork hook and sends `READY` on the socket. From then on it is an ordinary worker whose
+frames travel on that socket instead of on pipes. Hamster checks that the
+socket's peer is the PID the parent reported and watches the worker through a
+pidfd, so timeouts, crashes, recycling and shutdown work as for a spawned
+worker. The forked worker's exit status is collected by its parent, so the
+error log reports it as unknown.
+
+The children share the parent's memory pages until they write to them. On the
+4-vCPU benchmark host the Laravel scratch application with four workers
+measured, from first request to shutdown (`memprof.sh`, same run, release
+builds):
+
+| | Idle PSS | Peak PSS | After PSS |
+|---|---:|---:|---:|
+| Spawned workers | 704 MiB | 963 MiB | 713 MiB |
+| `php.prefork = true` | 196 MiB | 457 MiB | 206 MiB |
+| FrankenPHP 1.12.0 | 203 MiB | 475 MiB | 208 MiB |
+
+A forked worker is ready 5-9 ms after `FORK`, instead of after a full boot.
+
+What changes for the application:
+
+- Code changes need a reload or restart. A replacement worker is forked from
+  the parent's boot, so it runs the code that was loaded when the parent
+  started.
+- Connections opened during boot are shared with every child. The bundled
+  adapters drop them in the child: `laravel_worker.php` purges resolved
+  database and Redis connections, `symfony_worker.php` closes initialized
+  Doctrine connections, and a PSR-15 entry file may return an `after_fork`
+  callable. A custom script passes its own hook as the third argument of
+  `hamster_ready($stdin, $stdout, $afterFork)` from `protocol.php`; a script
+  that calls `hamster_send_ready()` instead fails pool start with a message
+  naming `hamster_ready()`.
+- If the parent dies, the workers already forked keep serving and the next
+  worker the pool needs starts a new parent first.
+- If Hamster itself is killed, idle forked workers exit when their socket
+  closes; one in the middle of a request finishes it first.
+- The option needs Linux and a PHP CLI with the `pcntl` extension; it is
+  rejected in the configuration on other systems.
+
+`prefork_workers_are_forked_from_one_booted_parent_and_stop_with_it`,
+`a_forked_worker_past_its_deadline_is_killed_and_forked_again`,
+`a_prefork_parent_that_died_is_started_again_for_the_next_worker`,
+`a_script_that_cannot_fork_its_workers_fails_the_pool_at_start` and
+`pms_w4_forked_from_one_parent_isolates_controllers_and_recovers_only_failed_slot`
+pin this behavior.
 
 ## HTTP Mapping and Validation
 

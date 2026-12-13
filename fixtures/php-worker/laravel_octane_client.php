@@ -37,6 +37,17 @@ final class HamsterOctaneClient implements Client, StoppableClient
     /** @param resource $stdout */
     public function __construct(private $stdout, private bool $respondBeforeCleanup = false) {}
 
+    /**
+     * Writes to $stdout from now on: a worker forked under php.prefork has
+     * its own connection, not the stream the client was built with.
+     *
+     * @param resource $stdout
+     */
+    public function useStream($stdout): void
+    {
+        $this->stdout = $stdout;
+    }
+
     public function marshalRequest(RequestContext $context): array
     {
         return [$context->request, $context];

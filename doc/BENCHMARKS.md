@@ -3276,3 +3276,51 @@ byte instead of before it. INFERENCE: the sampled peak of the whole tree moves
 less than the server's 128 MiB because the four workers' own peaks dominate
 it and 0.1 s sampling misses short spikes; what remains is the per-worker
 baseline of the static PHP build described above.
+
+### 2026-12-13 — Forking workers from one booted PHP process (Linux)
+
+**Question.** The memory entry above found that each Hamster worker holds its
+own 174 MiB copy of the booted Laravel application, so four workers cost 704
+MiB PSS against 202 MiB for FrankenPHP. Does `php.prefork = true`, which boots
+the application once and forks the workers from it, close that gap, and does
+it cost throughput?
+
+**Method.** The `/rows` Laravel setup and `memprof.sh` of the entries above,
+four workers, release builds: before is dev at 2ba107b, after is the same
+tree with `php.prefork = true`. Memory was measured twice, in two separate
+runs of all three servers. Throughput with `benchmarks/frankenphp_linux.py
+worker laravel`, once with `--prefork` and once without, each against
+FrankenPHP 1.12.0 in the same run; the script now also reports PSS. Raw
+output: `benchmarks/results/prefork_laravel_memory_20261213.txt` (second
+memory run) and `benchmarks/results/prefork_linux_20261213.jsonl`.
+
+| Laravel, 4 workers | Idle PSS MiB | Peak PSS MiB (sampled) | After PSS MiB |
+|---|---:|---:|---:|
+| Hamster, spawned workers | 704, 704 | 963, 965 | 713, 712 |
+| Hamster, `php.prefork = true` | 196, 197 | 457, 408 | 206, 204 |
+| FrankenPHP 1.12.0 | 203, 202 | 475, 460 | 208, 210 |
+
+| Cell (median rps) | Prefork | FrankenPHP | Ratio | Spawned | FrankenPHP | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| worker hello W1 C1 | 8213 | 5272 | 1.56 | 8523 | 5105 | 1.67 |
+| worker json W1 C1 | 8344 | 5209 | 1.60 | 9335 | 5060 | 1.84 |
+| worker echo 12 B W1 C1 | 7186 | 4606 | 1.56 | 7083 | 4670 | 1.52 |
+| worker hello W4 C4 | 24155 | 16335 | 1.48 | 22969 | 15893 | 1.45 |
+| worker hello W4 C32 | 36877 | 21251 | 1.74 | 36609 | 19311 | 1.90 |
+| laravel /login W4 C1 | 613 | 604 | 1.01 | 612 | 647 | 0.95 |
+| laravel /login W4 C16 | 2413 | 2369 | 1.02 | 2439 | 2287 | 1.07 |
+| laravel welcome W4 C1 | 525 | 525 | 1.00 | 507 | 515 | 0.98 |
+| laravel welcome W4 C16 | 1907 | 1806 | 1.06 | 1840 | 1785 | 1.03 |
+
+FACT: with prefork the four-worker Laravel pool idles at 196-197 MiB PSS, from
+704, and at or below FrankenPHP in both runs; RSS stays near 750 MiB because
+RSS counts every shared page once per process. FACT: each forked worker holds
+20-26 MiB of the OPcache shared memory resident against 53 MiB for a spawned
+one, and the parent keeps 50 MiB. FACT: the W4 Laravel cells report 195-217
+MiB PSS during load with prefork and 696-723 MiB without. FACT: no cell had an
+error or an unexpected status in either run, and `/rows` returned the same
+139,609,930 bytes. FACT: a forked worker reports READY 5-9 ms after `FORK`
+(debug build, measured from the log during the functional check).
+INFERENCE: the throughput differences between the two runs are this host's
+noise; the Laravel cells, bound by PHP's own CPU time, stay near 1.0x
+FrankenPHP with or without prefork, so the option changes memory, not speed.

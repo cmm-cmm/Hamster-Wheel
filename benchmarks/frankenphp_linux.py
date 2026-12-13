@@ -9,7 +9,7 @@ worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
 does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--laravel APP] [--respond-before-cleanup] [--compress] [GROUP ...]
+      [--laravel APP] [--respond-before-cleanup] [--compress] [--prefork] [GROUP ...]
 
 GROUP is static, worker, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
@@ -22,6 +22,10 @@ the one prepare_scratch_app.sh builds; the run copies Octane's FrankenPHP
 worker stub into its public/ directory and removes it afterwards.
 --respond-before-cleanup sets php.respond_before_cleanup on Hamster's Laravel
 pool (the order FrankenPHP's Octane worker uses); Laravel rows record it.
+--prefork sets php.prefork on every Hamster PHP pool: the workers are forked
+from one process that booted the application (Linux). Rows record it. Memory
+is reported as RSS and as PSS summed over the process tree; with prefork the
+workers share pages, so only PSS adds up to what the tree holds.
 --compress turns on the same request-time compression for both servers in the
 Laravel cells and sends the same Accept-Encoding; Laravel rows record it.
 The rows group runs laravel_rows.py on the application first and measures
@@ -169,7 +173,8 @@ def hamster_compress_config(directory):
                  'compress = ["zstd", "br", "gzip"]\n')
 
 
-def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, compress):
+def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, compress,
+                           prefork=False):
     env = "".join(f'{k} = "{v}"\n' for k, v in LARAVEL_ENV.items())
     early = "true" if respond_before_cleanup else "false"
     encodings = 'compress = ["zstd", "br", "gzip"]\n' if compress else ""
@@ -180,6 +185,7 @@ def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, 
                  f'script = "{REPO}/fixtures/php-worker/laravel_worker.php"\nworkers = 4\n'
                  f'queue_capacity = 64\nrequest_timeout = 120\n'
                  f'respond_before_cleanup = {early}\n'
+                 + ('prefork = true\n' if prefork else '') +
                  f'[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
                  f'PHPRC = "{php_ini}"\n{env}')
 
@@ -208,10 +214,11 @@ def measure(oha, command, environment, path, requests, concurrency, expected, me
         cpu = sum(v - before.get(p, 0) for p, v in after.items()) / lh.TICK
         cpu += sum(v - cgi_before.get(p, 0) for p, v in cgi_after.items()) / lh.TICK
         rss = sum(lh.rss_kib(p) for p in after) + sum(lh.rss_kib(p) for p in cgi_after)
+        pss = sum(lh.pss_kib(p) for p in after) + sum(lh.pss_kib(p) for p in cgi_after)
         percentiles = result["latencyPercentiles"]
         return dict(rps=result["summary"]["requestsPerSec"], p50=percentiles["p50"] * 1e3,
                     p95=percentiles["p95"] * 1e3, p99=percentiles["p99"] * 1e3,
-                    cpu_us=cpu * 1e6 / requests, rss_mib=rss / 1024,
+                    cpu_us=cpu * 1e6 / requests, rss_mib=rss / 1024, pss_mib=pss / 1024,
                     unexpected=requests - result["statusCodeDistribution"].get(str(expected), 0),
                     errors=sum(result.get("errorDistribution", {}).values()))
     finally:
@@ -231,6 +238,7 @@ def main():
     parser.add_argument("--laravel")
     parser.add_argument("--respond-before-cleanup", action="store_true")
     parser.add_argument("--compress", action="store_true")
+    parser.add_argument("--prefork", action="store_true")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     laravel = os.path.abspath(args.laravel) if args.laravel else None
@@ -243,7 +251,7 @@ def main():
         laravel_rows.install(laravel, laravel_rows.DEFAULT_ROWS)
 
     with tempfile.TemporaryDirectory(prefix="hamster-vs-frankenphp-") as directory:
-        hamster_configs = lh.configs(directory)
+        hamster_configs = lh.configs(directory, args.prefork)
         hamster_configs["compress_static"] = hamster_compress_config(directory)
         text_root(directory)
         caddy = frankenphp_configs(directory, laravel, args.compress)
@@ -252,7 +260,7 @@ def main():
         if laravel:
             hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini,
                                                                args.respond_before_cleanup,
-                                                               args.compress)
+                                                               args.compress, args.prefork)
             stub = os.path.join(laravel, "public", "frankenphp-worker.php")
             if os.path.exists(stub):
                 stub = None  # the application ships its own; leave it alone
@@ -322,13 +330,16 @@ def main():
                     median = runs[len(runs) // 2]
                     extra = ({"respond_before_cleanup": args.respond_before_cleanup}
                              if laravel_like and arm == "hamster" else {})
+                    if arm == "hamster" and group in ("worker", "laravel", "rows"):
+                        extra["prefork"] = args.prefork
                     if laravel_like:
                         extra["compress"] = args.compress
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)
                              for r in runs],
-                        **{k: median[k] for k in ("p50", "p95", "p99", "cpu_us", "rss_mib")},
+                        **{k: median[k] for k in ("p50", "p95", "p99", "cpu_us", "rss_mib",
+                                                          "pss_mib")},
                         unexpected=sum(r["unexpected"] for r in runs),
                         errors=sum(r["errors"] for r in runs))), flush=True)
         finally:
