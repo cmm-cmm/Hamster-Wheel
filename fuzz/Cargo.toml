@@ -53,3 +53,10 @@ path = "fuzz_targets/http2_connection.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "worker_stream"
+path = "fuzz_targets/worker_stream.rs"
+test = false
+doc = false
+bench = false
