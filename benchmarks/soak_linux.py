@@ -24,7 +24,17 @@ rotate, assigns request identifiers, compresses and adds headers on the static
 site, runs the worker pool with `prefork`, and serves `/fpm/` from a PHP-FPM
 pool over a Unix socket, with a fifth client (4 connections) on it.
 
-  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full]
+With `--proxy` the server also proxies `/app/` to two upstream groups members,
+each a separate Hamster static server on 127.0.0.1:8091 and 8092, with an
+active health check on `/health`; a sixth client (8 connections) runs on it.
+Every `--origin-restart-every` cycles the second origin is killed (SIGKILL)
+half-way through the cycle and started again, so failover, the health check
+taking it out and bringing it back, and pooled connections to a dead origin
+are all exercised. Requests in flight on the killed origin may fail; the
+proxy client's non-200 responses and errors are counted apart, per cycle,
+together with whether that cycle killed the origin.
+
+  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full] [--proxy]
 
 Build release first. Ports 8080, 8443 and 9090 must be free. Prints one JSON
 line per cycle and a summary line.
@@ -130,8 +140,79 @@ php_admin_value[display_errors] = 0
     return process, socket
 
 
-def config(directory, cert, key, php, full=None):
+ORIGIN_PORTS = (8091, 8092)
+
+
+def origin_site(directory):
+    """The two origins' document root: `/app/index.html` for the proxy client
+    and `/health` for the health check."""
+    root = os.path.join(directory, "origin")
+    os.makedirs(os.path.join(root, "app"), exist_ok=True)
+    fl.write(os.path.join(root, "app", "index.html"), "<!doctype html><p>origin</p>\n")
+    fl.write(os.path.join(root, "health"), "ok\n")
+    return root
+
+
+def start_origin(directory, binary, root, port):
+    path = fl.write(os.path.join(directory, f"origin_{port}.toml"), f"""[server]
+listen = "127.0.0.1:{port}"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "{root}"
+""")
+    process = subprocess.Popen([binary, "--config", path], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    lh.wait_for_port(port)
+    return process
+
+
+def proxy_location():
+    upstreams = ", ".join(f'"http://127.0.0.1:{port}"' for port in ORIGIN_PORTS)
+    return f"""
+[[hosts.locations]]
+path = "/app"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstreams = [{upstreams}]
+fail_timeout = 2
+
+[hosts.locations.proxy.health_check]
+path = "/health"
+interval = 1
+timeout = 1
+fails = 2
+passes = 2
+"""
+
+
+def proxy_counters():
+    """The proxy's failover, connect-failure, health-check-failure and down
+    counters from the admin metrics, summed over both members."""
+    with urllib.request.urlopen("http://127.0.0.1:9090/metrics", timeout=5) as response:
+        text = response.read().decode()
+    wanted = ("hamster_proxy_failovers_total", "hamster_proxy_connect_failures_total",
+              "hamster_proxy_upstream_failures_total", "hamster_proxy_safe_retries_total",
+              "hamster_proxy_health_check_failures_total", "hamster_proxy_upstream_down",
+              "hamster_proxy_upstream_unhealthy", "hamster_proxy_idle_connections")
+    counters = dict.fromkeys(wanted, 0)
+    for line in text.splitlines():
+        name = line.split("{", 1)[0].split(" ", 1)[0]
+        if name in counters and not line.startswith("#"):
+            counters[name] += int(float(line.rsplit(" ", 1)[1]))
+    return counters
+
+
+def config(directory, cert, key, php, full=None, proxy=False):
     server_extra, locations_extra, static_extra = full or ("", "", "")
+    if proxy:
+        locations_extra += proxy_location()
     prefork = "prefork = true\n" if full else ""
     text = f"""[server]
 listen = "127.0.0.1:8080"
@@ -254,6 +335,10 @@ def main():
                         help="add the production sections: file logs with rotation, request "
                              "ids, compression and headers, prefork, PHP-FPM over a Unix socket")
     parser.add_argument("--php-fpm", default="/usr/sbin/php-fpm8.3")
+    parser.add_argument("--proxy", action="store_true",
+                        help="add a proxy location over two Hamster origins with a health "
+                             "check, and kill and restart one origin now and then")
+    parser.add_argument("--origin-restart-every", type=int, default=3)
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as directory:
@@ -263,10 +348,18 @@ def main():
         if args.full:
             fpm, fpm_socket = start_fpm(directory, args.php_fpm)
             full = full_stack(directory, fpm_socket)
-        path = config(directory, cert, key, os.path.realpath(args.php), full)
+        origins = {}
+        if args.proxy:
+            origin_root = origin_site(directory)
+            for port in ORIGIN_PORTS:
+                origins[port] = start_origin(directory, args.bin, origin_root, port)
+        path = config(directory, cert, key, os.path.realpath(args.php), full, args.proxy)
         log = open(os.path.join(directory, "server.log"), "w")
         server = subprocess.Popen([args.bin, "--config", path], stdout=log, stderr=log)
         totals = dict(cycles=0, requests=0, non_200=0, errors=0, reloads=0)
+        if args.proxy:
+            totals.update(proxy_requests=0, proxy_non_200=0, proxy_errors=0,
+                          proxy_non_200_in_kill_cycles=0, origin_kills=0)
         samples = []
         try:
             for port in (8080, 8443, 9090):
@@ -291,7 +384,22 @@ def main():
                 }
                 if args.full:
                     clients["fpm"] = oha(args.oha, "http://127.0.0.1:8080/fpm/", args.cycle, 4)
+                kill_origin = args.proxy and cycle % args.origin_restart_every == 0
+                if args.proxy:
+                    clients["proxy"] = oha(args.oha, "http://127.0.0.1:8080/app/index.html",
+                                           args.cycle, 8)
+                if kill_origin:
+                    # Half-way through the cycle, so load is on both members.
+                    time.sleep(args.cycle / 2)
+                    victim = origins[ORIGIN_PORTS[1]]
+                    victim.kill()
+                    victim.wait(10)
+                    totals["origin_kills"] += 1
+                    time.sleep(min(5, args.cycle / 4))
+                    origins[ORIGIN_PORTS[1]] = start_origin(directory, args.bin, origin_root,
+                                                            ORIGIN_PORTS[1])
                 results = {name: summarize(process) for name, process in clients.items()}
+                proxy_result = results.pop("proxy", None)
                 if server.poll() is not None:
                     raise SystemExit(f"server exited with {server.returncode} in cycle {cycle}")
                 reloaded = cycle % args.reload_every == 0
@@ -309,6 +417,15 @@ def main():
                     workers=len(workers),
                     worker_rss_kib=sum(lh.rss_kib(pid) for pid in workers),
                     ready=ready(), reloaded=reloaded, clients=results)
+                if proxy_result is not None:
+                    proxy_result["origin_killed"] = kill_origin
+                    sample["proxy"] = proxy_result
+                    sample["proxy_counters"] = proxy_counters()
+                    totals["proxy_requests"] += proxy_result["requests"]
+                    totals["proxy_non_200"] += proxy_result["non_200"]
+                    totals["proxy_errors"] += sum(proxy_result["errors"].values())
+                    if kill_origin:
+                        totals["proxy_non_200_in_kill_cycles"] += proxy_result["non_200"]
                 samples.append(sample)
                 print(json.dumps(sample), flush=True)
                 totals["cycles"] = cycle
@@ -327,6 +444,9 @@ def main():
             if fpm is not None:
                 fpm.terminate()
                 fpm.wait(30)
+            for origin in origins.values():
+                origin.terminate()
+                origin.wait(30)
             log_files = [os.path.join(directory, "server.log")]
             if args.full:
                 logs = os.path.join(directory, "logs")

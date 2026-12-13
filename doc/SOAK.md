@@ -171,3 +171,94 @@ repeats one row, so these ratios say nothing about real pages.
   longer than an hour, as for the first run.
 - Rotation of the server log under load (it did not reach its size), and the
   redirect handler and `redirect_cleartext`, which the fixture does not use.
+
+# Linux, 2026-12-13: the full configuration plus a proxy with a killed origin
+
+The second run's configuration with `--proxy` added: a proxy location over two
+Hamster origins with an active health check, and one origin killed and
+restarted every third cycle. Raw data:
+[`soak.jsonl`](../benchmarks/results/soak_proxy_20261213/soak.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 60 --cycle 60 --oha /root/bin/oha --full --php-fpm /usr/sbin/php-fpm8.3 --proxy`
+
+- **Binary:** release build of `dev` at `4a16d17` (Merge #37), rustc 1.97.0.
+  The two origins run the same binary.
+- **Added to the second run's configuration:** `/app` is a `proxy` location
+  with `upstreams = ["http://127.0.0.1:8091", "http://127.0.0.1:8092"]`,
+  `fail_timeout = 2`, and a health check on `/health` every second (timeout
+  1 s, out after 2 failures, back after 2 passes). Each origin is a separate
+  Hamster process serving a static site with `/app/index.html` and `/health`.
+- **Six clients per 60-second cycle:** the five of the second run plus `proxy`
+  (8 connections to `/app/index.html`).
+- **Origin kills:** in every third cycle, 30 seconds in, the driver sends
+  `SIGKILL` to the origin on 8092, waits 5 seconds, and starts it again on
+  the same port.
+  The proxy client's results are kept apart from the other five, with a flag
+  for the cycles that killed the origin, and the proxy counters are read from
+  `/metrics` after each cycle.
+
+## Result
+
+FACT: 59 cycles in 60.2 minutes, 59,643,071 requests. The five clients of the
+second run got no response other than 200 and no client error (53,566,752
+requests). The proxy client got 25 responses other than 200 out of 6,076,319,
+all of them in the 19 cycles that killed an origin (0 to 3 per kill), and no
+client error. 11 configuration and certificate reloads, `/ready` answered 200
+after every cycle, and the server exited 0 on `SIGTERM`.
+
+| Client | Requests | req/s min / median / max | p99 ms min / median / max | Not 200 | Cut at deadline |
+|---|---:|---|---|---:|---:|
+| h1_static (compressed page) | 23,902,536 | 5,654 / 6,564 / 7,953 | 4.37 / 5.01 / 5.67 | 0 | 930 |
+| h1_churn | 4,006,264 | 956 / 1,106 / 1,308 | 5.87 / 6.81 / 7.58 | 0 | 233 |
+| h2_static | 17,430,572 | 4,115 / 4,794 / 5,770 | 6.11 / 7.28 / 8.12 | 0 | 943 |
+| worker (prefork) | 5,161,734 | 1,219 / 1,416 / 1,721 | 9.18 / 10.78 / 12.20 | 0 | 462 |
+| fpm (PHP-FPM, Unix socket) | 3,065,646 | 722 / 842 / 1,024 | 7.52 / 8.80 / 10.04 | 0 | 232 |
+| proxy (two origins) | 6,076,319 | 1,437 / 1,666 / 2,035 | 7.53 / 8.83 / 10.09 | 25 | 454 |
+
+| Server | First cycle | Min | Median | Max | Last cycle |
+|---|---:|---:|---:|---:|---:|
+| RSS (KiB) | 20,268 | 18,928 | 20,164 | 21,292 | 19,072 |
+| Open descriptors | 35 | 31 | 37 | 41 | 40 |
+| Threads | 7 | 7 | 8 | 8 | 8 |
+| PHP worker processes (4 + prefork parent) | 5 | 5 | 5 | 5 | 5 |
+| PHP worker RSS total (KiB) | 615,580 | 615,020 | 615,080 | 615,980 | 615,080 |
+
+Proxy counters at the end, summed over both members:
+`failovers_total` 50, `connect_failures_total` 50, `upstream_failures_total`
+25, `safe_retries_total` 23, `health_check_failures_total` 95,
+`upstream_down` 0, `upstream_unhealthy` 0.
+
+- **The 25 failed proxy responses** match `upstream_failures_total` (25): each
+  is a request Hamster had already written to the origin when it was killed,
+  so no response head came back. Hamster retries a request only when Hyper
+  hands it back unsent (`safe_retries_total`, 23 here, all of which then
+  succeeded), and never replays one the upstream may have started, whatever
+  its method; a test in `src/proxy/tests.rs` holds that. The 50 connect
+  failures each failed over to the other member, and the health check took
+  the dead origin out and put it back each time (both gauges are 0 at the
+  end, with the origin running again).
+- **Proxy rate** during the kill cycles (median 1,691 req/s, p99 8.72 ms) is
+  not below the other cycles (1,655 req/s, 8.86 ms): one origin carries the
+  load for those 5 seconds without a visible drop at this load.
+- **Memory:** RSS stayed between 18.5 and 20.8 MiB; the median of the last ten
+  cycles (20,278 KiB) is below that of the first ten (20,880 KiB). About
+  1 MiB above the second run, for the proxy's pool and its location.
+- **Descriptors** moved between 31 and 41 with the proxy's idle upstream
+  connections (9 at the end) and did not grow over the hour.
+- **Logs:** 178 server log lines: 70 `failed to serve connection ... :8443`
+  (HTTP/2 clients cut at their deadline, as in the second run), 22 reload,
+  24 certificate and 4 worker lines. INFERENCE: the other 58 are the proxy's
+  reports of the killed origin (a failed exchange, the health check taking it
+  out, the health check putting it back, about three per kill); the driver
+  keeps only the last five lines, which show these three kinds.
+
+## Not covered by this run
+
+- An origin that hangs instead of dying, slow upstream responses, and request
+  bodies through the proxy.
+- Replaying idempotent requests that an upstream may have started. nginx
+  does this by default (`proxy_next_upstream error`); Hamster does not, so a
+  killed origin costs the requests it had in hand.
+- Everything the second run did not cover.
