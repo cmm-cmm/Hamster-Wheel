@@ -42,7 +42,15 @@ use crate::{
     transport::ConnectionInfo,
 };
 
+/// Default `php.max_request_body`: the largest HTTP request body handed to a
+/// worker. A larger one is answered `413` before the worker sees it.
 pub const MAX_REQUEST_BODY: usize = 1024 * 1024;
+/// Largest configurable `php.max_request_body`. The whole request travels in
+/// one 8 MiB protocol frame, and its head can take up to the 1 MiB of
+/// `server.http1_max_buffer_size`; 6 MiB leaves that room with margin.
+pub const MAX_CONFIGURABLE_REQUEST_BODY: usize = 6 * 1024 * 1024;
+/// Smallest configurable `php.max_request_body`.
+pub const MIN_CONFIGURABLE_REQUEST_BODY: usize = 1024;
 pub const MAX_WORKERS: usize = 64;
 pub const MAX_QUEUE_CAPACITY: usize = 128;
 
@@ -156,6 +164,9 @@ pub struct PhpWorkerConfig {
     /// A response larger than one frame arrives in parts; a worker that goes
     /// past this ceiling fails its request and is replaced.
     pub max_response_size: usize,
+    /// Largest HTTP request body, in bytes, handed to a worker
+    /// (`php.max_request_body`); a larger one is `413`.
+    pub max_request_body: usize,
     /// Boots the application once and forks the workers from that process
     /// (`php.prefork`, Linux only). See `php_prefork`.
     pub prefork: bool,
@@ -173,6 +184,7 @@ impl Default for PhpWorkerConfig {
             env: BTreeMap::new(),
             respond_before_cleanup: false,
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
+            max_request_body: MAX_REQUEST_BODY,
             prefork: false,
         }
     }
@@ -206,6 +218,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("env", &RedactedEnv(&self.env))
             .field("respond_before_cleanup", &self.respond_before_cleanup)
             .field("max_response_size", &self.max_response_size)
+            .field("max_request_body", &self.max_request_body)
             .field("prefork", &self.prefork)
             .finish()
     }
@@ -1871,6 +1884,11 @@ impl PhpWorkerPool {
         self.shared.config.worker.max_response_size
     }
 
+    /// Largest HTTP request body handed to a worker (`php.max_request_body`).
+    pub fn max_request_body(&self) -> usize {
+        self.shared.config.worker.max_request_body
+    }
+
     pub fn respond_before_cleanup(&self) -> bool {
         self.shared.config.worker.respond_before_cleanup
     }
@@ -2128,6 +2146,7 @@ impl PhpWorkerPool {
             connection,
             body_read_timeout,
             &self.shared.config.body_budget,
+            self.shared.config.worker.max_request_body,
         )
         .await
         {
@@ -2177,7 +2196,15 @@ impl PhpWorkerPool {
         budget: &Arc<BodyBudget>,
         hold: Option<Duration>,
     ) -> HandlerResponse {
-        match http_request(request, connection, body_read_timeout, budget).await {
+        match http_request(
+            request,
+            connection,
+            body_read_timeout,
+            budget,
+            MAX_REQUEST_BODY,
+        )
+        .await
+        {
             Ok(admitted) => {
                 let response = Response::new(ResponseBody::buffered(bytes::Bytes::from(
                     admitted.request.body,
@@ -3807,6 +3834,7 @@ async fn http_request(
     connection: ConnectionInfo,
     body_read_timeout: Duration,
     budget: &Arc<BodyBudget>,
+    limit: usize,
 ) -> Result<AdmittedRequest, HttpRequestError> {
     let (parts, mut body) = request.into_parts();
     let http_version = match parts.version {
@@ -3819,7 +3847,7 @@ async fn http_request(
         return Err(HttpRequestError::TooManyHeaders);
     }
     let declared = body.size_hint().lower();
-    if declared > MAX_REQUEST_BODY as u64 {
+    if declared > limit as u64 {
         return Err(HttpRequestError::TooLarge);
     }
     // A request with no body touches neither the allocator nor the budget.
@@ -3841,7 +3869,7 @@ async fn http_request(
 
     let bytes = match timeout(
         body_read_timeout,
-        read_http_body(&mut body, declared, &mut reservation),
+        read_http_body(&mut body, declared, limit, &mut reservation),
     )
     .await
     {
@@ -3863,6 +3891,7 @@ async fn http_request(
 async fn read_http_body(
     body: &mut Incoming,
     declared: usize,
+    limit: usize,
     reservation: &mut BodyReservation,
 ) -> Result<Vec<u8>, HttpRequestError> {
     // Bounded by the declared length, so a false declaration cannot make the
@@ -3874,7 +3903,7 @@ async fn read_http_body(
             continue;
         };
         let needed = bytes.len().saturating_add(data.len());
-        if needed > MAX_REQUEST_BODY {
+        if needed > limit {
             return Err(HttpRequestError::TooLarge);
         }
         if needed > bytes.capacity() {
@@ -3882,8 +3911,8 @@ async fn read_http_body(
             // does not consult the budget on every frame, and capped at the
             // per-request limit. `needed` is already inside that cap.
             let mut target = bytes.capacity().saturating_mul(2).max(BODY_GROWTH_FLOOR);
-            if target > MAX_REQUEST_BODY {
-                target = MAX_REQUEST_BODY;
+            if target > limit {
+                target = limit;
             }
             let target = target.max(needed);
             // Reserve, then allocate. The other order would let the process
@@ -4165,6 +4194,7 @@ mod tests {
             ]),
             respond_before_cleanup: false,
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
+            max_request_body: MAX_REQUEST_BODY,
             prefork: false,
         };
 

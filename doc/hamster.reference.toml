@@ -194,6 +194,7 @@ max_requests = 10000          # recycle a worker after this many; absent: never
 max_worker_age = 3600         # recycle a worker after this many seconds; absent: never
 respond_before_cleanup = false  # needs a worker script that supports it
 max_response_size = 536870912   # bytes, 8 MiB-4 GiB
+max_request_body = 1048576       # bytes, 1 KiB-6 MiB; larger bodies get 413
 prefork = false               # Linux only: boot once, fork workers (needs pcntl)
 
 [hosts.locations.php.env]

@@ -4836,3 +4836,76 @@ async fn a_script_that_cannot_fork_its_workers_fails_the_pool_at_start() {
     assert!(diagnostic.contains("hamster_ready()"), "{diagnostic}");
     assert!(runtime.php_worker().unwrap().pids().is_empty());
 }
+
+fn php_runtime_with_body_limit(max_request_body: usize, script: &Path) -> config::RuntimeConfig {
+    let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
+    assert!(
+        executable.is_file(),
+        "PHP integration test requires repository {PHP_RELATIVE_PATH}"
+    );
+    let source = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\nbody_read_timeout = 10\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = 1\nmax_request_body = {max_request_body}\n",
+        toml_literal(&executable),
+        toml_literal(script)
+    );
+    config::compile_str(&source, Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("PHP body limit config should compile")
+}
+
+/// `php.max_request_body` moves the 413 boundary both ways: a raised limit
+/// carries bodies the fixed 1 MiB refused, a lowered one refuses what 1 MiB
+/// allowed, and the worker never sees a refused body.
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn the_configured_body_limit_sets_where_413_starts() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    // Refused bodies are declared and never sent, the way curl waits for
+    // 100-continue on a large upload, so the 413 is read rather than reset.
+    let declared_only = |length: usize| {
+        format!(
+            "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+    };
+
+    let raised = 4 * 1024 * 1024;
+    let server =
+        TestServer::start_runtime(Arc::new(php_runtime_with_body_limit(raised, &script))).await;
+    let body: Vec<u8> = (0..raised).map(|index| (index % 251) as u8).collect();
+    let accepted = request_at(server.address, &post_request("/echo", &body)).await;
+    assert!(
+        accepted.starts_with(b"HTTP/1.1 201 "),
+        "a body at the raised limit should reach PHP, got {:?}",
+        String::from_utf8_lossy(&accepted[..accepted.len().min(64)])
+    );
+    let (_, echoed) = split_response(&accepted);
+    assert_eq!(
+        echoed,
+        &body[..],
+        "the whole body crosses the protocol intact"
+    );
+    let refused = request_at(server.address, &declared_only(raised + 1)).await;
+    assert!(
+        refused.starts_with(b"HTTP/1.1 413 "),
+        "one byte over the raised limit is 413, got {:?}",
+        String::from_utf8_lossy(&refused[..refused.len().min(64)])
+    );
+    server.stop().await;
+
+    let lowered = 2048;
+    let server =
+        TestServer::start_runtime(Arc::new(php_runtime_with_body_limit(lowered, &script))).await;
+    let accepted = request_at(server.address, &post_request("/echo", &[b'a'; 2048])).await;
+    assert!(
+        accepted.starts_with(b"HTTP/1.1 201 "),
+        "a body at the lowered limit is served, got {:?}",
+        String::from_utf8_lossy(&accepted[..accepted.len().min(64)])
+    );
+    let refused = request_at(server.address, &declared_only(lowered + 1)).await;
+    assert!(
+        refused.starts_with(b"HTTP/1.1 413 "),
+        "one byte over the lowered limit is 413, got {:?}",
+        String::from_utf8_lossy(&refused[..refused.len().min(64)])
+    );
+    server.stop().await;
+}

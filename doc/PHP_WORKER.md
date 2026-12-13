@@ -171,7 +171,8 @@ stdin/stdout, request IDs, protocol state, shutdown, kill, and reap operations.
 There is no global worker mutex and no task shares a process. One worker still
 executes at most one request at a time; concurrency comes only from multiple PHP
 processes. Protocol v1 and the 8 MiB frame, 1 MiB request body, and 128-header
-limits remain byte-for-byte unchanged.
+limits remain byte-for-byte unchanged (since 2026-12-13 the body limit is
+`php.max_request_body`, default 1 MiB, at most 6 MiB).
 
 Admission uses bounded `mpsc::channel(queue_capacity)` and non-blocking
 `try_send`. A full or closed queue returns 503 immediately. Accepted jobs are
@@ -502,7 +503,8 @@ FrankenPHP's Octane worker orders the same steps. The worker library helpers are
 The complete request is buffered in one frame, and the complete response in one
 frame or, above 8 MiB, in parts passed on to the client as they arrive. Header order and
 duplicates are preserved, and values and bodies are binary-safe. The prototype
-accepts at most 128 headers and a 1 MiB HTTP request body. There is no
+accepts at most 128 headers and an HTTP request body of `php.max_request_body`
+(default 1 MiB, at most 6 MiB). There is no
 streaming, multiplexing, or compression in the protocol.
 
 ### Forked workers (Linux, opt-in)
@@ -702,8 +704,10 @@ the valid frame.
 
 What the worker does not do:
 
-- Request bodies are capped at the protocol's 1 MiB, uploads included. A larger
-  upload is `413` before the worker sees it.
+- Request bodies are capped at `php.max_request_body` (default 1 MiB, at most
+  6 MiB), uploads included. A larger upload is `413` before the worker sees
+  it. Larger uploads belong on a `fastcgi` location, which streams the
+  body with no Hamster size limit (`doc/FASTCGI_V1.md`).
 - Userland globals/statics, runtime listeners and macros remain process state.
   Request-sensitive data must use scoped bindings or an explicit compatible
   Octane lifecycle hook.

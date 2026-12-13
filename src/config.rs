@@ -406,6 +406,8 @@ struct RawPhpWorker {
     /// Ceiling on one response, in bytes. A response larger than one protocol
     /// frame arrives in parts; this bounds what Hamster will collect.
     max_response_size: Option<u64>,
+    /// Largest HTTP request body handed to the worker; larger is `413`.
+    max_request_body: Option<u64>,
     /// Boots the application once and forks the workers from that process,
     /// so they share its memory. Linux only; see `doc/PHP_WORKER.md`.
     #[serde(default)]
@@ -1163,6 +1165,7 @@ enum ValidatedHandler {
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
+        max_request_body: usize,
         prefork: bool,
     },
     Proxy {
@@ -1649,6 +1652,34 @@ pub(crate) fn validate_raw(
                             )));
                         }
                     };
+                    let max_request_body = match php.max_request_body {
+                        None => crate::php_worker::MAX_REQUEST_BODY,
+                        Some(size)
+                            if (crate::php_worker::MIN_CONFIGURABLE_REQUEST_BODY as u64
+                                ..=crate::php_worker::MAX_CONFIGURABLE_REQUEST_BODY as u64)
+                                .contains(&size) =>
+                        {
+                            // Within 6 MiB, so it fits every platform.
+                            size as usize
+                        }
+                        Some(_) => {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_request_body must be between {} and {} bytes",
+                                crate::php_worker::MIN_CONFIGURABLE_REQUEST_BODY,
+                                crate::php_worker::MAX_CONFIGURABLE_REQUEST_BODY
+                            )));
+                        }
+                    };
+                    // A body is charged to the memory budget before it is read,
+                    // so one larger than the whole budget could never be admitted.
+                    if http_limits.max_body_memory != 0
+                        && max_request_body > http_limits.max_body_memory
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.max_request_body {max_request_body} is larger than server.max_body_memory {}",
+                            http_limits.max_body_memory
+                        )));
+                    }
                     for (name, value) in &php.env {
                         if value.contains('\0') {
                             return Err(ConfigError::Validation(format!(
@@ -1673,6 +1704,7 @@ pub(crate) fn validate_raw(
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
+                        max_request_body,
                         prefork: php.prefork,
                     }
                 }
@@ -2297,6 +2329,7 @@ pub(crate) fn compile_validated_from(
                     env,
                     respond_before_cleanup,
                     max_response_size,
+                    max_request_body,
                     prefork,
                 } => {
                     let executable = canonical_file(
@@ -2319,7 +2352,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{prefork}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2341,6 +2374,7 @@ pub(crate) fn compile_validated_from(
                                 env,
                                 respond_before_cleanup,
                                 max_response_size,
+                                max_request_body,
                                 prefork,
                             },
                             label,

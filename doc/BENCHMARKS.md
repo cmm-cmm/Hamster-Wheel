@@ -3522,3 +3522,115 @@ the same within noise, so the default stays the cache; tickets matter when
 clients spread over several processes or machines behind one name.
 
 Options and their semantics: `doc/TLS_OPTIONS.md`.
+
+## Every cell against FrankenPHP, and where Laravel's time goes (Linux, 2026-12-13)
+
+Host: 4 vCPU Xeon 2.10 GHz VM, runs vary by about 10%. Release build of dev
+at 5cbc1ad. Commands, run one after another with nothing else on the host:
+`benchmarks/frankenphp_linux.py --frankenphp frankenphp-1.14.1 --oha oha --fpm /usr/sbin/php-fpm8.3 static worker classic compress`,
+then `... --frankenphp frankenphp-1.12.0 --respond-before-cleanup laravel`
+(Laravel needs 1.12, see the Laravel sections above), then
+`benchmarks/tls_linux.py`. Each cell runs both servers three times in the
+order H F F H H F; the median is shown. CPU is the whole process tree, PHP
+workers and PHP-FPM included, per request. Rows:
+`benchmarks/results/full_linux_20261213/`.
+
+| Cell | Hamster rps | FrankenPHP rps | Ratio | CPU per request, H / F | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| static 22 B C1 | 17,347 | 8,425 | 2.06 | 33 / 142 µs | 4.30 |
+| static 22 B C32 | 94,056 | 48,408 | 1.94 | 25 / 59 µs | 2.34 |
+| worker hello W1 C1 | 9,995 | 4,958 | 2.02 | 72 / 248 µs | 3.46 |
+| worker json W1 C1 | 9,875 | 5,082 | 1.94 | 74 / 241 µs | 3.28 |
+| worker echo 12 B W1 C1 | 8,537 | 4,507 | 1.89 | 110 / 252 µs | 2.29 |
+| worker hello W4 C4 | 25,869 | 14,966 | 1.73 | 74 / 160 µs | 2.17 |
+| worker hello W4 C32 | 42,766 | 19,325 | 2.21 | 60 / 129 µs | 2.13 |
+| classic hello 4 C1 (PHP-FPM) | 8,580 | 4,725 | 1.82 | 92 / 262 µs | 2.85 |
+| classic json 4 C16 (PHP-FPM) | 23,120 | 16,370 | 1.41 | 94 / 155 µs | 1.65 |
+| compress 32 KiB zstd C1 | 2,709 | 1,181 | 2.29 | 279 / 911 µs | 3.27 |
+| compress 32 KiB zstd C32 | 13,431 | 7,499 | 1.79 | 256 / 468 µs | 1.82 |
+| HTTPS static h1 C1 | 16,260 | 7,632 | 2.13 | 35 / 159 µs | 4.49 |
+| HTTPS static h1 C32 | 83,505 | 43,778 | 1.91 | 28 / 64 µs | 2.30 |
+| HTTPS static h2 1x1 | 12,723 | 3,449 | 3.69 | 46 / 370 µs | 7.97 |
+| HTTPS static h2 4x8 | 62,071 | 20,627 | 3.01 | 38 / 140 µs | 3.64 |
+| HTTPS static h2 1x32 | 39,846 | 14,563 | 2.74 | 47 / 166 µs | 3.57 |
+| HTTPS worker h2 4x8 | 34,516 | 13,479 | 2.56 | 73 / 182 µs | 2.48 |
+| Laravel /login W4 C1 | 678 | 606 | 1.12 | 1,483 / 1,723 µs | 1.16 |
+| Laravel /login W4 C16 | 2,647 | 2,318 | 1.14 | 1,350 / 1,606 µs | 1.19 |
+| Laravel welcome W4 C1 | 508 | 510 | 1.00 | 1,965 / 2,115 µs | 1.08 |
+| Laravel welcome W4 C16 | 2,067 | 1,791 | 1.15 | 1,738 / 2,032 µs | 1.17 |
+
+FACT: no cell had an error or an unexpected status. FACT: classic json C16
+was 1.69-1.78x against FrankenPHP 1.12 earlier today and is 1.41x against
+1.14.1, whose classic mode is faster (16,370 against 10,571-13,326 rps); Hamster
+still uses 1.65x less CPU there.
+
+### Memory: the test PHP binary, not the pool
+
+FACT: in the run above each Hamster PHP worker held about 145 MiB (worker W4:
+578 MiB PSS against FrankenPHP's 109). The PHP used, `php/8.5/php`, runs
+FrankenPHP 1.12.0's static binary as `php-cli`, and that binary is packed with
+UPX: `/proc/PID/smaps` of an idle `php-cli` shows 115 MiB anonymous memory and
+30 MiB in `/memfd:upx`, all private, so nothing is shared between workers.
+The host's PHP 8.3.6 CLI idles at 31 MiB RSS of which 7.5 MiB is private.
+The worker group run again with `php/8.5/php` pointing at it
+(`worker_php83.jsonl`):
+
+| Cell | Hamster rps | FrankenPHP rps | Ratio | PSS, H / F |
+| --- | ---: | ---: | ---: | ---: |
+| worker hello W1 C1 | 9,563 | 4,721 | 2.03 | 35 / 103 MiB |
+| worker echo 12 B W1 C1 | 8,231 | 4,243 | 1.94 | 35 / 102 MiB |
+| worker hello W4 C4 | 27,754 | 15,243 | 1.82 | 59 / 109 MiB |
+| worker hello W4 C32 | 42,670 | 19,365 | 2.20 | 60 / 111 MiB |
+
+With the same PHP 8.3 the four Laravel workers took 173-198 MiB PSS against
+FrankenPHP's 207-248 (`laravel_83.jsonl`). INFERENCE: with a PHP that is not
+self-unpacking, a Hamster pool uses about half FrankenPHP's memory for small
+workers and less for Laravel; `php.prefork` shares the booted application on
+top of that.
+
+### Where a Laravel request's time goes
+
+Scripts: `benchmarks/laravel_profile/` (run with
+`APP_ENV=production APP_DEBUG=false SESSION_DRIVER=array CACHE_STORE=array LOG_CHANNEL=stderr`
+and `PHPRC` at its `php.ini`). App: the Laravel 12 + Octane test app,
+PHP 8.5.3 ZTS, opcache on, one process, 2,000 requests after warm-up.
+
+FACT, CPU per request inside PHP for `/login`:
+
+| Part | µs |
+| --- | ---: |
+| Octane `Worker::handle` in total | 834 |
+| of which `RequestReceived` listeners (Octane's per-request isolation) | 207 |
+| of which the HTTP kernel's `handle` | 487 |
+| of which `terminate` | 113 |
+| The bare kernel on a booted app, no Octane isolation | 457 |
+
+The welcome page: 1,196 µs through Octane, 717 µs bare. Calling the
+listeners directly costs 144 µs, so the event dispatcher adds about 60 µs.
+Under load (C16, `/proc` per process) the Hamster server process spends
+about 145 µs per request and its four PHP workers about 1,200 µs; inside the
+worker, Hamster's adapter (decode, response build, flush) takes about 95 µs.
+FrankenPHP's whole tree spends 1,606 µs.
+
+What was tried, Hamster against FrankenPHP 1.12.0, rps ratio for
+`/login C1`, `/login C16`, `welcome C1`, `welcome C16`:
+
+| Variant | Ratios | Rows |
+| --- | --- | --- |
+| PHP 8.5.3 ZTS, defaults | 1.18, 1.05, 0.98, 1.08 | `laravel_base.jsonl` |
+| PHP 8.3.6 NTS for Hamster | 1.04, 1.10, 0.97, 1.18 | `laravel_83.jsonl` |
+| JIT (tracing, 128 MiB) on both | 1.05, 1.06, 0.96, 1.10 | `laravel_jit.jsonl` |
+| JIT on both, respond before cleanup | 1.08, 1.14, 1.00, 1.13 | `laravel_jit-rbc.jsonl` |
+| A fork per request from the booted app | 6.8 ms per request, dropped | `forkreq.php` |
+
+INFERENCE: both servers run the same Octane code, and PHP is about 90% of
+the CPU of a Laravel request on either. Even if Hamster's own share were
+zero, FrankenPHP's 1,606 µs against PHP's 1,200 µs caps the gain at about
+1.3x on this host. Embedding PHP in the Hamster process would remove at
+most the 145 + 95 µs above, about 1.45x, and is a large project. The one
+bigger lever is Octane's isolation (about 400 µs of the 834), which keeps
+one request's state from leaking into the next; replacing it with something
+cheaper trades safety for speed and is not done. A direct call of the
+listeners in place of the dispatcher would save about 60 µs (4-5%) but
+depends on Octane's internals. The 1M-rows page measured earlier is
+the same story: PHP and the database take the 6-8 s, the servers tie.

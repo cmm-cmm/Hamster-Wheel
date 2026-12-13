@@ -30,6 +30,9 @@ workers share pages, so only PSS adds up to what the tree holds.
 --fpm names a php-fpm binary: Hamster's classic cells then run through a
 PHP-FPM pool of four static workers on a Unix domain socket instead of
 `php-cgi` with PHP_FCGI_CHILDREN=4; classic rows record the backend.
+--jit turns on PHP's tracing JIT for both servers in the Laravel cells.
+--php names the PHP CLI Hamster's Laravel pool runs (default php/8.5/php);
+FrankenPHP always runs the PHP it embeds. Laravel rows record both settings.
 --compress turns on the same request-time compression for both servers in the
 Laravel cells and sends the same Accept-Encoding; Laravel rows record it.
 The rows group runs laravel_rows.py on the application first and measures
@@ -115,6 +118,11 @@ opcache.enable = 1
 opcache.enable_cli = 1
 """
 
+# --jit: the same tracing JIT for both servers in the Laravel cells.
+JIT_INI = """opcache.jit = tracing
+opcache.jit_buffer_size = 128M
+"""
+
 
 def write(path, text):
     with open(path, "w") as handle:
@@ -178,14 +186,14 @@ def hamster_compress_config(directory):
 
 
 def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, compress,
-                           prefork=False):
+                           prefork=False, php=f"{REPO}/php/8.5/php"):
     env = "".join(f'{k} = "{v}"\n' for k, v in LARAVEL_ENV.items())
     early = "true" if respond_before_cleanup else "false"
     encodings = 'compress = ["zstd", "br", "gzip"]\n' if compress else ""
     return write(os.path.join(directory, "laravel.toml"),
                  '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\n'
                  'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "php_worker"\n'
-                 f'{encodings}[hosts.locations.php]\nexecutable = "{REPO}/php/8.5/php"\n'
+                 f'{encodings}[hosts.locations.php]\nexecutable = "{php}"\n'
                  f'script = "{REPO}/fixtures/php-worker/laravel_worker.php"\nworkers = 4\n'
                  f'queue_capacity = 64\nrequest_timeout = 120\n'
                  f'respond_before_cleanup = {early}\n'
@@ -276,6 +284,8 @@ def main():
     parser.add_argument("--compress", action="store_true")
     parser.add_argument("--prefork", action="store_true")
     parser.add_argument("--fpm")
+    parser.add_argument("--jit", action="store_true")
+    parser.add_argument("--php", default=f"{REPO}/php/8.5/php")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     laravel = os.path.abspath(args.laravel) if args.laravel else None
@@ -298,12 +308,13 @@ def main():
             hamster_configs["fcgi"] = write(os.path.join(directory, "fcgi_fpm.toml"), text)
         text_root(directory)
         caddy = frankenphp_configs(directory, laravel, args.compress)
-        php_ini = write(os.path.join(directory, "php.ini"), PHP_INI)
+        php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
         if laravel:
             hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini,
                                                                args.respond_before_cleanup,
-                                                               args.compress, args.prefork)
+                                                               args.compress, args.prefork,
+                                                               os.path.abspath(args.php))
             stub = os.path.join(laravel, "public", "frankenphp-worker.php")
             if os.path.exists(stub):
                 stub = None  # the application ships its own; leave it alone
@@ -377,6 +388,9 @@ def main():
                         extra["prefork"] = args.prefork
                     if laravel_like:
                         extra["compress"] = args.compress
+                        extra["jit"] = args.jit
+                        if arm == "hamster":
+                            extra["php"] = os.path.realpath(args.php)
                     if arm == "hamster" and group == "classic":
                         extra["backend"] = "php-fpm unix" if fpm else "php-cgi tcp"
                     print(json.dumps(dict(
