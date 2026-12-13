@@ -134,7 +134,8 @@ Everything else is read from snapshots the subsystems already keep for
   `hamster_php_pool_execution_timeouts_total{pool}`;
 - `hamster_proxy_*{upstream}` — active exchanges, idle connections, opened and
   reused connections, safe retries, connect failures, upstream timeouts and
-  failures, WebSocket upgrades;
+  failures, WebSocket upgrades, failovers (`hamster_proxy_failovers_total`) and
+  whether the member is skipped right now (`hamster_proxy_upstream_down`, 0 or 1);
 - `hamster_fastcgi_*{endpoint}` — active exchanges, scripts, static files,
   connect failures, busy refusals, timeouts, backend failures;
 - `hamster_tls_certificate_expiry_days{field}` and the handshake outcome

@@ -10,8 +10,9 @@ do. Measurements are in
 
 ## Scope
 
-A `proxy` location forwards every request it receives to one HTTP/1.1
-upstream endpoint and streams the response back.
+A `proxy` location forwards every request it receives to an HTTP/1.1
+upstream endpoint and streams the response back. A location may list up to 16
+endpoints instead of one; see "Several upstreams" below.
 
 ```toml
 [[hosts.locations]]
@@ -43,12 +44,51 @@ is no re-resolution.
 The request path is forwarded unchanged: a location at `/api` sends
 `/api/users?page=2` upstream as `/api/users?page=2`.
 
+## Several upstreams
+
+```toml
+[hosts.locations.proxy]
+upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]
+fail_timeout = 10   # seconds, 1-3600; only with upstreams
+```
+
+`upstreams` replaces `upstream`; setting both, or neither, is a configuration
+error. Each entry follows the same rules as `upstream`, the list holds 1 to 16
+entries, and the same host and port may not appear twice (case-insensitive).
+Every other key (timeouts, `max_idle`, `preserve_host`, `websocket`) applies to
+each member, and each member keeps its own connection pool and counters.
+
+- **Round robin.** Each request starts at the next member in turn.
+- **Failover on connect failure only.** When opening a connection to a member
+  is refused, resets or times out, nothing has been sent, so the request moves
+  to the next member. This is the same at-most-once rule as the unsent retry:
+  a failure after any request byte may have reached the upstream is never
+  moved, and still answers 502 or 504.
+- **Skipping.** A member whose connect failed is skipped for `fail_timeout`
+  seconds (default 10), then tried again by the next request that reaches it.
+  A successful connect clears the mark at once. With a single member nothing
+  is ever marked down.
+- **All down.** When every member is marked down, each is still tried once per
+  request, so the location recovers as soon as any member answers. Only when
+  every member fails does the request get the usual 502 or 504.
+- **Host.** With `preserve_host = false`, a moved request carries the `Host`
+  of the member that actually serves it.
+- **WebSocket.** A handshake fails over the same way, before anything is sent.
+- **Labels.** Members are labelled `<host><path>[<index>]` in the startup line,
+  logs and metrics. A one-entry list keeps the plain `<host><path>` label.
+- **Reload.** A member's settings follow the usual reload rules. Adding,
+  removing or reordering members needs a restart.
+
+There is no active health check: a member is judged only by real connects.
+
 ## Architecture
 
-The handler is a concrete enum variant, `Handler::Proxy { upstream:
-Arc<Upstream> }`. Each location compiles to its own `Upstream`, which owns the
-resolved address, the timeouts, an idle-connection stack and its counters. There
-is no backend trait, registry, load balancer or generic client abstraction, and
+The handler is a concrete enum variant, `Handler::Proxy { upstreams:
+Arc<UpstreamGroup> }`. Each location compiles to a group of one to 16
+`Upstream`s; each owns the resolved address, the timeouts, an idle-connection
+stack and its counters. The group adds only a round-robin counter and a
+per-member "down until" timestamp, both atomics. There is no backend trait,
+registry or generic client abstraction, and
 no global lock: the idle stack is a `std::sync::Mutex<VecDeque>` whose critical
 sections are a single push or pop and never contain network I/O.
 
@@ -410,7 +450,8 @@ It is recorded as the most promising lever, with too little evidence to ship.
 
 `Upstream::snapshot()` returns `active_exchanges`, `idle_connections`,
 `connections_opened`, `connections_reused`, `safe_retries`, `connect_failures`,
-`upstream_timeouts` and `upstream_failures`.
+`upstream_timeouts`, `upstream_failures`, `failovers` (requests moved away
+from this member after its connect failed) and `down` (skipped right now).
 `connections_reused` counts successful idle checkouts, including one that
 subsequently fails before the request is sent. Failures are reported on
 standard error with the upstream's label and address, at most once per 60 s per
@@ -455,7 +496,7 @@ does not erase them:
   probe, and every scheduler interleaving close to response EOF, driver failure,
   and shutdown.
 - **Future features:** upstream TLS, HTTP/2, HTTP/3, protocol upgrades other
-  than WebSocket, CONNECT, load balancing, multiple upstream endpoints, health checks, and
+  than WebSocket, CONNECT, weighted or least-connection balancing, active health checks, and
   DNS re-resolution.
 
 Checkpoint hygiene: HEAD `a7a31b45448d2d4aa324980965c834c7166aa5bb`
@@ -479,8 +520,9 @@ Windows (119 library tests, 24 configuration tests, and the remaining default
 integration tests; environment-dependent ignored tests were not run). Native
 Linux remains NOT VERIFIED.
 
-Deliberately not in v1: upstream TLS, more than one endpoint per location, load
-balancing, health checks, circuit breaking, retry of possibly-started requests,
+Deliberately not in v1 (more than one endpoint per location and round-robin
+balancing were added later, in "Several upstreams"): upstream TLS, active health
+checks, circuit breaking, retry of possibly-started requests,
 WebSocket and any `Upgrade`/`CONNECT` tunnelling, HTTP/2 and HTTP/3 on either
 side, caching, compression, trusted-proxy chains, `Forwarded`/`Via`
 generation, DNS re-resolution, Unix sockets and named pipes, path-prefix

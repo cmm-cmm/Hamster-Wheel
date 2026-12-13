@@ -23,7 +23,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{ProxyConfig, Upstream, UpstreamSnapshot};
+use super::{ProxyConfig, Upstream, UpstreamGroup, UpstreamSnapshot};
 use crate::{
     config::HttpLimits,
     router::{Handler, HostRouter, LocationRouter, VirtualHost},
@@ -106,15 +106,24 @@ impl Proxy {
     }
 
     async fn start_hosts(hosts: Vec<(&str, Arc<Upstream>)>, limits: HttpLimits) -> Self {
+        let hosts = hosts
+            .into_iter()
+            .map(|(name, upstream)| (name, Handler::proxy(upstream)))
+            .collect();
+        Self::start_handlers(hosts, limits).await
+    }
+
+    async fn start_group(group: Arc<UpstreamGroup>) -> Self {
+        Self::start_handlers(vec![("127.0.0.1", Handler::proxy_group(group))], limits()).await
+    }
+
+    async fn start_handlers(hosts: Vec<(&str, Handler)>, limits: HttpLimits) -> Self {
         let virtual_hosts = hosts
             .into_iter()
-            .map(|(name, upstream)| {
+            .map(|(name, handler)| {
                 let locations = Arc::new(
-                    LocationRouter::new(
-                        vec![("/", Handler::proxy(upstream))],
-                        Handler::not_found(),
-                    )
-                    .expect("valid locations"),
+                    LocationRouter::new(vec![("/", handler)], Handler::not_found())
+                        .expect("valid locations"),
                 );
                 VirtualHost::new(name, locations).expect("valid host")
             })
@@ -2184,4 +2193,215 @@ fn only_a_trailers_coding_is_accepted_from_te() {
         headers.insert("te", HeaderValue::from_static(value));
         assert_eq!(super::te_accepts_trailers(&headers), expected, "{value}");
     }
+}
+
+// ----- Several upstreams -----------------------------------------------------
+
+/// A responder that names itself and echoes the Host it was sent.
+fn spawn_named(listener: TcpListener, name: &'static str) -> (Arc<AtomicUsize>, JoinHandle<()>) {
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&served);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let count = Arc::clone(&count);
+            tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                while let Some((head, _)) = read_request(&mut stream, &mut buffer).await {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let host = header(&head, "host").unwrap_or_default();
+                    let body = format!("{name} {host}");
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if stream.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (served, task)
+}
+
+fn member(address: SocketAddr, index: usize) -> Arc<Upstream> {
+    upstream_with(address, |config| {
+        config.label = Arc::from(format!("127.0.0.1/[{index}]").as_str());
+        // Windows retries a refused loopback SYN before reporting it.
+        config.connect_timeout = Duration::from_secs(8);
+    })
+}
+
+#[tokio::test]
+async fn requests_take_the_upstreams_in_turn() {
+    let first = upstream_listener(None).await;
+    let second = upstream_listener(None).await;
+    let group = UpstreamGroup::new(
+        vec![
+            member(first.local_addr().unwrap(), 0),
+            member(second.local_addr().unwrap(), 1),
+        ],
+        Duration::from_secs(10),
+    );
+    let (first_served, _a) = spawn_named(first, "first");
+    let (second_served, _b) = spawn_named(second, "second");
+    let proxy = Proxy::start_group(Arc::clone(&group)).await;
+    for _ in 0..6 {
+        let (head, _) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200);
+    }
+    assert_eq!(first_served.load(Ordering::SeqCst), 3);
+    assert_eq!(second_served.load(Ordering::SeqCst), 3);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_upstream_moves_the_request_on_and_is_then_skipped() {
+    let dead = crate::test_ports::unused_outside_dynamic_range();
+    let live = upstream_listener(None).await;
+    let dead_member = member(dead, 0);
+    let live_member = member(live.local_addr().unwrap(), 1);
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&dead_member), Arc::clone(&live_member)],
+        Duration::from_secs(30),
+    );
+    let (served, _task) = spawn_named(live, "live");
+    let proxy = Proxy::start_group(Arc::clone(&group)).await;
+    for _ in 0..6 {
+        let (head, body) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(
+            status(&head),
+            200,
+            "no request is lost to the dead upstream"
+        );
+        assert!(
+            body.starts_with(b"live "),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    assert_eq!(served.load(Ordering::SeqCst), 6);
+    let dead_snapshot = quiesced(&dead_member).await;
+    // Tried once, then skipped for the rest of fail_timeout.
+    assert_eq!(dead_snapshot.connect_failures, 1);
+    assert_eq!(dead_snapshot.failovers, 1);
+    assert!(dead_snapshot.down);
+    let live_snapshot = quiesced(&live_member).await;
+    assert!(!live_snapshot.down);
+    assert_eq!(live_snapshot.connect_failures, 0);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_moved_request_carries_the_next_upstreams_host_when_it_is_not_preserved() {
+    let dead = crate::test_ports::unused_outside_dynamic_range();
+    let live = upstream_listener(None).await;
+    let live_address = live.local_addr().unwrap();
+    let not_preserved = |address: SocketAddr, index: usize, authority: &'static str| {
+        upstream_with(address, |config| {
+            config.label = Arc::from(format!("127.0.0.1/[{index}]").as_str());
+            config.connect_timeout = Duration::from_secs(8);
+            config.preserve_host = false;
+            config.authority = HeaderValue::from_static(authority);
+        })
+    };
+    let group = UpstreamGroup::new(
+        vec![
+            not_preserved(dead, 0, "dead.internal"),
+            not_preserved(live_address, 1, "live.internal"),
+        ],
+        Duration::from_secs(30),
+    );
+    let (_served, _task) = spawn_named(live, "live");
+    let proxy = Proxy::start_group(group).await;
+    let (head, body) = get(proxy.address, "127.0.0.1", "/").await;
+    assert_eq!(status(&head), 200);
+    assert_eq!(body, b"live live.internal");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn when_every_upstream_is_down_each_is_still_tried() {
+    let first = member(crate::test_ports::unused_outside_dynamic_range(), 0);
+    let second = member(crate::test_ports::unused_outside_dynamic_range(), 1);
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&first), Arc::clone(&second)],
+        Duration::from_secs(30),
+    );
+    let proxy = Proxy::start_group(group).await;
+    for round in 1..=2_u64 {
+        let (head, body) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 502);
+        assert_eq!(body, b"Bad Gateway");
+        // Marked down after the first round, yet tried again: the marks
+        // order the attempts and never refuse a request by themselves.
+        assert_eq!(quiesced(&first).await.connect_failures, round);
+        assert_eq!(quiesced(&second).await.connect_failures, round);
+    }
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_skipped_upstream_is_tried_again_after_fail_timeout() {
+    let returning = upstream_listener(None).await;
+    let address = returning.local_addr().unwrap();
+    drop(returning);
+    let other = upstream_listener(None).await;
+    let first = member(address, 0);
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&first), member(other.local_addr().unwrap(), 1)],
+        Duration::from_millis(300),
+    );
+    let (_other_served, _o) = spawn_named(other, "other");
+    let proxy = Proxy::start_group(group).await;
+    for _ in 0..2 {
+        let (head, _) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200);
+    }
+    assert!(quiesced(&first).await.down);
+    // The upstream comes back on its old port.
+    let Ok(back) = TcpListener::bind(address).await else {
+        // Another process took the port meanwhile; nothing to check.
+        proxy.stop().await;
+        return;
+    };
+    let (back_served, _b) = spawn_named(back, "back");
+    eventually("the mark to lapse", || !first.snapshot().down).await;
+    for _ in 0..4 {
+        let (head, _) = get(proxy.address, "127.0.0.1", "/").await;
+        assert_eq!(status(&head), 200);
+    }
+    assert_eq!(back_served.load(Ordering::SeqCst), 2, "back in turn");
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_websocket_handshake_moves_past_a_refused_upstream() {
+    let dead = crate::test_ports::unused_outside_dynamic_range();
+    let listener = upstream_listener(None).await;
+    let websocket_member = |address: SocketAddr, index: usize| {
+        upstream_with(address, |config| {
+            config.label = Arc::from(format!("127.0.0.1/[{index}]").as_str());
+            config.connect_timeout = Duration::from_secs(8);
+            config.websocket = true;
+        })
+    };
+    let dead_member = websocket_member(dead, 0);
+    let live = websocket_member(listener.local_addr().unwrap(), 1);
+    let group = UpstreamGroup::new(
+        vec![Arc::clone(&dead_member), Arc::clone(&live)],
+        Duration::from_secs(30),
+    );
+    let proxy = Proxy::start_group(group).await;
+    let (mut client, mut origin) = open_tunnel(&proxy, &listener).await;
+    client.write_all(b"ping").await.unwrap();
+    expect_bytes(&mut origin, &mut Vec::new(), b"ping").await;
+    assert_eq!(live.snapshot().websocket_upgrades, 1);
+    assert_eq!(dead_member.snapshot().failovers, 1);
+    drop(client);
+    drop(origin);
+    proxy.stop().await;
 }

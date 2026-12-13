@@ -30,9 +30,10 @@ use crate::php_worker::{
     WorkerStart,
 };
 use crate::proxy::{
-    DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_IDLE, DEFAULT_PROGRESS_TIMEOUT,
-    DEFAULT_RESPONSE_HEADER_TIMEOUT, DEFAULT_WEBSOCKET_IDLE_TIMEOUT, MAX_IDLE_LIMIT,
-    MAX_WEBSOCKET_IDLE_SECONDS, ProxyConfig, Upstream,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_FAIL_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_IDLE,
+    DEFAULT_PROGRESS_TIMEOUT, DEFAULT_RESPONSE_HEADER_TIMEOUT, DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
+    MAX_FAIL_TIMEOUT_SECONDS, MAX_IDLE_LIMIT, MAX_UPSTREAMS, MAX_WEBSOCKET_IDLE_SECONDS,
+    ProxyConfig, Upstream, UpstreamGroup,
 };
 use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
@@ -377,7 +378,9 @@ struct RawFastCgi {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProxy {
-    upstream: String,
+    upstream: Option<String>,
+    upstreams: Option<Vec<String>>,
+    fail_timeout: Option<u64>,
     connect_timeout: Option<u64>,
     response_header_timeout: Option<u64>,
     progress_timeout: Option<u64>,
@@ -1175,9 +1178,9 @@ enum ValidatedHandler {
         prefork: bool,
     },
     Proxy {
-        upstream_host: String,
-        upstream_port: u16,
-        authority: String,
+        /// `(host, port, authority)` of each upstream, in configuration order.
+        endpoints: Vec<(String, u16, String)>,
+        fail_timeout: Duration,
         connect_timeout: Duration,
         response_header_timeout: Duration,
         progress_timeout: Duration,
@@ -2078,12 +2081,10 @@ fn validate_tls(tls: RawTls, base_directory: &Path) -> Result<TlsSource, ConfigE
     })
 }
 
-fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, ConfigError> {
-    let field = format!("{context}.proxy.upstream");
-    let invalid =
-        |reason: &str| ConfigError::Validation(format!("{field} {:?} {reason}", proxy.upstream));
-    let uri = proxy
-        .upstream
+/// Parses one `http://host[:port]` upstream into `(host, port, authority)`.
+fn parse_upstream(upstream: &str, field: &str) -> Result<(String, u16, String), ConfigError> {
+    let invalid = |reason: &str| ConfigError::Validation(format!("{field} {upstream:?} {reason}"));
+    let uri = upstream
         .parse::<hyper::Uri>()
         .map_err(|error| invalid(&format!("is not a valid URL: {error}")))?;
     match uri.scheme_str() {
@@ -2130,6 +2131,71 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
     if port == 0 {
         return Err(invalid("must not use port 0"));
     }
+    Ok((host.to_owned(), port, authority.as_str().to_owned()))
+}
+
+fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, ConfigError> {
+    let (endpoints, fail_timeout) = match (&proxy.upstream, &proxy.upstreams) {
+        (Some(upstream), None) => {
+            if proxy.fail_timeout.is_some() {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.proxy.fail_timeout is set but there is only one upstream; it needs upstreams"
+                )));
+            }
+            (
+                vec![parse_upstream(
+                    upstream,
+                    &format!("{context}.proxy.upstream"),
+                )?],
+                DEFAULT_FAIL_TIMEOUT,
+            )
+        }
+        (None, Some(upstreams)) => {
+            if upstreams.is_empty() || upstreams.len() > MAX_UPSTREAMS {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.proxy.upstreams must list between 1 and {MAX_UPSTREAMS} upstreams"
+                )));
+            }
+            let mut endpoints = Vec::with_capacity(upstreams.len());
+            for (index, upstream) in upstreams.iter().enumerate() {
+                let endpoint =
+                    parse_upstream(upstream, &format!("{context}.proxy.upstreams[{index}]"))?;
+                if endpoints
+                    .iter()
+                    .any(|(host, port, _): &(String, u16, String)| {
+                        host.eq_ignore_ascii_case(&endpoint.0) && *port == endpoint.1
+                    })
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "{context}.proxy.upstreams[{index}] {upstream:?} is listed twice"
+                    )));
+                }
+                endpoints.push(endpoint);
+            }
+            let fail_timeout = match proxy.fail_timeout {
+                None => DEFAULT_FAIL_TIMEOUT,
+                Some(seconds) if (1..=MAX_FAIL_TIMEOUT_SECONDS).contains(&seconds) => {
+                    Duration::from_secs(seconds)
+                }
+                Some(_) => {
+                    return Err(ConfigError::Validation(format!(
+                        "{context}.proxy.fail_timeout must be between 1 and {MAX_FAIL_TIMEOUT_SECONDS} seconds"
+                    )));
+                }
+            };
+            (endpoints, fail_timeout)
+        }
+        (Some(_), Some(_)) => {
+            return Err(ConfigError::Validation(format!(
+                "{context}.proxy sets both upstream and upstreams; use one"
+            )));
+        }
+        (None, None) => {
+            return Err(ConfigError::Validation(format!(
+                "{context}.proxy needs upstream or upstreams"
+            )));
+        }
+    };
     let seconds = |value: Option<u64>, default: Duration, name: &str| match value {
         None => Ok(default),
         Some(seconds) if (1..=MAX_PROXY_TIMEOUT_SECONDS).contains(&seconds) => {
@@ -2179,9 +2245,8 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
         }
     };
     Ok(ValidatedHandler::Proxy {
-        upstream_host: host.to_owned(),
-        upstream_port: port,
-        authority: authority.as_str().to_owned(),
+        endpoints,
+        fail_timeout,
         connect_timeout,
         response_header_timeout,
         progress_timeout,
@@ -2437,9 +2502,8 @@ pub(crate) fn compile_validated_from(
                     Handler::php_worker(pool)
                 }
                 ValidatedHandler::Proxy {
-                    upstream_host,
-                    upstream_port,
-                    authority,
+                    endpoints,
+                    fail_timeout,
                     connect_timeout,
                     response_header_timeout,
                     progress_timeout,
@@ -2449,47 +2513,68 @@ pub(crate) fn compile_validated_from(
                     websocket,
                     websocket_idle_timeout,
                 } => {
-                    let field = format!(
-                        "hosts[{host_index}] ({:?}).locations[{location_index}].proxy.upstream",
-                        host.name
-                    );
-                    let address = resolve_upstream(&upstream_host, upstream_port, &field)?;
-                    let authority =
-                        hyper::header::HeaderValue::from_str(&authority).map_err(|error| {
-                            ConfigError::Compile(format!("{field} authority: {error}"))
-                        })?;
-                    let label = format!("{}{}", host.name, location.path);
-                    let fingerprint = format!(
-                        "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}"
-                    );
-                    identity
-                        .upstreams
-                        .insert(label.clone(), fingerprint.clone());
-                    let upstream = match carry {
-                        Some(previous) => carried(
-                            previous.upstream(&label),
-                            &previous.identity.upstreams,
-                            &label,
-                            &fingerprint,
-                            "proxy upstream",
-                        )?,
-                        None => Upstream::new(ProxyConfig {
-                            label: Arc::from(label.as_str()),
-                            address,
-                            authority,
-                            connect_timeout,
-                            response_header_timeout,
-                            progress_timeout,
-                            idle_timeout,
-                            max_idle,
-                            preserve_host,
-                            websocket,
-                            websocket_idle_timeout,
-                            max_buf_size: validated.http_limits.http1_max_buffer_size(),
-                        }),
-                    };
-                    upstreams.push(Arc::clone(&upstream));
-                    Handler::proxy(upstream)
+                    let several = endpoints.len() > 1;
+                    let location_label = format!("{}{}", host.name, location.path);
+                    let mut members = Vec::with_capacity(endpoints.len());
+                    for (index, (upstream_host, upstream_port, authority)) in
+                        endpoints.into_iter().enumerate()
+                    {
+                        let field = if several {
+                            format!(
+                                "hosts[{host_index}] ({:?}).locations[{location_index}].proxy.upstreams[{index}]",
+                                host.name
+                            )
+                        } else {
+                            format!(
+                                "hosts[{host_index}] ({:?}).locations[{location_index}].proxy.upstream",
+                                host.name
+                            )
+                        };
+                        let address = resolve_upstream(&upstream_host, upstream_port, &field)?;
+                        let authority =
+                            hyper::header::HeaderValue::from_str(&authority).map_err(|error| {
+                                ConfigError::Compile(format!("{field} authority: {error}"))
+                            })?;
+                        // One upstream keeps the location's own label, so
+                        // existing dashboards see no change.
+                        let label = if several {
+                            format!("{location_label}[{index}]")
+                        } else {
+                            location_label.clone()
+                        };
+                        let fingerprint = format!(
+                            "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}"
+                        );
+                        identity
+                            .upstreams
+                            .insert(label.clone(), fingerprint.clone());
+                        let upstream = match carry {
+                            Some(previous) => carried(
+                                previous.upstream(&label),
+                                &previous.identity.upstreams,
+                                &label,
+                                &fingerprint,
+                                "proxy upstream",
+                            )?,
+                            None => Upstream::new(ProxyConfig {
+                                label: Arc::from(label.as_str()),
+                                address,
+                                authority,
+                                connect_timeout,
+                                response_header_timeout,
+                                progress_timeout,
+                                idle_timeout,
+                                max_idle,
+                                preserve_host,
+                                websocket,
+                                websocket_idle_timeout,
+                                max_buf_size: validated.http_limits.http1_max_buffer_size(),
+                            }),
+                        };
+                        upstreams.push(Arc::clone(&upstream));
+                        members.push(upstream);
+                    }
+                    Handler::proxy_group(UpstreamGroup::new(members, fail_timeout))
                 }
             };
             let handler = match location.compression {

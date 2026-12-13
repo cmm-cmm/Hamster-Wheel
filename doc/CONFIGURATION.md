@@ -233,8 +233,8 @@ spaces or tabs. A request that matches no location, or a host-wide
 `deny_paths`/`deny_names` 404, does not carry them. Both `redirect` and
 `headers` may change on reload.
 
-A reverse-proxy location forwards to one HTTP/1.1 upstream. Only `upstream`
-is required; the other fields show their defaults:
+A reverse-proxy location forwards to an HTTP/1.1 upstream. Only `upstream`
+(or `upstreams`, below) is required; the other fields show their defaults:
 
 ```toml
 [[hosts.locations]]
@@ -278,6 +278,24 @@ because it buffers no request body. `idle_timeout` defaults below the 5-second
 keep-alive timeout common to several upstream servers so Hamster normally
 retires an idle connection first; it is a policy default, not a measured
 optimum. See `doc/REVERSE_PROXY_V1.md` for the full semantics.
+
+To spread a location over several backends, list them in `upstreams` instead
+of `upstream`:
+
+```toml
+[hosts.locations.proxy]
+upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]  # 1-16
+fail_timeout = 10   # seconds, 1-3600; only with upstreams
+```
+
+Requests take the members in turn. When a connect to one fails (refused,
+reset or `connect_timeout`), the request moves to the next member, because
+nothing was sent yet, and the failed member is skipped for `fail_timeout`
+seconds. A failure after the request started is never moved. If every member
+is skipped, each is still tried. Each entry follows the `upstream` rules, a
+duplicate host and port is rejected, setting both `upstream` and `upstreams`
+is rejected, and `fail_timeout` without `upstreams` is rejected. The other keys
+apply to every member. Adding, removing or reordering members needs a restart.
 
 A FastCGI location runs the PHP scripts under `root` through FastCGI endpoints
 the operator starts, for example `php-cgi.exe -b 127.0.0.1:9001` with
