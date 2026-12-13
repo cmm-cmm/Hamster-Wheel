@@ -1618,3 +1618,75 @@ async fn a_missing_unix_socket_moves_to_the_next_server() {
     assert_eq!(snapshot.connect_failures, 1);
     server.stop().await;
 }
+
+/// Hands out its bytes `step` at a time, as a backend's writes may arrive.
+struct Trickle {
+    data: Vec<u8>,
+    at: usize,
+    step: usize,
+}
+
+impl tokio::io::AsyncRead for Trickle {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let end = (self.at + self.step)
+            .min(self.data.len())
+            .min(self.at + buf.remaining());
+        let at = self.at;
+        buf.put_slice(&self.data[at..end]);
+        self.at = end;
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn records_come_out_whole_however_the_bytes_arrive() {
+    let contents: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"x".to_vec(),
+        (0..100_u8).collect(),
+        (0..40_000_u32).map(|value| (value % 251) as u8).collect(),
+        b"Status: 200\r\n\r\n".to_vec(),
+    ];
+    let mut bytes = Vec::new();
+    for content in &contents {
+        record(STDOUT, content, &mut bytes);
+    }
+    // A record with padding, which the reader drops.
+    bytes.extend_from_slice(&[1, STDERR, 0, 1, 0, 3, 5, 0, b'a', b'b', b'c', 0, 0, 0, 0, 0]);
+    record(END_REQUEST, &[0; 8], &mut bytes);
+
+    for step in [1, 7, 8, 9, 4096, 16 * 1024, 70_000] {
+        let mut reader = RecordReader::new(Trickle {
+            data: bytes.clone(),
+            at: 0,
+            step,
+        });
+        for content in &contents {
+            let next = reader.next().await.unwrap().unwrap();
+            assert_eq!(next.kind, STDOUT, "step {step}");
+            assert_eq!(&next.content[..], &content[..], "step {step}");
+        }
+        let padded = reader.next().await.unwrap().unwrap();
+        assert_eq!((padded.kind, &padded.content[..]), (STDERR, &b"abc"[..]));
+        assert_eq!(reader.next().await.unwrap().unwrap().kind, END_REQUEST);
+        assert!(reader.next().await.unwrap().is_none(), "step {step}");
+    }
+
+    let mut cut = RecordReader::new(Trickle {
+        data: bytes[..bytes.len() - 3].to_vec(),
+        at: 0,
+        step: 5,
+    });
+    let error = loop {
+        match cut.next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("a cut stream ended cleanly"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+}

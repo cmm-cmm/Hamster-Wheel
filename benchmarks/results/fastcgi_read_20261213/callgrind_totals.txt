@@ -1,0 +1,3 @@
+before (dev 62dc824): 216,380,755 Ir
+after (this branch):  144,125,602 Ir
+3000 requests /bench.php?workload=json at -c 4 (before) and -c 16 (after) through php-cgi 8.3 with 4 children; totals include start-up and shutdown.
