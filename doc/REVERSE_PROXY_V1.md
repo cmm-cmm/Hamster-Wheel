@@ -198,7 +198,11 @@ Off by default. With `websocket = true` on a proxy location:
   write-progress timeout and the upstream `progress_timeout`.
 - The tunnel runs on the task that served the client connection, so it keeps
   counting toward `server.max_connections`, the open-connection gauge and
-  `hamster_proxy_active_exchanges` until it closes.
+  `hamster_proxy_active_exchanges` until it closes. A client that sends one
+  byte per idle period can hold its slot indefinitely, as with any proxy that
+  carries WebSocket; when untrusted clients can open tunnels, lower
+  `websocket_idle_timeout` or raise `max_connections` to leave room for
+  ordinary requests.
 - On shutdown or a restart, open tunnels are closed at once rather than
   drained: a WebSocket has no request boundary to drain to, and clients are
   expected to reconnect.

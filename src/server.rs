@@ -907,7 +907,12 @@ async fn serve_http<I>(
             // Whether this request may leave body bytes unread when the
             // connection closes; see `LingeringClose`.
             request_signals.request_declared_body(!request.body().is_end_stream());
-            if let Some(slot) = &request_tunnels {
+            // Only a request that asks to switch protocols can use the slot,
+            // and the first extension allocates a map, so every other request
+            // goes without it.
+            if let Some(slot) = &request_tunnels
+                && request.headers().contains_key(hyper::header::UPGRADE)
+            {
                 request.extensions_mut().insert(slot.clone());
             }
             // Made before routing, so every backend sees it as a header.

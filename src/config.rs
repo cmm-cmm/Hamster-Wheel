@@ -252,6 +252,9 @@ struct RawTls {
 #[serde(deny_unknown_fields)]
 struct RawClientAuth {
     ca: PathBuf,
+    /// Lets `server.listen` serve the same sites without a certificate.
+    #[serde(default)]
+    allow_cleartext: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1218,6 +1221,25 @@ pub(crate) fn validate_raw(
         .tls
         .as_ref()
         .is_some_and(|tls| tls.redirect_cleartext);
+    let cleartext_bypasses_client_auth = raw.server.tls.as_ref().is_some_and(|tls| {
+        tls.client_auth
+            .as_ref()
+            .is_some_and(|auth| !auth.allow_cleartext)
+    }) && listen.is_some()
+        && !redirect_cleartext;
+    if cleartext_bypasses_client_auth {
+        // Every site is served on both listeners, so a client certificate
+        // required on HTTPS would protect nothing while plain HTTP answers
+        // the same requests without one.
+        return Err(ConfigError::Validation(
+            "server.tls.client_auth requires a client certificate over HTTPS, but \
+             server.listen serves the same sites over plain HTTP without one; set \
+             server.tls.redirect_cleartext = true, remove server.listen, or set \
+             server.tls.client_auth.allow_cleartext = true if plain HTTP is meant \
+             to stay open"
+                .to_owned(),
+        ));
+    }
     let tls = raw
         .server
         .tls

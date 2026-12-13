@@ -90,6 +90,9 @@ session_tickets = false       # stateless resumption tickets; key rotates every 
 # The file is reread on certificate reload.
 [server.tls.client_auth]
 ca = "certs/clients-ca.pem"   # PEM, one or more CA certificates
+# With server.listen and redirect_cleartext = false, plain HTTP would serve
+# the same sites with no certificate, so that is refused unless this is true.
+allow_cleartext = false
 
 [[server.tls.certificates]]
 cert = "certs/example.com.pem"   # PEM chain, leaf first

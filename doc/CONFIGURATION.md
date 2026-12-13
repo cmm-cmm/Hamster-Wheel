@@ -428,6 +428,7 @@ session_tickets = false       # stateless tickets, key rotated every 6 hours
 
 [server.tls.client_auth]      # present: every client must show a certificate
 ca = "certs/clients-ca.pem"   # PEM, one or more CA certificates
+allow_cleartext = false       # see below
 
 [[server.tls.certificates]]
 cert = "certs/site-chain.pem"
@@ -443,7 +444,10 @@ without keeping any state; the cache and the ticket key survive a certificate
 reload. `[server.tls.client_auth]` makes every TLS client present a
 certificate that chains to one of the CAs in `ca`, or the handshake fails;
 there is no optional mode, and the application is not told which certificate
-was shown. `ocsp` staples the DER response in that file to the certificate's
+was shown. Because every site is served on both listeners, a configuration
+with `client_auth`, `server.listen` and `redirect_cleartext = false` is
+refused: plain HTTP would answer the same requests with no certificate.
+`allow_cleartext = true` accepts it when that is intended. `ocsp` staples the DER response in that file to the certificate's
 handshakes; the server checks only that the file is DER, so refreshing it
 (for example with `openssl ocsp ... -respout`) before it expires is the
 operator's job. The `ca` and `ocsp` files are reread with the certificates on

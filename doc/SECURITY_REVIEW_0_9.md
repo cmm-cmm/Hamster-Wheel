@@ -515,6 +515,75 @@ response compression and FastCGI over a Unix socket.
 - FastCGI over a Unix socket: the path is configuration; the script-path limit
   is unchanged and documented in `doc/FASTCGI_V1.md`.
 
+## TLS options, the PHP body limit and WebSocket (2026-12-13, later)
+
+This pass reviews what dev gained after the section above: the TLS options
+(`min_version`, session cache and tickets, client certificates, OCSP
+stapling; PR #29), `php.max_request_body` (PR #30) and WebSocket upgrades
+through the proxy (PR #31). None of them was on `main` or in a release.
+
+### One finding, fixed
+
+1. **Plain HTTP served what client certificates were meant to guard.**
+   Every host is served on every listener. With `[server.tls.client_auth]`,
+   `server.listen` and `redirect_cleartext = false`, the HTTPS listener
+   refused clients without a certificate while the cleartext listener
+   answered the same requests with no certificate at all. Reproduced against
+   a release build of `ae0e13b`: `curl https://...` failed with
+   `certificate required`, `curl http://...` returned the page with 200. That
+   configuration is now refused at start-up, by `--validate` and on a
+   reload, naming the three ways out: `redirect_cleartext = true`, no
+   `server.listen`, or `client_auth.allow_cleartext = true` when a plain
+   listener is meant to stay open. Test:
+   `client_certificates_beside_plain_http_need_a_redirect_or_an_explicit_opt_in`.
+   The reference configuration showed exactly this combination; it now lists
+   `allow_cleartext = false` with the reason.
+
+### Checked, no finding
+
+- Client certificates: verified by rustls' WebPKI verifier against the
+  configured CAs only (not the system store), with the `clientAuth` usage
+  required when a certificate states its usages. There is no optional mode,
+  so no route can be reached by a client that skipped the certificate on
+  the HTTPS listener. A resumed session skips verification, so with
+  `client_auth` a certificate reload starts an empty cache and a new ticket
+  key; a client whose CA was removed cannot resume past the change
+  (`a_client_auth_reload_drops_sessions_so_a_removed_ca_cannot_resume`).
+  Revocation is not checked, which `doc/TLS_OPTIONS.md` states.
+- Resumption: the session cache is bounded (at most 1,048,576 entries,
+  oldest evicted). The ticket key is random per process, rotated every 6
+  hours, kept only in memory; 0-RTT cannot be turned on. rustls refuses to
+  resume a session under a different SNI name.
+- `min_version`: both values use rustls' default suites only, all AEAD with
+  ephemeral key exchange; there is no CBC, RSA key transport or TLS 1.1 to
+  turn on.
+- OCSP: the file is operator configuration, capped at 32 KiB and checked to
+  be DER; it is not parsed, so a stale or wrong response is a client-side
+  failure, not a server one. The risk of a stale staple is in the docs.
+- `php.max_request_body`: a declared length over the limit is a 413 before
+  any byte is read; the declared length is charged to `max_body_memory`
+  before reading, so a slow sender pays up front; chunked bodies are counted
+  as they arrive and stop at the limit; growth is reserved before it is
+  allocated; the body read has its own timeout; the limit cannot exceed
+  `server.max_body_memory`.
+- WebSocket: opt-in per location. A tunnel opens only after the upstream
+  answers 101 naming `websocket`; the request alone never opens one, so a
+  refused handshake (400, 403, 426) cannot leave a raw tunnel behind it, and
+  the client's next bytes are parsed as ordinary HTTP requests that go
+  through routing again. A request with a body, an HTTP/2 request or an
+  `Upgrade` naming another protocol takes the ordinary path, where `Upgrade`
+  is stripped and an unrequested 101 from the upstream is a 502. The opening
+  request is rewritten like any other, so client-sent `X-Forwarded-*` and
+  `Forwarded` are replaced. The upgrade connection is never pooled or
+  retried.
+- WebSocket and connection slots: a tunnel keeps its client connection, so
+  it counts toward `server.max_connections` (default 1,024) until it closes.
+  A client that sends one byte per `websocket_idle_timeout` (default 3,600 s)
+  holds its slot that long, as any long-lived WebSocket does behind any
+  proxy. Accepted and documented in `doc/REVERSE_PROXY_V1.md`; an operator
+  who exposes WebSocket to untrusted clients should lower the idle timeout
+  or raise `max_connections`. Shutdown closes tunnels at once.
+
 ## What this review did not do
 
 - No race harness, no penetration test and no third-party review. Fuzzing
@@ -524,4 +593,6 @@ response compression and FastCGI over a Unix socket.
   application dependencies.
 - On Linux: no SELinux or AppArmor profile, no seccomp filter beyond what
   the unit sets, and no review of distributions other than Ubuntu 24.04.
-- No review of TLS client authentication, which is not implemented.
+- No check of client certificate revocation (no CRL, no OCSP for client
+  certificates), and no limit on WebSocket tunnels below
+  `server.max_connections`.
