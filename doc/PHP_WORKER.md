@@ -17,9 +17,15 @@ the slot moves into a bounded cooldown band instead of being retired: 30, 60,
 120, 240, then 300 seconds, repeating at that ceiling. **Slots are never
 permanently retired**, so a pool that lost every worker to a transient host
 problem restores itself without an operator restart. Failure history resets
-only after a generation has stayed READY for 15 seconds and completed a
-request successfully; the 15 seconds are measured from READY, so bootstrap
-time does not count toward it.
+when the slot completes a request successfully 15 seconds or more after the
+first generation that followed its last counted failure reached READY, so
+bootstrap time does not count toward it. A generation that a planned recycle
+or an execution timeout replaced in between does not restart those 15
+seconds. Earlier builds counted them per generation, and with
+`max_requests` under load, or a route that times out now and then, a slot
+was never forgiven, so a rare crash climbed into the cooldown band (a
+ten-minute soak with four workers ended with none live and the next due two
+minutes later).
 
 An application execution timeout is deliberately outside that ladder. It also
 kills and reaps the worker, and its request is also never retried, but it does
@@ -520,6 +526,13 @@ socket's peer is the PID the parent reported and watches the worker through a
 pidfd, so timeouts, crashes, recycling and shutdown work as for a spawned
 worker. The forked worker's exit status is collected by its parent, so the
 error log reports it as unknown.
+
+The socket directory is named `hamster-prefork-<pid>-…` and stays locked with
+`flock` while its pool runs; a stopped server removes it. A server killed
+outright cannot, so the next server to start a prefork pool removes this
+user's directories of that name that are unlocked and more than a minute old.
+The lock, not the PID, decides, so a server in another PID namespace that
+shares the temporary directory keeps its own.
 
 The children share the parent's memory pages until they write to them. On the
 4-vCPU benchmark host the Laravel scratch application with four workers

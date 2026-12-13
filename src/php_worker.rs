@@ -21,7 +21,7 @@ use hyper::{
     header::{HeaderName, HeaderValue, SERVER},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Mutex, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
@@ -280,6 +280,16 @@ pub struct WorkerSnapshot {
     pub request_count: u64,
     pub spawned_at: Option<Instant>,
     pub consecutive_failures: usize,
+    /// When the slot's first generation after its last counted failure
+    /// reached READY; `None` from a counted failure until then.
+    ///
+    /// Failure history is forgiven from this instant, not from the current
+    /// generation's own READY, because a generation replaced by an execution
+    /// timeout or a planned recycle is not a failure: with `max_requests`
+    /// under load, or a slow route that times out, generations rarely live 15
+    /// seconds, and history measured per generation was never forgiven, so a
+    /// rare crash per slot climbed to the multi-minute cooldown.
+    pub failure_free_since: Option<Instant>,
     /// Generations of this slot killed by the application execution timeout.
     ///
     /// Deliberately separate from `consecutive_failures`: it never decays and
@@ -550,10 +560,17 @@ enum WorkerSlot {
     Stopped,
 }
 
+/// Read buffer on a worker's output. A response up to this size, header and
+/// body, is read in one system call; a larger one is read straight into its
+/// own buffer once this one is empty.
+const WORKER_READ_BUFFER: usize = 16 * 1024;
+
 struct RunningWorker {
     child: WorkerProcess,
     stdin: WorkerInput,
-    stdout: WorkerOutput,
+    /// Buffered so that a frame's length prefix and the bytes after it, when
+    /// the worker wrote them together, arrive in one read instead of two.
+    stdout: BufReader<WorkerOutput>,
     /// Drains the process's standard error. A forked worker writes to its
     /// prefork parent's, which the parent's own task drains.
     stderr_task: Option<JoinHandle<()>>,
@@ -771,7 +788,7 @@ impl PhpWorker {
         self.inner = WorkerSlot::Running(Box::new(RunningWorker {
             child: WorkerProcess::Forked(forked.process),
             stdin: WorkerInput::Socket(stdin),
-            stdout: WorkerOutput::Socket(stdout),
+            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Socket(stdout)),
             stderr_task: None,
             pid: forked.pid,
             next_request_id: 1,
@@ -935,7 +952,7 @@ impl PhpWorker {
         self.inner = WorkerSlot::Running(Box::new(RunningWorker {
             child: WorkerProcess::Spawned(child),
             stdin: WorkerInput::Pipe(stdin),
-            stdout: WorkerOutput::Pipe(stdout),
+            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Pipe(stdout)),
             stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
@@ -2229,6 +2246,7 @@ fn initial_worker_snapshot(slot: usize) -> WorkerSnapshot {
         request_count: 0,
         spawned_at: None,
         consecutive_failures: 0,
+        failure_free_since: None,
         execution_timeouts: 0,
         last_exit_reason: None,
     }
@@ -2362,6 +2380,7 @@ impl PoolShared {
             snapshot.spawn_reason = spawn_reason;
             snapshot.request_count = 0;
             snapshot.spawned_at = Some(spawned_at);
+            snapshot.failure_free_since.get_or_insert(spawned_at);
         });
         let previous_live = self.live_workers.fetch_add(1, Ordering::AcqRel);
         self.ready_workers.fetch_add(1, Ordering::AcqRel);
@@ -2386,13 +2405,16 @@ impl PoolShared {
         });
     }
 
-    fn record_success(&self, slot: usize, generation: u64, spawned_at: Instant) -> u64 {
+    fn record_success(&self, slot: usize, generation: u64) -> u64 {
         let mut request_count = 0;
         self.update_slot(slot, |snapshot| {
             if snapshot.generation == generation {
                 snapshot.request_count = snapshot.request_count.saturating_add(1);
                 request_count = snapshot.request_count;
-                if spawned_at.elapsed() >= STABILITY_RESET_PERIOD {
+                if snapshot
+                    .failure_free_since
+                    .is_some_and(|since| since.elapsed() >= STABILITY_RESET_PERIOD)
+                {
                     snapshot.consecutive_failures = 0;
                 }
             }
@@ -2525,6 +2547,7 @@ impl PoolShared {
         let mut failures = 0;
         self.update_slot(slot, |snapshot| {
             snapshot.consecutive_failures = snapshot.consecutive_failures.saturating_add(1);
+            snapshot.failure_free_since = None;
             failures = snapshot.consecutive_failures;
         });
         failures
@@ -2692,7 +2715,6 @@ async fn run_worker_generation(
                             &mut worker_rx,
                             &shared,
                             Some(reason),
-                            spawned_at,
                         ).await;
                         return GenerationExit { slot, generation, idle_tx, outcome };
                     }
@@ -2709,7 +2731,6 @@ async fn run_worker_generation(
                     &mut worker_rx,
                     &shared,
                     None,
-                    spawned_at,
                 )
                 .await;
                 return GenerationExit {
@@ -2735,7 +2756,7 @@ async fn run_worker_generation(
         };
         match result {
             Ok(begun) => {
-                let request_count = shared.record_success(slot, generation, spawned_at);
+                let request_count = shared.record_success(slot, generation);
                 let _ = job.response_tx.send(Ok(begun.response));
                 if let Some(body) = begun.pending_body
                     && let Err(error) = worker.finish_body(body).await
@@ -2828,7 +2849,6 @@ async fn run_worker_generation(
                         &mut worker_rx,
                         &shared,
                         None,
-                        spawned_at,
                     )
                     .await;
                     return GenerationExit {
@@ -2849,7 +2869,6 @@ async fn run_worker_generation(
                             &mut worker_rx,
                             &shared,
                             Some(reason),
-                            spawned_at,
                         )
                         .await;
                         return GenerationExit {
@@ -3043,7 +3062,6 @@ async fn drain_and_stop_generation(
     worker_rx: &mut mpsc::Receiver<WorkerCommand>,
     shared: &PoolShared,
     recycle_reason: Option<WorkerSpawnReason>,
-    spawned_at: Instant,
 ) -> GenerationOutcome {
     while let Some(WorkerCommand::Job(job)) = worker_rx.recv().await {
         if job.response_tx.is_closed() {
@@ -3052,7 +3070,7 @@ async fn drain_and_stop_generation(
         shared.mark_busy(slot, generation);
         match worker.begin(&job.request).await {
             Ok(begun) => {
-                shared.record_success(slot, generation, spawned_at);
+                shared.record_success(slot, generation);
                 let _ = job.response_tx.send(Ok(begun.response));
                 if let Some(body) = begun.pending_body
                     && let Err(error) = worker.finish_body(body).await
@@ -4751,6 +4769,51 @@ mod tests {
         let error = worker.start().await.unwrap_err();
         assert!(error.to_string().contains("READY timeout"));
         assert_eq!(worker.state(), WorkerState::Unavailable);
+    }
+
+    /// Failure history is forgiven once a slot has gone a full stability
+    /// period without a counted failure, even when every generation in that
+    /// time was replaced early by a recycle or an execution timeout. Before,
+    /// the period was measured per generation, so with `max_requests` under
+    /// load such a slot was never forgiven and a rare crash climbed to the
+    /// cooldown: a ten-minute soak with four workers ended with no live worker
+    /// and the next one scheduled two minutes later.
+    #[test]
+    fn failure_history_is_forgiven_across_generations_replaced_without_failing() {
+        let pool = PhpWorkerPool::with_worker_configs(vec![fixture("worker.php")], 8);
+        let shared = &pool.shared;
+        let failures = || shared.slots[0].read().unwrap().consecutive_failures;
+        let long_ago = Instant::now()
+            .checked_sub(STABILITY_RESET_PERIOD + Duration::from_secs(1))
+            .expect("instant in the past");
+
+        shared.mark_ready(0, 1, 100, WorkerSpawnReason::Initial, long_ago);
+        shared.increment_failure(0);
+        shared.increment_failure(0);
+        // The replacement after the last failure reached READY a stability
+        // period ago; every generation since lived a moment and was recycled.
+        shared.mark_ready(0, 2, 101, WorkerSpawnReason::Respawn, long_ago);
+        for generation in 3..8 {
+            shared.mark_ready(
+                0,
+                generation,
+                100 + u32::try_from(generation).unwrap(),
+                WorkerSpawnReason::MaxRequests,
+                Instant::now(),
+            );
+            shared.record_success(0, generation);
+        }
+        assert_eq!(failures(), 0, "a failure-free period forgives the slot");
+
+        // A counted failure starts the period again: a slot that keeps
+        // failing within it is not forgiven, which keeps the crash-loop bound.
+        shared.increment_failure(0);
+        shared.mark_ready(0, 8, 108, WorkerSpawnReason::Respawn, Instant::now());
+        shared.record_success(0, 8);
+        shared.increment_failure(0);
+        shared.mark_ready(0, 9, 109, WorkerSpawnReason::Respawn, Instant::now());
+        shared.record_success(0, 9);
+        assert_eq!(failures(), 2, "failures inside the period still count");
     }
 
     #[tokio::test]
