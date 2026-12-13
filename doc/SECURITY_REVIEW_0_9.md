@@ -461,6 +461,60 @@ clients at once.
 `Cargo.lock`, no findings. The one addition since the October audit's crate
 count is the HTTP/2 stack, and `h2` now named directly (same version).
 
+## Features added on 2026-12-13
+
+This pass reviews what dev gained after the section above: the leveled server
+log and request identifiers (PR #23), the redirect handler, per-location
+headers and `redirect_cleartext` (PR #25), and, again, the prefork PHP pool,
+response compression and FastCGI over a Unix socket.
+
+### Three findings, fixed
+
+1. **A relative redirect could send a browser to another host.** With
+   `to = "/"` and `keep_path`, a request for `//evil.example/x` answered
+   `Location: //evil.example/x`, which a browser follows to that host; `/\`
+   behaves the same in browsers. Found by review and reproduced against a
+   release build. The leading run of slashes and backslashes in a relative
+   Location now collapses to one. The handler was never on `main` or in a
+   release. Test: `a_relative_target_never_becomes_a_redirect_to_another_host`.
+2. **A text log passed terminal escape sequences through.** Only line breaks
+   were escaped, and a FastCGI or PHP worker's stderr can carry a client's
+   input, so `cat server.log` could run an escape sequence in the reader's
+   terminal. Control characters other than tab are now `\xNN` in text,
+   including the plain output used without `[server.log]` (which keeps its line
+   breaks), and DEL and C1 controls are `\u00NN` in JSON as C0 already were.
+   Tests: `text_lines_cannot_carry_terminal_escapes`,
+   `a_request_target_cannot_forge_a_second_record`.
+3. **Log files were created world-readable.** The access log and server log
+   were opened with the process umask, usually 0644, and both can hold request
+   queries with tokens or a stack trace. A file Hamster creates is now 0640
+   before the umask on Unix; an existing file keeps its mode, so an operator's
+   choice and logrotate's `copytruncate` are unaffected. Test:
+   `a_new_log_file_is_not_readable_by_other_users`.
+
+### Checked, no finding
+
+- Redirect targets: only `https://`, `http://` or a single `/`; `{host}` is the
+  routed host name, so a request for an unconfigured host is a 404 and never a
+  redirect to it. `redirect_cleartext` runs after routing on cleartext
+  connections only, keeps 400, 403 and 404 answers as they were, and a
+  configuration that would loop on the shared HTTPS router is refused.
+- Location headers are operator configuration; framing and managed names
+  (`content-length`, `transfer-encoding`, `content-encoding`, `location`,
+  `vary` and others) are refused, so a header cannot break the response's
+  framing or compression.
+- Request identifiers: a client's value is replaced unless `trust_incoming`,
+  and a trusted one must be a single visible-ASCII value of bounded length,
+  so it cannot split a header or a log line. Generated ones are a per-process
+  random prefix and a counter, not a secret and not documented as one.
+- Prefork: each pool's socket directory is created atomically with mode 0700
+  and locked; abandoned directories are removed only when owned by this user,
+  unlocked and old, and are inspected without following symlinks.
+- Compression: the BREACH caveat for responses that mix secrets and reflected
+  input is in `doc/COMPRESSION.md`, and compression is opt-in per location.
+- FastCGI over a Unix socket: the path is configuration; the script-path limit
+  is unchanged and documented in `doc/FASTCGI_V1.md`.
+
 ## What this review did not do
 
 - No race harness, no penetration test and no third-party review. Fuzzing

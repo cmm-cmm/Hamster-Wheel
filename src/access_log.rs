@@ -779,10 +779,7 @@ struct FileSink {
 
 impl FileSink {
     fn open(path: PathBuf, rotate_bytes: Option<u64>, keep: usize) -> io::Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = open_log_file(&path)?;
         // Appending to an existing file counts what is already there, so a
         // restart cannot grow the file past its bound.
         let written = file.metadata().map(|data| data.len()).unwrap_or(0);
@@ -1045,6 +1042,18 @@ fn is_redacted_key(key: &str) -> bool {
 ///
 /// A record is one line, and a client controls the request target, so an
 /// unescaped newline or quote would let a request write its own log record.
+/// Opens a log for appending. A file this creates is readable by its owner
+/// and group only (0640 before the umask) on Unix: request paths and queries
+/// can carry tokens, and a worker's stderr can carry anything. An existing
+/// file keeps the mode an operator gave it.
+pub(crate) fn open_log_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
+    options.open(path)
+}
+
 pub(crate) fn escape_json(value: &str, out: &mut String) {
     for character in value.chars() {
         match character {
@@ -1055,7 +1064,7 @@ pub(crate) fn escape_json(value: &str, out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            control if control < '\u{20}' => {
+            control if control.is_control() => {
                 let _ = write!(out, "\\u{:04x}", control as u32);
             }
             ordinary => out.push(ordinary),
@@ -1118,6 +1127,7 @@ mod tests {
         assert_eq!(escaped(r#"say "hi"\no"#), r#"say \"hi\"\\no"#);
         assert_eq!(escaped("tab\there"), "tab\\there");
         assert_eq!(escaped("bell\u{07}"), "bell\\u0007");
+        assert_eq!(escaped("del\u{7f}csi\u{9b}"), "del\\u007fcsi\\u009b");
         assert_eq!(escaped("carriage\r"), "carriage\\r");
         // Text outside ASCII is already valid inside a JSON string.
         assert_eq!(escaped("khách/á"), "khách/á");
@@ -1340,5 +1350,30 @@ mod tests {
         );
         assert_eq!(default_error_reason(StatusCode::NOT_FOUND), None);
         assert_eq!(default_error_reason(StatusCode::OK), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_log_file_is_not_readable_by_other_users() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = std::env::temp_dir().join(format!(
+            "hamster-log-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("fresh.log");
+        drop(open_log_file(&path).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o007, 0, "mode {mode:o}");
+        // An existing file keeps the mode an operator chose.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log_file(&path).unwrap());
+        let kept = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(kept & 0o777, 0o644);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
