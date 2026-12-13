@@ -4780,7 +4780,9 @@ mod tests {
     /// and the next one scheduled two minutes later.
     #[test]
     fn failure_history_is_forgiven_across_generations_replaced_without_failing() {
-        let pool = PhpWorkerPool::with_worker_configs(vec![fixture("worker.php")], 8);
+        // Only the pool's bookkeeping runs; no worker is started, so the test
+        // needs no PHP and is not ignored.
+        let pool = PhpWorkerPool::with_worker_configs(vec![worker_config("worker.php")], 8);
         let shared = &pool.shared;
         let failures = || shared.slots[0].read().unwrap().consecutive_failures;
         let long_ago = Instant::now()
