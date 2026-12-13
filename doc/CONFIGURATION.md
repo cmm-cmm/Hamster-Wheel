@@ -249,7 +249,17 @@ progress_timeout = 30         # seconds, 1-3600, inactivity on any body directio
 idle_timeout = 4              # seconds, 1-3600
 max_idle = 64                 # 0-4096; 0 disables connection reuse
 preserve_host = true
+websocket = false             # true relays WebSocket upgrades
+websocket_idle_timeout = 3600 # seconds, 1-86400; only with websocket = true
 ```
+
+`websocket = true` lets a WebSocket opening handshake (an HTTP/1.1 `GET` with
+`Connection: upgrade` and `Upgrade: websocket`) through to the upstream on a
+connection of its own. When the upstream answers 101, the client gets the 101
+and the two sockets are joined byte for byte until either side closes, or until
+no byte has moved either way for `websocket_idle_timeout`. Any other answer is
+relayed as an ordinary response. With the default `false`, `Upgrade` is
+stripped like every hop-by-hop field. See `doc/REVERSE_PROXY_V1.md`.
 
 `upstream` must be `http://host[:port]` (a bare trailing `/` is accepted):
 `https`, any other path, a query, user information, port 0, and an explicit

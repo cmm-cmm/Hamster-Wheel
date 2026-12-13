@@ -82,6 +82,8 @@ fn proxy_config(address: SocketAddr) -> ProxyConfig {
         idle_timeout: Duration::from_secs(30),
         max_idle: 8,
         preserve_host: true,
+        websocket: false,
+        websocket_idle_timeout: Duration::from_secs(60),
         max_buf_size: 64 * 1_024,
     }
 }
@@ -1856,6 +1858,270 @@ async fn upstreams_of_different_hosts_are_independent() {
     proxy.stop().await;
 }
 
+// ----- WebSocket upgrades --------------------------------------------------------
+
+const WEBSOCKET_OPENING: &str = "GET /chat HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+const SWITCHING: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+
+fn websocket_upstream(address: SocketAddr, idle: Duration) -> Arc<Upstream> {
+    upstream_with(address, |config| {
+        config.websocket = true;
+        config.websocket_idle_timeout = idle;
+    })
+}
+
+/// Reads until `expected` has arrived, starting with what `buffer` holds.
+async fn expect_bytes(stream: &mut TcpStream, buffer: &mut Vec<u8>, expected: &[u8]) {
+    assert!(
+        fill(stream, buffer, expected.len()).await,
+        "EOF before {expected:?}"
+    );
+    let got: Vec<u8> = buffer.drain(..expected.len()).collect();
+    assert_eq!(got, expected);
+}
+
+async fn eof_within(stream: &mut TcpStream, window: Duration) -> bool {
+    let mut rest = Vec::new();
+    matches!(
+        timeout(window, stream.read_to_end(&mut rest)).await,
+        Ok(Ok(_)) | Ok(Err(_))
+    )
+}
+
+#[tokio::test]
+async fn a_websocket_upgrade_becomes_a_two_way_tunnel() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(60));
+    let proxy = Proxy::start(&upstream).await;
+
+    let mut client = client(proxy.address).await;
+    client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .expect("send opening");
+
+    let mut origin = accept(&listener).await;
+    let mut origin_buffer = Vec::new();
+    let head = read_head(&mut origin, &mut origin_buffer)
+        .await
+        .expect("opening head");
+    assert!(head.starts_with("GET /chat HTTP/1.1\r\n"), "{head}");
+    assert_eq!(header(&head, "upgrade").as_deref(), Some("websocket"));
+    assert_eq!(header(&head, "connection").as_deref(), Some("upgrade"));
+    assert_eq!(
+        header(&head, "sec-websocket-key").as_deref(),
+        Some("dGhlIHNhbXBsZSBub25jZQ==")
+    );
+    assert_eq!(
+        header(&head, "sec-websocket-version").as_deref(),
+        Some("13")
+    );
+    assert_eq!(
+        header(&head, "x-forwarded-for").as_deref(),
+        Some("127.0.0.1")
+    );
+    // The first frame may follow the 101 in the same write; it must not be
+    // lost between Hyper's buffer and the tunnel.
+    let mut answer = SWITCHING.to_vec();
+    answer.extend_from_slice(b"server-first");
+    origin.write_all(&answer).await.expect("switch");
+
+    let mut buffer = Vec::new();
+    let head = read_head(&mut client, &mut buffer).await.expect("101 head");
+    assert_eq!(status(&head), 101, "{head}");
+    assert_eq!(header(&head, "upgrade").as_deref(), Some("websocket"));
+    assert_eq!(header(&head, "connection").as_deref(), Some("upgrade"));
+    assert_eq!(
+        header(&head, "sec-websocket-accept").as_deref(),
+        Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    );
+    assert!(header(&head, "content-length").is_none(), "{head}");
+    assert!(header(&head, "transfer-encoding").is_none(), "{head}");
+    expect_bytes(&mut client, &mut buffer, b"server-first").await;
+
+    for round in 0..3 {
+        let message = format!("client-{round}");
+        client.write_all(message.as_bytes()).await.expect("send");
+        expect_bytes(&mut origin, &mut origin_buffer, message.as_bytes()).await;
+        let reply = format!("origin-{round}");
+        origin.write_all(reply.as_bytes()).await.expect("reply");
+        expect_bytes(&mut client, &mut buffer, reply.as_bytes()).await;
+    }
+    let snapshot = upstream.snapshot();
+    assert_eq!(snapshot.websocket_upgrades, 1);
+    assert_eq!(snapshot.active_exchanges, 1);
+    assert_eq!(snapshot.idle_connections, 0);
+
+    // The client's close reaches the origin, and the origin's close the client.
+    client.shutdown().await.expect("client half-close");
+    assert!(
+        eof_within(&mut origin, GUARD).await,
+        "origin sees the close"
+    );
+    drop(origin);
+    assert!(
+        eof_within(&mut client, GUARD).await,
+        "client sees the close"
+    );
+    eventually("tunnel released", || {
+        upstream.snapshot().active_exchanges == 0
+    })
+    .await;
+    assert_eq!(upstream.snapshot().idle_connections, 0);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn without_opt_in_upgrade_is_stripped_and_the_exchange_is_ordinary() {
+    let listener = upstream_listener(None).await;
+    let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+    let proxy = Proxy::start(&upstream).await;
+
+    let mut client = client(proxy.address).await;
+    client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .expect("send opening");
+    let mut origin = accept(&listener).await;
+    let head = read_head(&mut origin, &mut Vec::new())
+        .await
+        .expect("opening head");
+    assert!(header(&head, "upgrade").is_none(), "{head}");
+    assert!(header(&head, "connection").is_none(), "{head}");
+    origin
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .expect("answer");
+    let (head, body) = read_response(&mut client, &mut Vec::new(), false).await;
+    assert_eq!(status(&head), 200, "{head}");
+    assert_eq!(body, b"ok");
+    assert_eq!(upstream.snapshot().websocket_upgrades, 0);
+    drop(client);
+    drop(origin);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_handshake_is_relayed_and_its_connection_is_not_pooled() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(60));
+    let proxy = Proxy::start(&upstream).await;
+
+    let mut client = client(proxy.address).await;
+    client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .expect("send opening");
+    let mut origin = accept(&listener).await;
+    read_head(&mut origin, &mut Vec::new())
+        .await
+        .expect("opening head");
+    origin
+        .write_all(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 4\r\n\r\nnope")
+        .await
+        .expect("refuse");
+    let (head, body) = read_response(&mut client, &mut Vec::new(), false).await;
+    assert_eq!(status(&head), 426, "{head}");
+    assert_eq!(body, b"nope");
+    // A connection opened for an upgrade is closed, never parked.
+    assert!(eof_within(&mut origin, GUARD).await, "upstream closed");
+    assert_eq!(upstream.snapshot().idle_connections, 0);
+    assert_eq!(upstream.snapshot().websocket_upgrades, 0);
+    drop(client);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn a_switch_to_another_protocol_is_refused() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(60));
+    let proxy = Proxy::start(&upstream).await;
+
+    let mut client = client(proxy.address).await;
+    client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .expect("send opening");
+    let mut origin = accept(&listener).await;
+    read_head(&mut origin, &mut Vec::new())
+        .await
+        .expect("opening head");
+    origin
+        .write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .await
+        .expect("switch");
+    let (head, _) = read_response(&mut client, &mut Vec::new(), false).await;
+    assert_eq!(status(&head), 502, "{head}");
+    assert!(eof_within(&mut origin, GUARD).await, "upstream closed");
+    assert_eq!(upstream.snapshot().upstream_failures, 1);
+    drop(client);
+    proxy.stop().await;
+}
+
+/// Opens a tunnel and returns both ends once the 101 has arrived.
+async fn open_tunnel(proxy: &Proxy, listener: &TcpListener) -> (TcpStream, TcpStream) {
+    let mut client = client(proxy.address).await;
+    client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .expect("send opening");
+    let mut origin = accept(listener).await;
+    read_head(&mut origin, &mut Vec::new())
+        .await
+        .expect("opening head");
+    origin.write_all(SWITCHING).await.expect("switch");
+    let head = read_head(&mut client, &mut Vec::new())
+        .await
+        .expect("101 head");
+    assert_eq!(status(&head), 101, "{head}");
+    (client, origin)
+}
+
+#[tokio::test]
+async fn a_silent_tunnel_is_closed_after_its_idle_timeout() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(1));
+    let proxy = Proxy::start(&upstream).await;
+    let (mut client, mut origin) = open_tunnel(&proxy, &listener).await;
+
+    // Traffic within the interval keeps it open.
+    let mut buffer = Vec::new();
+    for _ in 0..3 {
+        sleep(Duration::from_millis(500)).await;
+        client.write_all(b"x").await.expect("send");
+        expect_bytes(&mut origin, &mut buffer, b"x").await;
+    }
+    let silent = Instant::now();
+    assert!(eof_within(&mut client, GUARD).await, "client closed");
+    assert!(eof_within(&mut origin, GUARD).await, "origin closed");
+    let waited = silent.elapsed();
+    assert!(
+        waited >= Duration::from_millis(900) && waited < Duration::from_secs(5),
+        "{waited:?}"
+    );
+    eventually("tunnel released", || {
+        upstream.snapshot().active_exchanges == 0
+    })
+    .await;
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_ends_open_tunnels_promptly() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(600));
+    let proxy = Proxy::start(&upstream).await;
+    let (mut client, mut origin) = open_tunnel(&proxy, &listener).await;
+
+    let took = proxy.stop().await;
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(eof_within(&mut client, GUARD).await, "client closed");
+    assert!(eof_within(&mut origin, GUARD).await, "origin closed");
+}
+
 // ----- Pure helpers -----------------------------------------------------------
 
 #[test]
@@ -1874,6 +2140,33 @@ fn hop_by_hop_removal_follows_every_connection_field_and_token() {
     assert!(headers.get("connection").is_none());
     assert_eq!(headers.get("x-c").unwrap(), "3");
     assert_eq!(headers.get("trailer").unwrap(), "x-sum");
+}
+
+#[test]
+fn header_tokens_are_matched_per_element_and_without_case() {
+    use hyper::{HeaderMap, header};
+    let mut headers = HeaderMap::new();
+    headers.append(
+        "connection",
+        HeaderValue::from_static("keep-alive, Upgrade"),
+    );
+    headers.append("upgrade", HeaderValue::from_static("WebSocket"));
+    assert!(super::header_has_token(
+        &headers,
+        &header::CONNECTION,
+        "upgrade"
+    ));
+    assert!(super::header_has_token(
+        &headers,
+        &header::UPGRADE,
+        "websocket"
+    ));
+    headers.insert("upgrade", HeaderValue::from_static("websocketx, h2c"));
+    assert!(!super::header_has_token(
+        &headers,
+        &header::UPGRADE,
+        "websocket"
+    ));
 }
 
 #[test]

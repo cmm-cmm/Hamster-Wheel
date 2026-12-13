@@ -162,6 +162,8 @@ progress_timeout = 30         # seconds, 1-3600, inactivity in either direction
 idle_timeout = 4              # seconds, 1-3600
 max_idle = 64                 # idle connections kept, 0-4096; 0: no reuse
 preserve_host = true          # forward the client's Host
+websocket = false             # relay WebSocket upgrades (Reverb, Socket.IO, Next.js HMR)
+websocket_idle_timeout = 3600 # seconds, 1-86400, with no byte either way; needs websocket = true
 
 [[hosts.locations]]
 path = "/legacy"

@@ -26,6 +26,8 @@ progress_timeout = 30         # seconds, 1-3600
 idle_timeout = 4              # seconds, 1-3600
 max_idle = 64                 # 0-4096; 0 disables connection reuse
 preserve_host = true
+websocket = false             # true relays WebSocket upgrades
+websocket_idle_timeout = 3600 # seconds, 1-86400; only with websocket = true
 ```
 
 Only `upstream` is required. It must be `http://host[:port]` with no path
@@ -145,8 +147,9 @@ Request, before sending upstream:
 - `Expect` is not forwarded. Hyper's server sends `100 Continue` downstream when
   the body is first read, which is when Hamster starts streaming it.
 - `CONNECT` authority-form and `OPTIONS *` are rejected with 400 by routing
-  before proxy checkout. Upgrades are not supported: `Upgrade` is stripped,
-  so a WebSocket handshake reaches the upstream as an ordinary request.
+  before proxy checkout. Unless the location sets `websocket = true`,
+  `Upgrade` is stripped, so a WebSocket handshake reaches the upstream as an
+  ordinary request. See "WebSocket" below for the opt-in path.
 - The request is always sent as HTTP/1.1.
 
 Response, before sending downstream (the upstream is untrusted input):
@@ -160,10 +163,47 @@ Response, before sending downstream (the upstream is untrusted input):
   have. Hyper does not validate that value because there is no body to frame,
   so Hamster does: all values must parse and agree, otherwise 502.
 - On 204 and 304 any `Content-Length` is dropped.
-- A 101 is a 502: `Upgrade` was stripped, so it was never requested, and the
-  connection is no longer HTTP. Other 1xx responses are consumed by Hyper and
-  not relayed.
+- On the ordinary path a 101 is a 502: `Upgrade` was stripped, so it was never
+  requested, and the connection is no longer HTTP. Other 1xx responses are
+  consumed by Hyper and not relayed.
 - Status, reason-independent headers and the upstream `Server`/`Date` are kept.
+
+## WebSocket
+
+Off by default. With `websocket = true` on a proxy location:
+
+- A request is relayed as a WebSocket opening handshake only when it is an
+  HTTP/1.1 `GET` with no body whose `Connection` names `upgrade` and whose
+  `Upgrade` names `websocket` (ASCII case ignored). Everything else, including
+  any other `Upgrade` protocol, takes the ordinary path, where `Upgrade` is
+  stripped. HTTP/2 clients cannot open a WebSocket here: RFC 8441 extended
+  CONNECT is not implemented, and browsers fall back to HTTP/1.1.
+- The request is rewritten like any other (origin-form target, hop-by-hop
+  removal, `X-Forwarded-*`), then sent with `Connection: upgrade` and
+  `Upgrade: websocket`. `Sec-WebSocket-*` fields are end-to-end and pass
+  through untouched; the upstream validates the key and chooses the
+  subprotocol and extensions.
+- It goes out on a new upstream connection that is never taken from or
+  returned to the idle pool, and it is never retried.
+- A 101 whose `Upgrade` names `websocket` is relayed with the upstream's
+  end-to-end fields; `hamster_proxy_websocket_upgrades_total` counts it. A 101
+  to any other protocol is a 502. Any other status (400, 401, 403, 426, ...) is
+  relayed as an ordinary response and its connection then closes.
+- After the 101, both sockets are joined byte for byte. Bytes the upstream sent
+  right behind its 101 head are not lost. A half-close on one side is passed
+  on as a write shutdown on the other, and the opposite direction keeps
+  flowing. The tunnel ends when both directions have ended, when either fails,
+  or when no byte has been read from either side for `websocket_idle_timeout`
+  (default 3600 s, 1-86400). Write stalls are still bounded by the downstream
+  write-progress timeout and the upstream `progress_timeout`.
+- The tunnel runs on the task that served the client connection, so it keeps
+  counting toward `server.max_connections`, the open-connection gauge and
+  `hamster_proxy_active_exchanges` until it closes.
+- On shutdown or a restart, open tunnels are closed at once rather than
+  drained: a WebSocket has no request boundary to drain to, and clients are
+  expected to reconnect.
+- Hamster does not parse frames. Message size limits, pings and close codes
+  are the application's business.
 
 ## Forwarding metadata
 
@@ -410,8 +450,8 @@ does not erase them:
   without an installed target, real-NIC behaviour, a separate IPv6 network
   probe, and every scheduler interleaving close to response EOF, driver failure,
   and shutdown.
-- **Future features:** upstream TLS, HTTP/2, HTTP/3, WebSocket/Upgrade,
-  CONNECT, load balancing, multiple upstream endpoints, health checks, and
+- **Future features:** upstream TLS, HTTP/2, HTTP/3, protocol upgrades other
+  than WebSocket, CONNECT, load balancing, multiple upstream endpoints, health checks, and
   DNS re-resolution.
 
 Checkpoint hygiene: HEAD `a7a31b45448d2d4aa324980965c834c7166aa5bb`

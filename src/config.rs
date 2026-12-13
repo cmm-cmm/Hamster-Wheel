@@ -31,7 +31,8 @@ use crate::php_worker::{
 };
 use crate::proxy::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_IDLE, DEFAULT_PROGRESS_TIMEOUT,
-    DEFAULT_RESPONSE_HEADER_TIMEOUT, MAX_IDLE_LIMIT, ProxyConfig, Upstream,
+    DEFAULT_RESPONSE_HEADER_TIMEOUT, DEFAULT_WEBSOCKET_IDLE_TIMEOUT, MAX_IDLE_LIMIT,
+    MAX_WEBSOCKET_IDLE_SECONDS, ProxyConfig, Upstream,
 };
 use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
@@ -380,6 +381,8 @@ struct RawProxy {
     idle_timeout: Option<u64>,
     max_idle: Option<usize>,
     preserve_host: Option<bool>,
+    websocket: Option<bool>,
+    websocket_idle_timeout: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1178,6 +1181,8 @@ enum ValidatedHandler {
         idle_timeout: Duration,
         max_idle: usize,
         preserve_host: bool,
+        websocket: bool,
+        websocket_idle_timeout: Duration,
     },
     FastCgi {
         resolved_root: PathBuf,
@@ -2134,6 +2139,23 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
             "{context}.proxy.max_idle must be between 0 and {MAX_IDLE_LIMIT}"
         )));
     }
+    let websocket = proxy.websocket.unwrap_or(false);
+    let websocket_idle_timeout = match proxy.websocket_idle_timeout {
+        None => DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
+        Some(seconds) if (1..=MAX_WEBSOCKET_IDLE_SECONDS).contains(&seconds) => {
+            if !websocket {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.proxy.websocket_idle_timeout is set but websocket is not enabled"
+                )));
+            }
+            Duration::from_secs(seconds)
+        }
+        Some(_) => {
+            return Err(ConfigError::Validation(format!(
+                "{context}.proxy.websocket_idle_timeout must be between 1 and {MAX_WEBSOCKET_IDLE_SECONDS} seconds"
+            )));
+        }
+    };
     Ok(ValidatedHandler::Proxy {
         upstream_host: host.to_owned(),
         upstream_port: port,
@@ -2144,6 +2166,8 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
         idle_timeout,
         max_idle,
         preserve_host: proxy.preserve_host.unwrap_or(true),
+        websocket,
+        websocket_idle_timeout,
     })
 }
 
@@ -2400,6 +2424,8 @@ pub(crate) fn compile_validated_from(
                     idle_timeout,
                     max_idle,
                     preserve_host,
+                    websocket,
+                    websocket_idle_timeout,
                 } => {
                     let field = format!(
                         "hosts[{host_index}] ({:?}).locations[{location_index}].proxy.upstream",
@@ -2412,7 +2438,7 @@ pub(crate) fn compile_validated_from(
                         })?;
                     let label = format!("{}{}", host.name, location.path);
                     let fingerprint = format!(
-                        "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}"
+                        "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}"
                     );
                     identity
                         .upstreams
@@ -2435,6 +2461,8 @@ pub(crate) fn compile_validated_from(
                             idle_timeout,
                             max_idle,
                             preserve_host,
+                            websocket,
+                            websocket_idle_timeout,
                             max_buf_size: validated.http_limits.http1_max_buffer_size(),
                         }),
                     };
