@@ -67,7 +67,12 @@ function hamster_open_worker_stdin()
 
 function hamster_read_exact($stream, int $length): ?string
 {
-    $result = '';
+    // One fread nearly always returns all of it from the stream's buffer;
+    // the loop below is for the rest.
+    $result = fread($stream, $length);
+    if ($result === false) {
+        throw new RuntimeException('stdin read failed');
+    }
     while (strlen($result) < $length) {
         $chunk = fread($stream, $length - strlen($result));
         if ($chunk === false) {
@@ -86,13 +91,19 @@ function hamster_read_exact($stream, int $length): ?string
 
 function hamster_write_all($stream, string $bytes): void
 {
+    // The first write passes the string itself: a pipe or socket nearly
+    // always takes all of it, and only a retry needs the substring copy.
+    $written = fwrite($stream, $bytes);
     $offset = 0;
-    while ($offset < strlen($bytes)) {
-        $written = fwrite($stream, substr($bytes, $offset));
+    while (true) {
         if ($written === false || $written === 0) {
             throw new RuntimeException('stdout write failed');
         }
         $offset += $written;
+        if ($offset >= strlen($bytes)) {
+            break;
+        }
+        $written = fwrite($stream, substr($bytes, $offset));
     }
     fflush($stream);
 }
@@ -270,15 +281,25 @@ function hamster_bytes_u32(string $bytes, int &$offset): string
     return hamster_take($bytes, $offset, hamster_u32($bytes, $offset));
 }
 
+// The decoder reads every field in place, without the helper call per field
+// that hamster_u16() and friends make: those calls were most of the time a
+// worker spent decoding a request.
 function hamster_decode_request(string $payload): array
 {
-    $offset = 0;
-    $kind = ord(hamster_take($payload, $offset, 1));
+    // inet_ntop() is the dearest call here and a worker sees the same few
+    // addresses again and again, so their text forms are kept.
+    static $addresses = [];
+    $length = strlen($payload);
+    // kind, id, HTTP version, scheme and the peer's address family.
+    if ($length < 12) {
+        throw new RuntimeException('truncated payload at 0');
+    }
+    $kind = ord($payload[0]);
     if ($kind !== HAMSTER_REQUEST) {
         throw new RuntimeException("expected request frame, received {$kind}");
     }
-    $id = hamster_u64($payload, $offset);
-    $httpVersionCode = hamster_u8($payload, $offset);
+    $id = unpack('J', $payload, 1)[1];
+    $httpVersionCode = ord($payload[9]);
     $httpVersion = match ($httpVersionCode) {
         1 => 'HTTP/1.0',
         2 => 'HTTP/1.1',
@@ -287,43 +308,111 @@ function hamster_decode_request(string $payload): array
     };
     // The scheme of the client's connection, established by the Hamster
     // listener that accepted it. Never inferred from a forwarding header.
-    $schemeCode = hamster_u8($payload, $offset);
+    $schemeCode = ord($payload[10]);
     $scheme = match ($schemeCode) {
         1 => 'http',
         2 => 'https',
         default => throw new RuntimeException("unsupported scheme {$schemeCode}"),
     };
-    $peer = hamster_decode_endpoint($payload, $offset);
-    $local = hamster_decode_endpoint($payload, $offset);
-    $request = [
-        'id' => $id,
-        'http_version' => $httpVersion,
-        'scheme' => $scheme,
-        'peer_addr' => $peer['address'],
-        'peer_port' => $peer['port'],
-        'local_addr' => $local['address'],
-        'local_port' => $local['port'],
-        'method' => hamster_bytes_u16($payload, $offset),
-        'uri' => hamster_bytes_u32($payload, $offset),
-        'path' => hamster_bytes_u32($payload, $offset),
-        'query' => hamster_bytes_u32($payload, $offset),
-        'headers' => [],
-    ];
-    $headerCount = hamster_u16($payload, $offset);
+    $offset = 11;
+    $endpoints = [];
+    for ($side = 0; $side < 2; $side++) {
+        if ($offset >= $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $family = ord($payload[$offset]);
+        $size = match ($family) {
+            4 => 4,
+            6 => 16,
+            default => throw new RuntimeException("unsupported address family {$family}"),
+        };
+        if ($offset + 1 + $size + 2 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $packed = substr($payload, $offset + 1, $size);
+        $address = $addresses[$packed] ?? null;
+        if ($address === null) {
+            $address = inet_ntop($packed);
+            if ($address === false) {
+                throw new RuntimeException("invalid address bytes for family {$family}");
+            }
+            if (count($addresses) >= 256) {
+                $addresses = [];
+            }
+            $addresses[$packed] = $address;
+        }
+        $offset += 1 + $size;
+        $endpoints[] = $address;
+        $endpoints[] = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+        $offset += 2;
+    }
+    // method (u16 length), then uri, path and query (u32 lengths).
+    $fields = [];
+    for ($field = 0; $field < 4; $field++) {
+        $wide = $field !== 0;
+        $prefix = $wide ? 4 : 2;
+        if ($offset + $prefix > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $size = unpack($wide ? 'N' : 'n', $payload, $offset)[1];
+        $offset += $prefix;
+        if ($offset + $size > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $fields[] = substr($payload, $offset, $size);
+        $offset += $size;
+    }
+    if ($offset + 2 > $length) {
+        throw new RuntimeException("truncated payload at {$offset}");
+    }
+    $headerCount = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+    $offset += 2;
     if ($headerCount > HAMSTER_MAX_HEADERS) {
         throw new RuntimeException("too many headers: {$headerCount}");
     }
+    $headers = [];
     for ($index = 0; $index < $headerCount; $index++) {
-        $request['headers'][] = [
-            hamster_bytes_u16($payload, $offset),
-            hamster_bytes_u32($payload, $offset),
-        ];
+        if ($offset + 2 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $size = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+        $offset += 2;
+        if ($offset + $size + 4 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $name = substr($payload, $offset, $size);
+        $offset += $size;
+        $size = unpack('N', $payload, $offset)[1];
+        $offset += 4;
+        if ($offset + $size > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $headers[] = [$name, substr($payload, $offset, $size)];
+        $offset += $size;
     }
-    $request['body'] = hamster_bytes_u32($payload, $offset);
-    if ($offset !== strlen($payload)) {
-        throw new RuntimeException('request has trailing bytes');
+    if ($offset + 4 > $length) {
+        throw new RuntimeException("truncated payload at {$offset}");
     }
-    return $request;
+    $size = unpack('N', $payload, $offset)[1];
+    $offset += 4;
+    if ($offset + $size !== $length) {
+        throw new RuntimeException($offset + $size > $length ? "truncated payload at {$offset}" : 'request has trailing bytes');
+    }
+    return [
+        'id' => $id,
+        'http_version' => $httpVersion,
+        'scheme' => $scheme,
+        'peer_addr' => $endpoints[0],
+        'peer_port' => $endpoints[1],
+        'local_addr' => $endpoints[2],
+        'local_port' => $endpoints[3],
+        'method' => $fields[0],
+        'uri' => $fields[1],
+        'path' => $fields[2],
+        'query' => $fields[3],
+        'headers' => $headers,
+        'body' => substr($payload, $offset, $size),
+    ];
 }
 
 /** @return array{address:string,port:int} */
@@ -397,20 +486,22 @@ function hamster_encode_response_frame(array $response): string|HamsterLargeResp
 function hamster_encode_response_head(array $response): string
 {
     $headers = $response['headers'] ?? [];
-    if (count($headers) > HAMSTER_MAX_HEADERS) {
+    $count = count($headers);
+    if ($count > HAMSTER_MAX_HEADERS) {
         throw new RuntimeException('too many response headers');
     }
-    $payload = chr(HAMSTER_RESPONSE)
-        . hamster_pack_u64($response['id'])
-        . hamster_pack_u16($response['status'])
-        . hamster_pack_u16(count($headers));
+    // One pack() per header instead of the field helpers, for the same reason
+    // as the decoder.
+    $payload = pack('CJnn', HAMSTER_RESPONSE, $response['id'], $response['status'], $count);
     foreach ($headers as [$name, $value]) {
-        $payload .= hamster_pack_bytes_u16($name) . hamster_pack_bytes_u32($value);
+        if (strlen($name) > 0xffff) {
+            throw new RuntimeException('u16 string too large');
+        }
+        $payload .= pack('n', strlen($name)) . $name . pack('N', strlen($value)) . $value;
     }
-    return $payload . hamster_pack_u32(strlen($response['body'] ?? ''));
+    return $payload . pack('N', strlen($response['body'] ?? ''));
 }
 
-/** Whether the server allows a response before the request's cleanup. */
 function hamster_respond_before_cleanup(): bool
 {
     return getenv('HAMSTER_RESPOND_BEFORE_CLEANUP') === '1';

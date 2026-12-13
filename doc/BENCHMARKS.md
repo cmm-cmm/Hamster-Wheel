@@ -3377,3 +3377,71 @@ throughput change outside this host's noise; the server's ~54 µs of CPU per
 request is mostly kernel time (sockets, pipes, context switches between
 processes), so the hello W4 C4 cell stays near 1.45-1.48x FrankenPHP and the
 Laravel cells near 1.0x, where PHP itself spends 1.4-1.7 ms per request.
+
+### 2026-12-13 — Decoding a request in the PHP worker (Linux)
+
+**Question.** The hello W4 C4 cell stayed at 1.45-1.48x FrankenPHP while the
+server's own CPU per request no longer moved. Where does the rest of a
+request's time go, and can it be cut?
+
+**Method.** Per-process accounting (utime and stime from
+`/proc/PID/stat` for the server and for its PHP children, 60,000 `/hello` at
+W4 C4, `php.prefork = true`, release build of dev at 6d3d374) split each side
+into user and kernel time. `benchmarks/php_protocol_cost.php` times
+`hamster_decode_request()` and `hamster_encode_response()` alone on the frame
+a `/hello` from oha produces. `strace -c` on one forked worker counted its
+system calls. The comparison with FrankenPHP 1.12.0 is
+`benchmarks/frankenphp_linux.py --prefork worker`, run twice; raw output, one line per
+cell and server with its run number, in
+`benchmarks/results/php_protocol_20261213.jsonl`. PHP is the FrankenPHP
+php-cli 8.5.3 behind `php/8.5/php`, without OPcache, as in every hello cell.
+
+FACT: a PHP worker spent 22-24 µs of user CPU and 9-11 µs of kernel CPU per
+`/hello`; the server spent 25-29 µs user and 24-32 µs kernel. FACT:
+decoding the request took 4,740 ns of that and encoding the response 810 ns.
+The decoder called a helper per field (`hamster_u16()`, `hamster_take()`,
+`hamster_need()` and `inet_ntop()` for both addresses), about seventy PHP
+calls per request.
+
+**Change.** `protocol.php` reads each field in place, keeps the text of the
+last 256 addresses it converted, packs the response head with one `pack()`
+per header, reads a frame with one `fread()` when the stream holds it whole,
+and writes it without the substring copy that only a short write needs. The
+frames on the wire are unchanged; the helpers stay for code that uses them.
+New checks in `protocol_test.php` refuse every truncated prefix of a request
+and compare the packed head with the field helpers' bytes; they pass against
+the old `protocol.php` as well.
+
+| `php_protocol_cost.php` | Before | After |
+|---|---:|---:|
+| decode request | 4,740 ns | 1,882 ns |
+| encode response | 810 ns | 497 ns |
+
+| W4 C4, three A/B rounds | Before | After |
+|---|---:|---:|
+| rps | 21,642 / 19,902 / 20,530 | 24,002 / 22,098 / 23,165 |
+| PHP user µs per request | 23 / 23 / 24 | 14 / 16 / 17 |
+| server user + kernel µs per request | 56 / 60 / 58 | 53 / 57 / 56 |
+
+| Cell (median rps) | Run 1 Hamster | FrankenPHP | Ratio | Run 2 Hamster | FrankenPHP | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| worker hello W1 C1 | 8302 | 4561 | 1.82 | 8323 | 5053 | 1.65 |
+| worker json W1 C1 | 7559 | 4666 | 1.62 | 8916 | 5175 | 1.72 |
+| worker echo 12 B W1 C1 | 6584 | 3733 | 1.76 | 7120 | 4466 | 1.59 |
+| worker hello W4 C4 | 23543 | 15401 | 1.53 | 25322 | 16313 | 1.55 |
+| worker hello W4 C32 | 39078 | 20261 | 1.93 | 39846 | 19591 | 2.03 |
+
+FACT: PHP's user time per request fell by about 7 µs and every worker cell
+was at or above 1.5x FrankenPHP in both runs; the W4 C4 cell, at 1.45-1.48x
+in the entries above, was 1.53x and 1.55x. FACT: a forked worker makes one
+`poll`, one `recvfrom` and one `sendto` per request; the `poll` is PHP's
+socket stream checking its timeout before each read. Reading with
+`socket_recv()` instead saved about 0.4 µs per round trip in a socketpair
+test, so it was left out: it would bypass the stream that adapters are given.
+mimalloc as the server's allocator was also tried (three A/B rounds at C4 and
+two at C32) and gave no difference outside this host's noise, so it was not
+added. The Laravel cells were not run again; PHP spends 1.4-1.7 ms per
+request there and the decoder's 3 µs cannot move them. INFERENCE: the W4 C4
+margin over 1.5x is a few percent on a host whose runs vary by about 10%; the
+remaining time is mostly the wake-ups between oha, the server and the worker
+process, which an out-of-process worker cannot avoid.
