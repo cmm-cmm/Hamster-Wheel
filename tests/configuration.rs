@@ -733,12 +733,29 @@ fn rejects_out_of_range_proxy_limits() {
         ("progress_timeout", "0"),
         ("idle_timeout", "0"),
         ("max_idle", "4097"),
+        ("websocket_idle_timeout", "0"),
+        ("websocket_idle_timeout", "86401"),
     ] {
         let message = validation_message(&proxy_config(&format!(
             "upstream = \"http://127.0.0.1:3000\"\n{field} = {value}"
         )));
         assert!(message.contains(&format!("proxy.{field}")), "{message}");
     }
+}
+
+#[test]
+fn websocket_is_opt_in_and_its_idle_timeout_needs_it() {
+    let full =
+        "upstream = \"http://127.0.0.1:3000\"\nwebsocket = true\nwebsocket_idle_timeout = 86400";
+    let runtime = config::compile_str(&proxy_config(full), Path::new(".")).unwrap();
+    assert_eq!(runtime.upstreams().len(), 1);
+    let message = validation_message(&proxy_config(
+        "upstream = \"http://127.0.0.1:3000\"\nwebsocket_idle_timeout = 60",
+    ));
+    assert!(
+        message.contains("websocket_idle_timeout is set but websocket is not enabled"),
+        "{message}"
+    );
 }
 
 #[test]

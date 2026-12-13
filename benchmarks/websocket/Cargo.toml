@@ -1,0 +1,13 @@
+# Standalone: a load client and an echo origin for the proxy's WebSocket
+# tunnel. Not part of the Hamster build. See doc/BENCHMARKS.md.
+[package]
+name = "hamster-websocket-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }

@@ -899,11 +899,17 @@ async fn serve_http<I>(
     } = context;
     let transport = connection_info.transport();
     let request_signals = Arc::clone(&close_signals);
+    // Only HTTP/1.1 can switch protocols on the connection itself.
+    let tunnels = (!http2).then(crate::tunnel::TunnelSlot::default);
+    let request_tunnels = tunnels.clone();
     let service =
         hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
             // Whether this request may leave body bytes unread when the
             // connection closes; see `LingeringClose`.
             request_signals.request_declared_body(!request.body().is_end_stream());
+            if let Some(slot) = &request_tunnels {
+                request.extensions_mut().insert(slot.clone());
+            }
             // Made before routing, so every backend sees it as a header.
             let assigned = request_id
                 .as_ref()
@@ -1015,7 +1021,11 @@ async fn serve_http<I>(
         .timer(TokioTimer::new())
         .header_read_timeout(http_limits.header_read_timeout())
         .max_buf_size(http_limits.http1_max_buffer_size());
-    let connection = builder.serve_connection(TokioIo::new(io), service);
+    // Upgrades are only ever completed by a handler that asked for them (the
+    // proxy's WebSocket relay); any other 101 closes the connection.
+    let connection = builder
+        .serve_connection(TokioIo::new(io), service)
+        .with_upgrades();
     tokio::pin!(connection);
 
     tokio::select! {
@@ -1057,6 +1067,15 @@ async fn serve_http<I>(
                     );
                 }
             }
+        }
+    }
+    // A switched protocol carries on, on this task, so the socket stays
+    // counted until it closes. A stop ends it at once: a tunnel has no
+    // request boundary to drain to, and WebSocket clients reconnect.
+    if let Some(tunnel) = tunnels.as_ref().and_then(crate::tunnel::TunnelSlot::take) {
+        tokio::select! {
+            () = tunnel => {}
+            _ = shutdown.wait_for(|stop| *stop) => {}
         }
     }
 }

@@ -61,6 +61,7 @@ use crate::{
     response_body::ResponseBody,
     server::error_chain_has_io_kind,
     transport::ConnectionInfo,
+    tunnel::{TunnelSlot, relay},
     write_progress::{ProgressDeadline, WriteProgressTimeout},
 };
 
@@ -72,6 +73,10 @@ pub const DEFAULT_PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DEFAULT_MAX_IDLE: usize = 64;
 pub const MAX_IDLE_LIMIT: usize = 4_096;
+/// How long a WebSocket tunnel may carry no byte in either direction. Most
+/// WebSocket servers ping well inside this, so it only reaps dead peers.
+pub const DEFAULT_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(3_600);
+pub const MAX_WEBSOCKET_IDLE_SECONDS: u64 = 86_400;
 
 /// Upstream failure notices are rate limited like the body budget's: a dead
 /// upstream must not turn request volume into stderr volume.
@@ -100,6 +105,11 @@ pub struct ProxyConfig {
     pub idle_timeout: Duration,
     pub max_idle: usize,
     pub preserve_host: bool,
+    /// Relay `Upgrade: websocket` requests; off by default, and then
+    /// `Upgrade` is stripped like any other hop-by-hop field.
+    pub websocket: bool,
+    /// See [`DEFAULT_WEBSOCKET_IDLE_TIMEOUT`].
+    pub websocket_idle_timeout: Duration,
     /// Hyper's per-connection read/write buffer bound for upstream connections.
     pub max_buf_size: usize,
 }
@@ -121,6 +131,8 @@ pub struct UpstreamSnapshot {
     pub upstream_timeouts: u64,
     /// Invalid or missing upstream responses, before or after commit.
     pub upstream_failures: u64,
+    /// WebSocket upgrades the upstream accepted and Hamster relayed.
+    pub websocket_upgrades: u64,
 }
 
 #[derive(Default)]
@@ -132,6 +144,7 @@ struct Counters {
     connect_failures: AtomicU64,
     upstream_timeouts: AtomicU64,
     upstream_failures: AtomicU64,
+    websocket_upgrades: AtomicU64,
 }
 
 pub struct Upstream {
@@ -188,6 +201,7 @@ impl Upstream {
             connect_failures: counters.connect_failures.load(Ordering::Relaxed),
             upstream_timeouts: counters.upstream_timeouts.load(Ordering::Relaxed),
             upstream_failures: counters.upstream_failures.load(Ordering::Relaxed),
+            websocket_upgrades: counters.websocket_upgrades.load(Ordering::Relaxed),
         }
     }
 
@@ -256,7 +270,9 @@ impl Upstream {
         drop(evicted);
     }
 
-    async fn connect(&self) -> Result<Connection, ConnectFailure> {
+    /// Opens a new connection. With `upgrades`, its driver hands the socket
+    /// over after a 101; such a connection is never pooled.
+    async fn connect(&self, upgrades: bool) -> Result<Connection, ConnectFailure> {
         let connect = async {
             #[cfg(test)]
             if let Some(delay) = self.faults.connect_delay() {
@@ -282,11 +298,17 @@ impl Upstream {
             .handshake::<_, RequestBody>(TokioIo::new(stream))
             .await
             .map_err(ConnectFailure::Handshake)?;
-        let driver = tokio::spawn(async move {
-            // Errors surface to the exchange through the response future or
-            // the response body; the driver itself has no one else to tell.
-            let _ = driver.await;
-        })
+        // Errors surface to the exchange through the response future or the
+        // response body; the driver itself has no one else to tell.
+        let driver = if upgrades {
+            tokio::spawn(async move {
+                let _ = driver.with_upgrades().await;
+            })
+        } else {
+            tokio::spawn(async move {
+                let _ = driver.await;
+            })
+        }
         .abort_handle();
         self.counters
             .connections_opened
@@ -421,6 +443,8 @@ struct Lease {
     connection: Option<Connection>,
     /// `None` when the request had no body.
     request: Option<Arc<RequestProgress>>,
+    /// False for a connection opened to carry an upgrade.
+    poolable: bool,
 }
 
 impl Lease {
@@ -433,6 +457,7 @@ impl Lease {
             upstream: Arc::clone(upstream),
             connection: None,
             request: None,
+            poolable: true,
         }
     }
 
@@ -446,6 +471,7 @@ impl Lease {
     /// handed to Hyper. The caller has already established a clean response end.
     fn release(mut self) {
         if let Some(connection) = self.connection.take()
+            && self.poolable
             && self.request_complete()
         {
             self.upstream.check_in(connection);
@@ -753,6 +779,11 @@ pub(crate) async fn serve(
     if request.method() == Method::CONNECT {
         return simple_response(StatusCode::NOT_IMPLEMENTED, "Not Implemented");
     }
+    if upstream.config.websocket
+        && let Some(slot) = websocket_request(&request)
+    {
+        return serve_websocket(upstream, request, connection, slot).await;
+    }
     let mut lease = Lease::new(upstream);
     let is_head = request.method() == Method::HEAD;
     let (mut request, progress) = match rewrite_request(&upstream.config, request, connection) {
@@ -769,7 +800,7 @@ pub(crate) async fn serve(
                 .fetch_add(1, Ordering::Relaxed);
             connection
         }
-        None => match upstream.connect().await {
+        None => match upstream.connect(false).await {
             Ok(connection) => connection,
             Err(failure) => return connect_failure_response(upstream, &failure),
         },
@@ -802,7 +833,7 @@ pub(crate) async fn serve(
                             .safe_retries
                             .fetch_add(1, Ordering::Relaxed);
                         request = unsent;
-                        connection = match upstream.connect().await {
+                        connection = match upstream.connect(false).await {
                             Ok(connection) => connection,
                             Err(failure) => {
                                 return connect_failure_response(upstream, &failure);
@@ -816,6 +847,128 @@ pub(crate) async fn serve(
             }
         }
     }
+}
+
+/// The connection's tunnel slot, when this is a WebSocket opening handshake
+/// Hamster can relay: an HTTP/1.1 GET with no body, `Connection: upgrade` and
+/// `Upgrade: websocket`. Anything else takes the ordinary path, where
+/// `Upgrade` is stripped. HTTP/2 connections carry no slot (RFC 8441 is not
+/// implemented), so they never qualify.
+fn websocket_request(request: &Request<Incoming>) -> Option<TunnelSlot> {
+    if request.version() != Version::HTTP_11
+        || request.method() != Method::GET
+        || !request.body().is_end_stream()
+        || !header_has_token(request.headers(), &header::CONNECTION, "upgrade")
+        || !header_has_token(request.headers(), &header::UPGRADE, "websocket")
+    {
+        return None;
+    }
+    request.extensions().get::<TunnelSlot>().cloned()
+}
+
+/// Whether any comma-separated element of any `name` field equals `token`,
+/// ignoring ASCII case.
+fn header_has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|element| element.trim().eq_ignore_ascii_case(token))
+}
+
+/// Relays a WebSocket opening handshake on a fresh upstream connection.
+///
+/// The connection is never pooled and never retried. If the upstream answers
+/// 101, the downstream gets a 101 and the connection task runs the tunnel
+/// once Hyper hands over both sockets. Any other answer is relayed as an
+/// ordinary response.
+async fn serve_websocket(
+    upstream: &Arc<Upstream>,
+    mut request: Request<Incoming>,
+    connection: ConnectionInfo,
+    slot: TunnelSlot,
+) -> HandlerResponse {
+    let downstream = hyper::upgrade::on(&mut request);
+    let mut lease = Lease::new(upstream);
+    lease.poolable = false;
+    let mut request = match rewrite_request(&upstream.config, request, connection) {
+        Ok((request, _)) => request,
+        Err((status, message)) => return simple_response(status, message),
+    };
+    // `rewrite_request` stripped both as hop-by-hop; this hop asks again.
+    let headers = request.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+
+    let mut connection = match upstream.connect(true).await {
+        Ok(connection) => connection,
+        Err(failure) => return connect_failure_response(upstream, &failure),
+    };
+    let response = connection.sender.try_send_request(request);
+    lease.connection = Some(connection);
+    let mut response = match await_head(response, None, upstream).await {
+        HeadOutcome::Response(response) => response,
+        HeadOutcome::TimedOut => {
+            upstream.record_failure(
+                &upstream.counters.upstream_timeouts,
+                format_args!("no response head within the response header timeout"),
+            );
+            return simple_response(StatusCode::GATEWAY_TIMEOUT, "Upstream Response Timeout");
+        }
+        HeadOutcome::Failed(error) => {
+            drop(lease.connection.take());
+            return send_failure_response(upstream, &error.into_error(), &None);
+        }
+    };
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        // Refused (for example 400, 401 or 426): an ordinary response, on a
+        // connection that closes afterwards.
+        return into_downstream_response(response, lease, false, upstream);
+    }
+    if !header_has_token(response.headers(), &header::UPGRADE, "websocket") {
+        upstream.record_failure(
+            &upstream.counters.upstream_failures,
+            format_args!("101 Switching Protocols to a protocol other than websocket"),
+        );
+        return simple_response(StatusCode::BAD_GATEWAY, "Invalid Upstream Response");
+    }
+    let upstream_socket = hyper::upgrade::on(&mut response);
+    upstream
+        .counters
+        .websocket_upgrades
+        .fetch_add(1, Ordering::Relaxed);
+
+    let (mut parts, _) = response.into_parts();
+    remove_hop_by_hop(&mut parts.headers);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts
+        .headers
+        .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    parts
+        .headers
+        .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    parts.version = Version::HTTP_11;
+    parts.extensions = Extensions::new();
+
+    let idle = upstream.config.websocket_idle_timeout;
+    slot.install(Box::pin(async move {
+        // Held for the tunnel's whole life: it keeps the exchange counted as
+        // active, and its connection's driver must not be aborted before it
+        // has handed over the upstream socket.
+        let _lease = lease;
+        let (Ok(downstream), Ok(upstream_socket)) = tokio::join!(downstream, upstream_socket)
+        else {
+            return;
+        };
+        relay(
+            TokioIo::new(downstream),
+            TokioIo::new(upstream_socket),
+            idle,
+        )
+        .await;
+    }));
+    Response::from_parts(parts, ResponseBody::buffered(Bytes::new()))
 }
 
 /// Waits for the response head. Its timer starts only once the request body

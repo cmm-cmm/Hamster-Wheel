@@ -43,6 +43,7 @@ mod static_files;
 mod test_ports;
 pub mod tls;
 mod transport;
+mod tunnel;
 pub mod validate;
 #[cfg(windows)]
 mod windows_child_containment;

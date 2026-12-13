@@ -3634,3 +3634,44 @@ cheaper trades safety for speed and is not done. A direct call of the
 listeners in place of the dispatcher would save about 60 µs (4-5%) but
 depends on Octane's internals. The 1M-rows page measured earlier is
 the same story: PHP and the database take the 6-8 s, the servers tie.
+
+## WebSocket through the proxy against FrankenPHP (Linux, 2026-12-13)
+
+FACT, measured on branch `proxy-websocket` (from `dev` 0e67c89), 4 vCPU.
+Hamster's `proxy` location with `websocket = true` against FrankenPHP
+1.14.1's Caddy `reverse_proxy`, both in front of the same origin. To keep the
+load generator and origin from setting the pace, both are small Rust
+programs (`benchmarks/websocket/`): the origin answers 101 and echoes bytes,
+the client opens CONNS tunnels and sends SIZE bytes then waits for the echo,
+ROUNDS times per tunnel. Neither proxy parses frames, so raw bytes measure
+the tunnel itself. Pinning: proxy on CPUs 0-1 (`taskset`), origin on 2,
+client on 3. Seven repetitions, server order alternating; medians. Proxy CPU
+is `utime + stime` from `/proc` before and after each run.
+
+| Cell | Round trips/s, Hamster | FrankenPHP | Ratio | Proxy CPU per round trip, Hamster | FrankenPHP | Ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 tunnel, 64 B | 12,634 | 11,564 | 1.09 | 38.5 µs | 61.0 µs | 1.58 |
+| 32 tunnels, 64 B | 93,281 | 76,304 | 1.22 | 19.9 µs | 20.1 µs | 1.01 |
+| 32 tunnels, 16 KiB | 61,521 | 63,205 | 0.97 | 31.1 µs | 26.3 µs | 0.84 |
+| 512 tunnels, 64 B | 98,105 | 77,605 | 1.26 | 20.3 µs | 21.2 µs | 1.04 |
+
+Rows: `benchmarks/results/websocket_linux_20261213/tunnel.jsonl`.
+
+Memory, FACT: 5,000 idle tunnels raised Hamster's RSS from 31 to 73 MiB
+(about 8.6 KiB per tunnel) and FrankenPHP's from 72 to 634 MiB (about 115
+KiB per tunnel). After the runs above, RSS peaked at 40 MiB for Hamster and
+196 MiB for FrankenPHP.
+
+Syscalls per round trip, FACT (`strace -c`, 32 tunnels, 16 KiB): Hamster 2
+`sendto` and 2 `recvfrom`, FrankenPHP 2 `write` and 4 `read` (half of them
+`EAGAIN`). INFERENCE: the 16 KiB cell is not lost to extra syscalls; the
+remaining difference is user-space and scheduling cost not measured here.
+Run-to-run spread is wide on this shared host (one single run of the
+32-tunnel 64 B cell gave 99,088 against 76,534), which is why only medians
+are quoted.
+
+A second set with Node.js on both ends (`ws` 8 echo server, `ws` client,
+not pinned; `node_ws.jsonl`) is bound by Node: throughput ratios 0.92-1.08,
+proxy CPU per round trip 1.11-1.54x lower for Hamster, RSS 25 against 129 MiB.
+A browser-style handshake through Hamster reached the origin with
+`X-Forwarded-For: 127.0.0.1` and `X-Forwarded-Proto: http`.

@@ -1,0 +1,14 @@
+[server]
+listen = "127.0.0.1:3910"
+
+[[hosts]]
+name = "127.0.0.1"
+
+[[hosts.locations]]
+path = "/"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3911"
+websocket = true
+websocket_idle_timeout = 600
