@@ -199,6 +199,45 @@ namespace {
     check('an error after an early response writes nothing more', ftell($failedAfter), $written);
     check('an error after an early response retires the worker', $client->shouldStop(), true);
 
+    // A body larger than one frame is staged as head and body and written as
+    // PART frames, including when it goes before cleanup.
+    putenv('HAMSTER_MAX_RESPONSE_SIZE=' . (4 * HAMSTER_MAX_FRAME));
+    $largeBody = str_repeat('L', HAMSTER_MAX_FRAME + 100);
+    $joinParts = static function ($stream): array {
+        rewind($stream);
+        $kinds = [];
+        $joined = '';
+        while (($prefix = fread($stream, 4)) !== '') {
+            $length = unpack('Nlength', $prefix)['length'];
+            $frame = '';
+            while (strlen($frame) < $length) {
+                $frame .= fread($stream, $length - strlen($frame));
+            }
+            $kinds[] = ord($frame[0]);
+            $joined .= substr($frame, 1);
+        }
+        return [$kinds, $joined];
+    };
+    foreach ([false, true] as $beforeCleanup) {
+        $large = fopen('php://memory', 'w+b');
+        $client = new HamsterOctaneClient($large, $beforeCleanup);
+        $client->respond($context, new \Laravel\Octane\OctaneResponse(
+            new \Symfony\Component\HttpFoundation\Response($largeBody)
+        ));
+        if (! $beforeCleanup) {
+            $client->markCleanupCompleted();
+            $client->flushResponse();
+        }
+        [$kinds, $joined] = $joinParts($large);
+        $kind = $beforeCleanup ? HAMSTER_RESPONSE_BEFORE_CLEANUP : HAMSTER_RESPONSE;
+        check(
+            'a large response goes as parts' . ($beforeCleanup ? ' before cleanup' : ''),
+            [$kinds, ord($joined[0]), substr($joined, -strlen($largeBody)) === $largeBody],
+            [[HAMSTER_PART, HAMSTER_LAST_PART], $kind, true]
+        );
+    }
+    putenv('HAMSTER_MAX_RESPONSE_SIZE');
+
     if ($failures > 0) {
         fwrite(STDERR, "{$failures} of {$checks} checks failed\n");
         exit(1);

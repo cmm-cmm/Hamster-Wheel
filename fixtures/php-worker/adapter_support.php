@@ -478,8 +478,13 @@ function hamster_guard_output(callable $operation): string
  *
  * @param  list<array{0:string,1:string}>  $headers
  */
-function hamster_response_frame(int $id, int $status, array $headers, string $body, string $adapter): string
-{
+function hamster_response_frame(
+    int $id,
+    int $status,
+    array $headers,
+    string $body,
+    string $adapter
+): string|HamsterLargeResponse {
     $kept = [];
     foreach ($headers as [$name, $value]) {
         if (! isset(HAMSTER_FORBIDDEN_RESPONSE_HEADERS[strtolower($name)])) {
@@ -487,14 +492,20 @@ function hamster_response_frame(int $id, int $status, array $headers, string $bo
         }
     }
     try {
-        $frame = hamster_encode_response(['id' => $id, 'status' => $status, 'headers' => $kept, 'body' => $body]);
+        $frame = hamster_encode_response_frame([
+            'id' => $id,
+            'status' => $status,
+            'headers' => $kept,
+            'body' => $body,
+        ]);
     } catch (RuntimeException $error) {
         // Too many headers, or one name longer than the u16 length field.
         fwrite(STDERR, "{$adapter}: response cannot be encoded: {$error->getMessage()}\n");
 
         return hamster_plain_response_frame($id, 500, 'Response Not Representable');
     }
-    if (strlen($frame) > hamster_max_response_size()) {
+    $length = is_string($frame) ? strlen($frame) : $frame->length();
+    if ($length > hamster_max_response_size()) {
         fwrite(STDERR, "{$adapter}: response of " . strlen($body) . " bytes exceeds php.max_response_size\n");
 
         return hamster_plain_response_frame($id, 500, 'Response Too Large');

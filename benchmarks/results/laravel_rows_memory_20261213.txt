@@ -1,0 +1,36 @@
+# memset.sh: RSS and PSS of each server process tree on /rows (1M rows, 4 workers); peak sampled every 0.1 s, VmHWM per process; anon/file/shm in MiB
+== round 1: before (dev 2fd2084 server + PHP adapter)
+idle total hamster 705 MiB RSS, 703 MiB PSS  [pid:anon/file/shm] 15018:1/6/0 15023:121/0/53 15025:121/0/53 15026:121/0/53 15027:121/0/53 
+peak total hamster 966 MiB RSS, 956 MiB PSS during 2 sequential /rows
+after total hamster 742 MiB RSS, 740 MiB PSS  15018:32/6/0 15023:121/0/53 15025:121/0/53 15026:121/0/53 15027:124/0/55 
+VmHWM MiB per process: 305 174 174 174 445 
+== round 1: after (PR #16 server + this branch's PHP adapter)
+idle total hamster 706 MiB RSS, 704 MiB PSS  [pid:anon/file/shm] 18300:1/6/0 18306:121/0/53 18307:121/0/53 18308:121/0/53 18309:121/0/53 
+peak total hamster 941 MiB RSS, 957 MiB PSS during 2 sequential /rows
+after total hamster 711 MiB RSS, 709 MiB PSS  18300:1/6/0 18306:121/0/53 18307:121/0/53 18308:121/0/53 18309:124/0/55 
+VmHWM MiB per process: 140 174 175 174 445 
+== round 1: FrankenPHP 1.12.0
+idle total frankenphp 202 MiB RSS, 202 MiB PSS  [pid:anon/file/shm] 21575:149/0/53 
+peak total frankenphp 402 MiB RSS, 426 MiB PSS during 2 sequential /rows
+after total frankenphp 212 MiB RSS, 212 MiB PSS  21575:157/0/55 
+VmHWM MiB per process: 478 
+== round 2: before (dev 2fd2084 server + PHP adapter)
+idle total hamster 706 MiB RSS, 704 MiB PSS  [pid:anon/file/shm] 22991:1/6/0 22996:121/0/53 22997:121/0/53 22998:121/0/53 22999:121/0/53 
+peak total hamster 996 MiB RSS, 982 MiB PSS during 2 sequential /rows
+after total hamster 743 MiB RSS, 741 MiB PSS  22991:32/6/0 22996:121/0/53 22997:121/0/53 22998:121/0/53 22999:124/0/55 
+VmHWM MiB per process: 305 175 174 174 445 
+== round 2: after (PR #16 server + this branch's PHP adapter)
+idle total hamster 707 MiB RSS, 705 MiB PSS  [pid:anon/file/shm] 25970:1/6/0 25975:121/0/53 25976:122/0/53 25977:121/0/53 25978:122/0/53 
+peak total hamster 974 MiB RSS, 948 MiB PSS during 2 sequential /rows
+after total hamster 712 MiB RSS, 710 MiB PSS  25970:1/6/0 25975:121/0/53 25976:122/0/53 25977:121/0/53 25978:125/0/55 
+VmHWM MiB per process: 140 174 175 174 446 
+== round 2: FrankenPHP 1.12.0
+idle total frankenphp 202 MiB RSS, 202 MiB PSS  [pid:anon/file/shm] 28810:149/0/53 
+peak total frankenphp 474 MiB RSS, 464 MiB PSS during 2 sequential /rows
+after total frankenphp 212 MiB RSS, 212 MiB PSS  28810:157/0/55 
+VmHWM MiB per process: 478 
+== after, distribution php8.3 instead of the static PHP 8.5.3 (memory only)
+idle total hamster 257 MiB RSS, 180 MiB PSS  [pid:anon/file/shm] 30225:1/6/0 30230:16/25/21 30231:16/24/21 30232:16/24/21 30233:16/24/21 
+peak total hamster 494 MiB RSS, 437 MiB PSS during 2 sequential /rows
+after total hamster 263 MiB RSS, 185 MiB PSS  30225:1/6/0 30230:19/26/22 30231:16/24/21 30232:16/24/21 30233:16/24/21 
+VmHWM MiB per process: 140 334 62 62 62 

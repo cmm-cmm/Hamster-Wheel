@@ -419,7 +419,13 @@ the worker learns from `HAMSTER_MAX_RESPONSE_SIZE`; going past it, a stray
 frame between parts or an empty message fails the request with `502` and
 retires the generation, because the rest of its parts are unread.
 `hamster_write_frame()` in `protocol.php` splits a large response by itself, so
-a worker script needs no change; it refuses one over the announced size, and
+a worker script needs no change. A script that builds its response with
+`hamster_encode_response_frame()` instead of `hamster_encode_response()` gets,
+for a response over one frame, a `HamsterLargeResponse` that holds the encoded
+head and shares the body string; `hamster_write_frame()` cuts the parts from
+the two, so the body is never copied into one frame string and the worker
+holds a large page once instead of twice. The bundled adapters do this.
+`hamster_write_frame()` refuses a response over the announced size, and
 the bundled adapters answer `500 Response Too Large` before it gets that far.
 Hamster reads each part straight into one buffer, sized once from the body
 length the RESPONSE head declares (a hint only; every part is still checked

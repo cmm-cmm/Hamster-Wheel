@@ -28,7 +28,7 @@ use Laravel\Octane\RequestContext;
  */
 final class HamsterOctaneClient implements Client, StoppableClient
 {
-    private ?string $pendingFrame = null;
+    private string|HamsterLargeResponse|null $pendingFrame = null;
     private bool $stopped = false;
     private bool $cleanupCompleted = false;
     /** Request ID whose response already went out before cleanup. */

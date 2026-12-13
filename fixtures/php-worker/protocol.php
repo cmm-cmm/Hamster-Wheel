@@ -107,8 +107,44 @@ function hamster_read_frame($stream): ?string
     return $payload;
 }
 
-function hamster_write_frame($stream, string $payload): void
+/**
+ * A RESPONSE too large for one frame, kept as its encoded head and its body.
+ * hamster_write_frame() sends it as PART frames cut from the two strings, so
+ * the body is never copied into one frame string first: a worker holding a
+ * 140 MB page then holds it once, not twice. hamster_encode_response_frame()
+ * returns one where hamster_encode_response() would build such a frame.
+ */
+final class HamsterLargeResponse
 {
+    public function __construct(public string $head, public string $body)
+    {
+    }
+
+    public function length(): int
+    {
+        return strlen($this->head) + strlen($this->body);
+    }
+
+    /** $size bytes of the payload head . body, from $offset. */
+    public function slice(int $offset, int $size): string
+    {
+        $headLength = strlen($this->head);
+        if ($offset >= $headLength) {
+            return substr($this->body, $offset - $headLength, $size);
+        }
+        if ($offset + $size <= $headLength) {
+            return substr($this->head, $offset, $size);
+        }
+        return substr($this->head, $offset) . substr($this->body, 0, $size - ($headLength - $offset));
+    }
+}
+
+function hamster_write_frame($stream, string|HamsterLargeResponse $payload): void
+{
+    if ($payload instanceof HamsterLargeResponse) {
+        hamster_write_parts($stream, $payload);
+        return;
+    }
     $length = strlen($payload);
     if ($length > HAMSTER_MAX_FRAME && hamster_is_response($payload)) {
         hamster_write_parts($stream, $payload);
@@ -134,9 +170,9 @@ function hamster_is_response(string $payload): bool
 }
 
 /** Writes a RESPONSE payload larger than one frame as PART frames. */
-function hamster_write_parts($stream, string $payload): void
+function hamster_write_parts($stream, string|HamsterLargeResponse $payload): void
 {
-    $length = strlen($payload);
+    $length = is_string($payload) ? strlen($payload) : $payload->length();
     if ($length > hamster_max_response_size()) {
         throw new RuntimeException("response of {$length} bytes exceeds the server's limit");
     }
@@ -144,7 +180,10 @@ function hamster_write_parts($stream, string $payload): void
         $size = min(HAMSTER_PART_BYTES, $length - $offset);
         $kind = $offset + $size === $length ? HAMSTER_LAST_PART : HAMSTER_PART;
         hamster_write_all($stream, pack('N', $size + 1) . chr($kind));
-        hamster_write_all($stream, substr($payload, $offset, $size));
+        hamster_write_all(
+            $stream,
+            is_string($payload) ? substr($payload, $offset, $size) : $payload->slice($offset, $size)
+        );
     }
 }
 
@@ -326,6 +365,30 @@ function hamster_pack_bytes_u32(string $value): string
 
 function hamster_encode_response(array $response): string
 {
+    $head = hamster_encode_response_head($response);
+    $body = $response['body'] ?? '';
+    // One interpolation sizes the result once, so a large body is copied once.
+    return "{$head}{$body}";
+}
+
+/**
+ * hamster_encode_response(), except that a response too large for one frame
+ * comes back as a HamsterLargeResponse that shares the caller's body string
+ * instead of a copy of it. Pass the result to hamster_write_frame().
+ */
+function hamster_encode_response_frame(array $response): string|HamsterLargeResponse
+{
+    $head = hamster_encode_response_head($response);
+    $body = $response['body'] ?? '';
+    if (strlen($head) + strlen($body) <= HAMSTER_MAX_FRAME) {
+        return "{$head}{$body}";
+    }
+    return new HamsterLargeResponse($head, $body);
+}
+
+/** The RESPONSE payload up to and including the body's length field. */
+function hamster_encode_response_head(array $response): string
+{
     $headers = $response['headers'] ?? [];
     if (count($headers) > HAMSTER_MAX_HEADERS) {
         throw new RuntimeException('too many response headers');
@@ -337,10 +400,7 @@ function hamster_encode_response(array $response): string
     foreach ($headers as [$name, $value]) {
         $payload .= hamster_pack_bytes_u16($name) . hamster_pack_bytes_u32($value);
     }
-    $body = $response['body'] ?? '';
-    $length = hamster_pack_u32(strlen($body));
-    // One interpolation sizes the result once, so a large body is copied once.
-    return "{$payload}{$length}{$body}";
+    return $payload . hamster_pack_u32(strlen($response['body'] ?? ''));
 }
 
 /** Whether the server allows a response before the request's cleanup. */
@@ -350,12 +410,12 @@ function hamster_respond_before_cleanup(): bool
 }
 
 /** Turns an encoded RESPONSE into a RESPONSE_BEFORE_CLEANUP with the same fields. */
-function hamster_before_cleanup(string $responsePayload): string
+function hamster_before_cleanup(string|HamsterLargeResponse $responsePayload): string|HamsterLargeResponse
 {
-    if ($responsePayload === '' || ord($responsePayload[0]) !== HAMSTER_RESPONSE) {
-        throw new RuntimeException('only a RESPONSE frame can be sent before cleanup');
+    if ($responsePayload instanceof HamsterLargeResponse) {
+        $responsePayload = clone $responsePayload;
     }
-    $responsePayload[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
+    hamster_before_cleanup_in_place($responsePayload);
     return $responsePayload;
 }
 
@@ -363,12 +423,17 @@ function hamster_before_cleanup(string $responsePayload): string
  * hamster_before_cleanup() for a frame the caller no longer needs as a
  * RESPONSE: changes the kind byte in place instead of copying the body.
  */
-function hamster_before_cleanup_in_place(string &$responsePayload): void
+function hamster_before_cleanup_in_place(string|HamsterLargeResponse &$responsePayload): void
 {
-    if ($responsePayload === '' || ord($responsePayload[0]) !== HAMSTER_RESPONSE) {
+    if ($responsePayload instanceof HamsterLargeResponse) {
+        $head = &$responsePayload->head;
+    } else {
+        $head = &$responsePayload;
+    }
+    if ($head === '' || ord($head[0]) !== HAMSTER_RESPONSE) {
         throw new RuntimeException('only a RESPONSE frame can be sent before cleanup');
     }
-    $responsePayload[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
+    $head[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
 }
 
 function hamster_send_cleanup_done($stdout, int $id): void
