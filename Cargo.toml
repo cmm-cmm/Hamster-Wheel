@@ -3,6 +3,8 @@ name = "hamster-wheel"
 version = "0.9.0"
 edition = "2024"
 license = "MIT"
+homepage = "https://konexforge.com"
+repository = "https://github.com/cmm-cmm/Hamster-Wheel"
 description = "HTTP server with static files, routing, configuration, and persistent PHP worker pools"
 
 [features]

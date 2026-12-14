@@ -292,9 +292,9 @@ used the `.deb` built from this tree.
   `debian:bookworm` would give `libc6 (>= 2.36)`; it was not done.
 - `apt` dependency resolution for the `.deb`. It was installed with `dpkg -i`
   where every dependency was already present.
-- Lintian. The maintainer is still a placeholder, and the `copyright` file
-  covers Hamster Wheel's own code but does not list the statically linked
-  Rust crates.
+- Lintian. The `copyright` file covers Hamster Wheel's own code and
+  `THIRD_PARTY_LICENSES.md` ships beside it for the statically linked Rust
+  crates.
 
 ## Before publishing
 
@@ -308,8 +308,9 @@ None of these packages has been published, and these decisions come first:
   `python3 packaging/third-party-licenses.py`; run that after any change to
   `Cargo.lock`, because the packaging scripts and the Dockerfile refuse a
   stale list.
-- **A maintainer.** `DEB_MAINTAINER` sets the name and address in the
-  `Maintainer` field. The default is a local-build placeholder.
+- **A maintainer.** Decided on 2026-12-14: `KonexForge <contact@konexforge.com>`
+  (overridable with `DEB_MAINTAINER`), `Homepage: https://konexforge.com`, and
+  matching OCI labels on the container image.
 - **Where to publish, and signing.** An apt repository, GitHub release assets
   and a container registry each need a key or a credential.
 - **Which glibc to build against.** That decides the oldest distribution the

@@ -9,7 +9,7 @@
 # service; `systemctl enable --now hamster-wheel` does.
 #
 # Usage: packaging/build-deb.sh [--binary PATH] [--out DIR] [--revision N]
-# Environment: DEB_MAINTAINER overrides the placeholder Maintainer field.
+# Environment: DEB_MAINTAINER overrides the default Maintainer field.
 # This is a local build; publishing a package is a separate decision
 # (doc/LINUX_PACKAGING.md, "Before publishing").
 set -euo pipefail
@@ -28,7 +28,7 @@ done
 binary=$(resolve_binary "$binary")
 version="$(package_version)-$revision"
 arch=$(dpkg --print-architecture)
-maintainer=${DEB_MAINTAINER:-"Hamster Wheel local build <root@localhost>"}
+maintainer=${DEB_MAINTAINER:-"KonexForge <contact@konexforge.com>"}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 root="$work/root"
@@ -64,6 +64,7 @@ Package: hamster-wheel
 Version: $version
 Architecture: $arch
 Maintainer: $maintainer
+Homepage: https://konexforge.com
 Installed-Size: $installed_size
 Depends: libc6 (>= $glibc), libgcc-s1, passwd
 Recommends: php-cli

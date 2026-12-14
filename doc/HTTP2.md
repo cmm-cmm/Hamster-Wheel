@@ -1,16 +1,17 @@
 # HTTP/2 over TLS
 
-Status: implemented on `dev` 2026-12-12, opt-in. Owner goal: match the protocol
-support of FrankenPHP/Caddy, which offer HTTP/2 by default.
+Status: implemented on `dev` 2026-12-12; enabled by default with TLS since
+2026-12-14 (owner decision). Owner goal: match the protocol support of
+FrankenPHP/Caddy, which offer HTTP/2 by default.
 
 ## What it is
 
-`server.tls.http2 = true` adds `h2` to the TLS listener's ALPN list, ahead of
-`http/1.1`. A client that offers `h2` gets HTTP/2; one that offers only
-`http/1.1`, or no ALPN at all, gets HTTP/1.1 exactly as before. With the key
-absent or false, nothing changes: ALPN offers `http/1.1` only and an h2-only
-client fails the handshake. Cleartext HTTP/2 (h2c, prior knowledge or
-`Upgrade`) is not offered, which matches what browsers use.
+`server.tls.http2` (default `true`) adds `h2` to the TLS listener's ALPN list,
+ahead of `http/1.1`. A client that offers `h2` gets HTTP/2; one that offers only
+`http/1.1`, or no ALPN at all, gets HTTP/1.1. Setting `http2 = false` disables
+HTTP/2 so ALPN offers `http/1.1` only and an h2-only client fails the handshake.
+Cleartext HTTP/2 (h2c, prior knowledge or `Upgrade`) is not offered, which
+matches what browsers use.
 
 Above the connection nothing is new: routing, the access log, metrics, static
 files, the PHP worker, FastCGI and the reverse proxy see the same
@@ -72,9 +73,8 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
 ## Not done
 
 - Fuzzing, a soak run and a security review were done on 2026-12-12
-  (`doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md`). The key
-  stays opt-in until the dev-to-main criteria in `doc/RELEASE_CRITERIA.md`
-  are met.
+  (`doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md`), and the owner
+  enabled `server.tls.http2` by default on 2026-12-14 (`doc/RELEASE_CRITERIA.md`).
 - No server push (deprecated by browsers), no h2c, no HTTP/3.
 - The reverse proxy still speaks HTTP/1.1 to its upstream.
 - No Early Hints (103). hyper 1.11.1, the version in `Cargo.lock`, has no
@@ -95,5 +95,5 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
 - `server::http2_error_tests::a_peers_http2_protocol_error_is_not_logged`.
 - `src/fuzz.rs` tests: the harness reaches HTTP/2, and the fuzzer's
   zero-window input now ends.
-- `tests/configuration.rs`: the key parses, defaults to off.
+- `tests/configuration.rs`: the key parses, defaults to `true`, and can be set to `false`.
 - `fixtures/php-worker/protocol_test.php`: code `3` decodes to `HTTP/2.0`.

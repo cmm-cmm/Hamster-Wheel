@@ -76,7 +76,7 @@ response_header = true
 [server.tls]
 listen = "0.0.0.0:8443"
 handshake_timeout = 10        # seconds, 1-60
-http2 = false                 # offer h2 by ALPN (doc/HTTP2.md)
+http2 = true                  # offer h2 by ALPN; default true (doc/HTTP2.md)
 # true: every cleartext request to a configured host is answered 308 to the
 # same host over HTTPS on this listener's port, with its path and query,
 # instead of being served. Needs server.listen. Default false. reload.

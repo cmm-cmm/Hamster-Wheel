@@ -196,6 +196,10 @@ fn the_executable_reports_its_version_and_the_tree_it_was_built_from() {
         Some("hamster-wheel.exe")
     );
     assert_eq!(
+        string_value(&resource, "CompanyName").as_deref(),
+        Some("KonexForge")
+    );
+    assert_eq!(
         string_value(&resource, "ProductName").as_deref(),
         Some("Hamster Wheel")
     );

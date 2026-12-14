@@ -43,9 +43,19 @@ ignored tests passed (`--lib` 10, `validate_cli` 1, `windows_containment` 4,
 fixture tests; the `HAMSTER_PHP_APPS` tests were not run because that workspace
 is not built on this host).
 
-Next: only the owner decisions in `doc/RELEASE_CRITERIA.md` remain before
-merging `dev` into `main` (`DEB_MAINTAINER`, HTTP/2 default, accepting 1.36x on
-classic PHP `json` C16, and publishing).
+Owner decisions recorded on 2026-12-14 (`doc/RELEASE_CRITERIA.md`):
+- Maintainer/vendor identity set to `KonexForge <contact@konexforge.com>` with
+  homepage `https://konexforge.com` (`packaging/build-deb.sh`,
+  `packaging/docker/Dockerfile`, `Cargo.toml`, and Windows `CompanyName` in
+  `build.rs`).
+- `server.tls.http2` now defaults to `true` on TLS listeners (opt-out with
+  `http2 = false`); 1.0 is confirmed as standalone edge-capable.
+- Classic PHP `json` C16 (`1.36x` vs FrankenPHP 1.14.1) accepted as a known
+  structural characteristic of FastCGI.
+
+Next: all pre-merge criteria in `doc/RELEASE_CRITERIA.md` are met; merging
+`dev` into `main` and publishing wait for the owner's separate evaluation and
+approval.
 
 ## Previous: deployable 0.9 on `dev`, pull requests #10 to #27 (2026-12-13)
 

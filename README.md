@@ -1,10 +1,10 @@
 # Hamster Wheel
 
-Hamster Wheel (`hamster-wheel`, v0.9.0) is a single-binary HTTP web and application server written in Rust (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`, edition 2024).
+Hamster Wheel (`hamster-wheel`, v0.9.0) is a single-binary HTTP web and application server by [KonexForge](https://konexforge.com), written in Rust (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`, edition 2024).
 
 ## Capabilities
 
-- **HTTP/1.1 and opt-in HTTP/2 over TLS** (TLS 1.2 / 1.3, SNI, session resumption, mutual TLS client certificates, OCSP stapling, transactional certificate reload, cleartext-to-HTTPS redirect).
+- **HTTP/1.1 and HTTP/2 over TLS** (HTTP/2 enabled by default with TLS; TLS 1.2 / 1.3, SNI, session resumption, mutual TLS client certificates, OCSP stapling, transactional certificate reload, cleartext-to-HTTPS redirect).
 - **Virtual hosts and deterministic prefix routing** with per-location response headers, redirects, and host-wide `deny_paths` / `deny_names` rules.
 - **Static file serving** with opened-handle filesystem containment on Windows and Linux, conditional requests (`ETag` / `Last-Modified` / `304`), single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
 - **Persistent PHP worker pools** over a typed binary stdio protocol with automatic slot/generation replacement, bounded admission, at-most-once execution, large streamed responses, optional Linux `prefork`, and adapters for Laravel Octane, Symfony, and PSR-15.

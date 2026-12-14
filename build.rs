@@ -84,6 +84,7 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
+            VALUE "CompanyName", "KonexForge"
             VALUE "FileDescription", "{description}"
             VALUE "FileVersion", "{version}"
             VALUE "InternalName", "hamster-wheel"

@@ -433,12 +433,13 @@ date. Configured certificate/key files can later be reloaded transactionally
 with Ctrl+Break in an attached Windows console, or with the control endpoint
 below on a server that has none; listeners, names and other configuration do
 not reload. TLS 1.2 and 1.3 use rustls's defaults with the aws-lc-rs provider,
-and ALPN advertises only `http/1.1` unless HTTP/2 is enabled:
+and ALPN advertises `h2` ahead of `http/1.1` by default (set `http2 = false` to
+offer `http/1.1` only):
 
 ```toml
 [server.tls]
 listen = "0.0.0.0:443"
-http2 = true                  # offer h2 by ALPN; default false
+http2 = true                  # offer h2 by ALPN; default true
 ```
 
 With `http2 = true` a client that offers `h2` is served over HTTP/2 and every

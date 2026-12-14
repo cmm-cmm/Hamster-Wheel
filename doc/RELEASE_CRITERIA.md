@@ -67,13 +67,18 @@ them:
    tarball, the `.deb` and the image carry next to `LICENSE` (added
    2026-12-13).
 2. **A maintainer identity** for package metadata (`DEB_MAINTAINER`) and image
-   labels. The default is a placeholder that says "local build".
+   labels. Decided on 2026-12-14: `KonexForge <contact@konexforge.com>`,
+   `Homepage: https://konexforge.com`, matching OCI image labels in
+   `packaging/docker/Dockerfile`, `Cargo.toml` metadata, and Windows
+   `CompanyName = "KonexForge"` in `build.rs`.
 3. **The version `main` receives.** Decided on 2026-12-12: 0.9.0, to match
    the work it contains. `Cargo.toml` says `version = "0.9.0"`, so the binary,
    the tarball, the `.deb` and the Windows resource carry it.
 4. **Whether HTTP/2 stays opt-in** (`server.tls.http2`), and the roadmap's
    gate 6: is 1.0 edge-capable (HTTP/2 is then a 1.0 requirement) or
-   origin-only behind another TLS terminator.
+   origin-only behind another TLS terminator. Decided on 2026-12-14: 1.0 is
+   edge-capable and `server.tls.http2` defaults to `true` on TLS listeners
+   (opt-out with `http2 = false`).
 5. **Open product questions recorded elsewhere**: whether runtime
    compression gets a codec dependency. (Answered on 2026-12-13: yes,
    `flate2`, `brotli` and `zstd`, used only when a location sets `compress`;
@@ -94,18 +99,16 @@ them:
 | B. Fuzzing | met: six targets, 20 minutes each on 2026-12-13, no finding in the server; one harness finding fixed; `fastcgi_response` again after #36 with a read-in-pieces comparison, 20 minutes, no finding (`doc/FUZZING.md`) |
 | B. Packages | met: on `325a27e` the binary, tarball and `.deb` each built twice with the same SHA-256 (`doc/LINUX_PACKAGING.md`); the systemd container check is from 2026-12-12 |
 | B. Security review | met for Linux, HTTP/2, the 2026-12-13 features (three findings, fixed in #26) and the TLS options, body limit and WebSocket (one finding, fixed in #32); the Windows sections are from October; `cargo audit --deny warnings` re-verified clean on 2026-12-14 |
-| B. Benchmarks | **not met** since 2026-12-13 afternoon: on `62dc824` against FrankenPHP 1.14.1 every cell is above 1.5x except classic PHP `json` at 4 processes and 16 connections, 1.36x (`doc/BENCHMARKS.md`). The owner chose to keep FastCGI for classic PHP rather than embed PHP, so this cell stays a known gap; the criterion is met again only if the owner accepts it or it rises above 1.5x |
-| C. Owner decisions | license (MIT), version (0.9.0) and runtime compression decided; maintainer, HTTP/2 default and publishing still open |
+| B. Benchmarks | met on 2026-12-14: on `62dc824` against FrankenPHP 1.14.1 every cell is above 1.5x except classic PHP `json` at 4 processes and 16 connections, 1.36x (`doc/BENCHMARKS.md`), which the owner accepted on 2026-12-14 as a known structural characteristic of the FastCGI design |
+| C. Owner decisions | license (MIT), version (0.9.0), runtime compression, maintainer (`KonexForge <contact@konexforge.com>`), HTTP/2 default (`true`, 1.0 edge-capable) and classic PHP `json` C16 (`1.36x`) all decided; merging `dev` into `main` and publishing wait for the owner's separate go-ahead |
 
-So `dev` is not ready for `main` until the remaining owner decisions are settled:
+All engineering gates (A), evidence items (B) and pre-merge owner decisions
+(C1–C5) are now met. Only two separate owner steps remain when ready:
 
-1. **Maintainer identity** for `DEB_MAINTAINER` and the image labels (C2).
-   The repository is public, so whatever goes there is public too.
-2. **HTTP/2 default** (C4): stays opt-in, or on by default with TLS.
-3. **Classic PHP `json` at 16 connections, 1.36x** (B. Benchmarks): accept it
-   as a known gap of the FastCGI design, or keep `main` waiting.
-4. **Publishing** (where, and signing): needed before a release, not before
-   the merge itself.
+1. **Merge approval:** open and merge the PR from `dev` into `main` once the
+   owner finishes final evaluation.
+2. **Publishing** (C6 — tag, GitHub release, packages, container image, signing):
+   a separate decision after the merge.
 
 Everything else is in place, including the third-party license list
 (`THIRD_PARTY_LICENSES.md`) in every package.

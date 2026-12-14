@@ -239,8 +239,8 @@ suites and groups, no client authentication. rustls's defaults are kept: a
 256-entry in-memory session cache, TLS 1.3 resumption through it, no stateless
 ticket key, 0-RTT disabled, no key log.
 
-ALPN advertises only `http/1.1` unless `http2 = true`, which puts `h2` first
-(`doc/HTTP2.md`). A client offering ALPN without any advertised protocol fails
+ALPN advertises `h2` ahead of `http/1.1` by default (`http2 = true`), or only
+`http/1.1` when `http2 = false` (`doc/HTTP2.md`). A client offering ALPN without any advertised protocol fails
 the handshake with rustls's `no_application_protocol`. A client offering no
 ALPN gets HTTP/1.1.
 

@@ -32,7 +32,11 @@ RUN cargo build --release --locked \
     && install -D -m 0644 THIRD_PARTY_LICENSES.md /out/usr/share/doc/hamster-wheel/THIRD_PARTY_LICENSES.md
 
 FROM debian:bookworm-slim
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.vendor="KonexForge" \
+      org.opencontainers.image.authors="KonexForge <contact@konexforge.com>" \
+      org.opencontainers.image.url="https://konexforge.com" \
+      org.opencontainers.image.source="https://github.com/cmm-cmm/Hamster-Wheel" \
+      org.opencontainers.image.licenses="MIT"
 RUN groupadd --system --gid 10001 hamster-wheel \
     && useradd --system --uid 10001 --gid hamster-wheel --home-dir /nonexistent \
        --no-create-home --shell /usr/sbin/nologin hamster-wheel

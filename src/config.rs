@@ -238,7 +238,7 @@ pub fn control_endpoint(selection: &ConfigSelection) -> Result<Option<String>, C
 struct RawTls {
     listen: String,
     handshake_timeout: Option<u64>,
-    #[serde(default)]
+    #[serde(default = "default_tls_http2")]
     http2: bool,
     #[serde(default)]
     redirect_cleartext: bool,
@@ -296,6 +296,10 @@ const MAX_THREADS: usize = 1024;
 /// response that fits in one, and at most 4 GiB.
 const MIN_PHP_MAX_RESPONSE_SIZE: u64 = crate::php_protocol::MAX_FRAME_LEN as u64;
 const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+
+const fn default_tls_http2() -> bool {
+    true
+}
 
 const fn default_max_connections() -> usize {
     DEFAULT_MAX_CONNECTIONS
