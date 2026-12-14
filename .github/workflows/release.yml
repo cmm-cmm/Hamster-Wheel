@@ -60,6 +60,7 @@ jobs:
 
       - name: Build Linux release binary on Debian 12 (bookworm) for glibc >= 2.34 compatibility
         run: |
+          mkdir -p target/bookworm target/package
           STAMP="$(git describe --always --dirty --abbrev=12)"
           docker run --rm -v "$PWD":/src -w /src \
             -e CARGO_TARGET_DIR=/src/target/bookworm \
