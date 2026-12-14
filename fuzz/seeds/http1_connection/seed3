@@ -1,0 +1,4 @@
+HEAD /dir/ HTTP/1.1
+Host: localhost
+If-Modified-Since: Sun, 06 Nov 1994 08:49:37 GMT
+

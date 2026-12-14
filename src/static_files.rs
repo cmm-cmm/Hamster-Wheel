@@ -1,16 +1,162 @@
-use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
-
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::{
-    Method, Request, Response, StatusCode,
-    body::Incoming,
-    header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, SERVER},
+use std::{
+    borrow::Cow,
+    convert::Infallible,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
 };
 
-use crate::config::SERVER_NAME;
+use bytes::Bytes;
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode,
+    body::Incoming,
+    header::{
+        ACCEPT_RANGES, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
+        HeaderValue, LAST_MODIFIED, SERVER, VARY,
+    },
+};
+
+use crate::{
+    access::{AccessPolicy, is_php_source},
+    conditional::{self, Precondition, RangeDecision, Validators},
+    config::SERVER_NAME,
+    content_coding::{Candidates, Encoding, Precompressed},
+    response_body::ResponseBody,
+};
 
 const INDEX_FILE: &str = "index.html";
+/// A GET for a file of at most this many bytes reads it in the blocking task
+/// that opened and validated it, instead of streaming it through a later read
+/// on the blocking pool. One request then costs one blocking-pool round trip,
+/// and the memory it holds is bounded by this size.
+const SMALL_FILE: u64 = 64 * 1_024;
+
+/// Where a static request opens, validates and (for a small GET) reads its
+/// file. The work is the same either way; only the thread differs.
+///
+/// Handing it to Tokio's blocking pool costs a thread wake-up and a second
+/// one to resume the connection task. On Linux, with the file in the page
+/// cache, that hand-off measured about three times the cost of the system
+/// calls themselves (doc/BENCHMARKS.md, 2026-12-12). Doing the work on the
+/// connection's own runtime thread removes it, at the price of stalling that
+/// thread while a system call blocks. That is a good trade on a local disk,
+/// where a cold read is bounded, and a bad one on a network or user-space
+/// filesystem, where a call can hang for as long as the server does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaticIo {
+    /// Inline on Linux when the document root is on a local filesystem the
+    /// server recognises; the blocking pool everywhere else.
+    #[default]
+    Auto,
+    /// Always on the connection's runtime thread.
+    Inline,
+    /// Always on Tokio's blocking pool.
+    BlockingPool,
+}
+
+impl StaticIo {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "inline" => Some(Self::Inline),
+            "blocking_pool" => Some(Self::BlockingPool),
+            _ => None,
+        }
+    }
+
+    /// Decides once, when the handler is built for a configuration
+    /// generation, whether requests under `document_root` run inline.
+    pub(crate) fn runs_inline(self, document_root: &Path) -> bool {
+        match self {
+            Self::Inline => true,
+            Self::BlockingPool => false,
+            Self::Auto => on_local_filesystem(document_root),
+        }
+    }
+}
+
+/// Filesystems whose calls complete from the page cache or a local device.
+/// Anything not listed (NFS, CIFS/SMB, FUSE, 9p, Ceph, ...) or not found keeps
+/// the blocking pool.
+#[cfg(target_os = "linux")]
+const LOCAL_FILESYSTEMS: &[&str] = &[
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "ramfs", "overlay", "zfs", "f2fs", "squashfs",
+    "erofs", "bcachefs",
+];
+
+#[cfg(target_os = "linux")]
+fn on_local_filesystem(document_root: &Path) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .ok()
+        .and_then(|table| filesystem_type(&table, document_root))
+        .is_some_and(|kind| LOCAL_FILESYSTEMS.contains(&kind.as_str()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_local_filesystem(_document_root: &Path) -> bool {
+    false
+}
+
+/// The type of the filesystem mounted most specifically over `path`, read
+/// from a `/proc/self/mountinfo` table. Later lines win ties, as a later mount
+/// on the same point hides the earlier one.
+#[cfg(target_os = "linux")]
+fn filesystem_type(table: &str, path: &Path) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for line in table.lines() {
+        let Some((mount, rest)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some(point) = mount.split(' ').nth(4) else {
+            continue;
+        };
+        let Some(kind) = rest.split(' ').next() else {
+            continue;
+        };
+        let point = PathBuf::from(unescape_mount_field(point));
+        if !path.starts_with(&point) {
+            continue;
+        }
+        let depth = point.components().count();
+        if best
+            .as_ref()
+            .is_none_or(|(best_depth, _)| depth >= *best_depth)
+        {
+            best = Some((depth, kind.to_owned()));
+        }
+    }
+    best.map(|(_, kind)| kind)
+}
+
+/// mountinfo writes space, tab, newline and backslash as three-digit octal
+/// escapes.
+#[cfg(target_os = "linux")]
+fn unescape_mount_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\'
+            && index + 3 < bytes.len()
+            && bytes[index + 1..=index + 3]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b))
+        {
+            let value = bytes[index + 1..=index + 3]
+                .iter()
+                .fold(0_u32, |value, digit| value * 8 + u32::from(digit - b'0'));
+            if let Ok(byte) = u8::try_from(value) {
+                out.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PathError {
@@ -23,18 +169,46 @@ enum FileError {
     BadRequest,
     Forbidden,
     NotFound,
+    /// The opened handle's final location could not be determined, so its
+    /// containment is unknown and it must not be served.
+    FinalPath(io::Error),
     Io(io::Error),
 }
 
-struct ResolvedFile {
+pub(crate) struct ResolvedFile {
+    /// Location of the served object: the final resolved location of the
+    /// opened handle, which is also what containment checked.
+    pub(crate) path: PathBuf,
+    pub(crate) content: FileContent,
+    pub(crate) length: u64,
+    /// Modification time of the opened handle, for the validators.
+    pub(crate) modified: Option<SystemTime>,
+    /// Set when the content is a precompressed sidecar; `path` is then still
+    /// the file the request named, which decides the media type.
+    pub(crate) encoding: Option<Encoding>,
+}
+
+/// A precompressed sidecar found next to the requested file, not yet served:
+/// its own final location must pass the access checks first.
+struct Sidecar {
     path: PathBuf,
-    length: u64,
+    file: ResolvedFile,
+}
+
+pub(crate) enum FileContent {
+    /// The whole file, read through the validated handle.
+    Read(Bytes),
+    /// The validated handle, positioned at its start, to stream.
+    Open(std::fs::File),
 }
 
 pub async fn serve(
     request: Request<Incoming>,
     document_root: Arc<PathBuf>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+    access: &AccessPolicy,
+    inline: bool,
+    precompressed: Precompressed,
+) -> Result<Response<ResponseBody>, Infallible> {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
         let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
@@ -44,61 +218,545 @@ pub async fn serve(
         return Ok(response);
     }
 
-    let response = match resolve_file(&document_root, request.uri().path()).await {
-        Ok(file) if is_head => file_response(&file.path, Bytes::new(), file.length),
-        Ok(file) => match tokio::fs::read(&file.path).await {
-            Ok(contents) => {
-                let content_length = contents.len() as u64;
-                file_response(&file.path, Bytes::from(contents), content_length)
-            }
-            Err(error) => error_response(map_io_error(error)),
-        },
-        Err(error) => error_response(error),
-    };
-
-    Ok(response)
+    Ok(respond(
+        request.method(),
+        request.headers(),
+        &document_root,
+        request.uri().path(),
+        access,
+        inline,
+        precompressed,
+    )
+    .await)
 }
 
-async fn resolve_file(document_root: &PathBuf, uri_path: &str) -> Result<ResolvedFile, FileError> {
-    let relative = normalize_path(uri_path).map_err(|error| match error {
+/// GET and HEAD share one resolution, so they reach the same containment
+/// decision for the same object. HEAD drops the validated handle after its
+/// metadata has produced the headers; GET streams that same handle.
+async fn respond(
+    method: &Method,
+    headers: &HeaderMap,
+    document_root: &Path,
+    uri_path: &str,
+    access: &AccessPolicy,
+    inline: bool,
+    precompressed: Precompressed,
+) -> Response<ResponseBody> {
+    // Only a plain GET takes the read-it-whole fast path: a conditional or
+    // ranged request may need none of the file, or only part of it.
+    let read_small = method == Method::GET && !conditional::has_conditions(headers);
+    let candidates = precompressed.candidates(headers);
+    let vary = !precompressed.is_empty();
+    let denied = |path: &Path| access.denies_final_path(document_root, path) || is_php_source(path);
+    match resolve_file(document_root, uri_path, read_small, inline, candidates).await {
+        Ok((file, _)) if denied(&file.path) => error_response(FileError::NotFound),
+        Ok((_, Some(sidecar))) if !denied(&sidecar.path) => {
+            opened_response(method, headers, sidecar.file, vary)
+        }
+        Ok((file, _)) => opened_response(method, headers, file, vary),
+        Err(error) => error_response(error),
+    }
+}
+
+/// The response for a validated, opened file: its preconditions first
+/// (304, 412), then its range (206, 416), else the whole file. HEAD gets the
+/// headers GET would get for the whole file, without a body.
+///
+/// `vary` adds `Vary: Accept-Encoding`, for a location that serves
+/// precompressed sidecars, whichever representation this one is.
+pub(crate) fn opened_response(
+    method: &Method,
+    headers: &HeaderMap,
+    file: ResolvedFile,
+    vary: bool,
+) -> Response<ResponseBody> {
+    let mut response = representation_response(method, headers, file);
+    if vary {
+        response
+            .headers_mut()
+            .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    response
+}
+
+fn representation_response(
+    method: &Method,
+    headers: &HeaderMap,
+    file: ResolvedFile,
+) -> Response<ResponseBody> {
+    let validators = Validators::new(
+        file.length,
+        file.modified,
+        file.encoding.map(Encoding::token),
+    );
+    match conditional::evaluate(method, headers, &validators) {
+        Precondition::Proceed => {}
+        Precondition::NotModified => {
+            let mut response = Response::new(ResponseBody::buffered(Bytes::new()));
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            insert_common_headers(&mut response);
+            insert_validators(&mut response, &validators);
+            return response;
+        }
+        Precondition::Failed => {
+            return text_response(StatusCode::PRECONDITION_FAILED, "Precondition Failed");
+        }
+    }
+
+    let (first, last) = match conditional::range(method, headers, file.length, &validators) {
+        RangeDecision::Full => {
+            let body = if method == Method::HEAD {
+                ResponseBody::buffered(Bytes::new())
+            } else {
+                match file.content {
+                    FileContent::Read(bytes) => ResponseBody::buffered(bytes),
+                    FileContent::Open(handle) => {
+                        ResponseBody::file(tokio::fs::File::from_std(handle), file.length)
+                    }
+                }
+            };
+            let mut response = file_response(&file.path, body, file.length);
+            insert_validators(&mut response, &validators);
+            insert_encoding(&mut response, file.encoding);
+            return response;
+        }
+        RangeDecision::Unsatisfiable => {
+            let mut response =
+                text_response(StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable");
+            response.headers_mut().insert(
+                CONTENT_RANGE,
+                header_value(format!("bytes */{}", file.length)),
+            );
+            return response;
+        }
+        RangeDecision::Partial { first, last } => (first, last),
+    };
+
+    let length = last - first + 1;
+    let body = match file.content {
+        FileContent::Read(bytes) => ResponseBody::buffered(bytes.slice(
+            usize::try_from(first).expect("a buffered file fits in memory")
+                ..usize::try_from(last + 1).expect("a buffered file fits in memory"),
+        )),
+        FileContent::Open(mut handle) => {
+            use std::io::{Seek, SeekFrom};
+            if let Err(error) = handle.seek(SeekFrom::Start(first)) {
+                return error_response(FileError::Io(error));
+            }
+            ResponseBody::file(tokio::fs::File::from_std(handle), length)
+        }
+    };
+    let mut response = file_response(&file.path, body, length);
+    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    response.headers_mut().insert(
+        CONTENT_RANGE,
+        header_value(format!("bytes {first}-{last}/{}", file.length)),
+    );
+    insert_validators(&mut response, &validators);
+    insert_encoding(&mut response, file.encoding);
+    response
+}
+
+fn insert_encoding(response: &mut Response<ResponseBody>, encoding: Option<Encoding>) {
+    if let Some(encoding) = encoding {
+        response
+            .headers_mut()
+            .insert(CONTENT_ENCODING, HeaderValue::from_static(encoding.token()));
+    }
+}
+
+fn insert_validators(response: &mut Response<ResponseBody>, validators: &Validators) {
+    let headers = response.headers_mut();
+    headers.insert(ETAG, header_value(validators.etag.clone()));
+    if let Some(date) = validators.last_modified() {
+        headers.insert(LAST_MODIFIED, header_value(date));
+    }
+}
+
+fn header_value(text: String) -> HeaderValue {
+    HeaderValue::try_from(text).expect("a generated header value is visible ASCII")
+}
+
+fn relative_request_path(uri_path: &str) -> Result<PathBuf, FileError> {
+    normalize_path(uri_path).map_err(|error| match error {
         PathError::InvalidEncoding => FileError::BadRequest,
         PathError::Traversal => FileError::Forbidden,
-    })?;
-    let mut candidate = document_root.join(relative);
-
-    let metadata = tokio::fs::metadata(&candidate)
-        .await
-        .map_err(map_io_error)?;
-    if metadata.is_dir() {
-        candidate.push(INDEX_FILE);
-    }
-
-    let canonical = tokio::fs::canonicalize(candidate)
-        .await
-        .map_err(map_io_error)?;
-    if !canonical.starts_with(document_root) {
-        return Err(FileError::Forbidden);
-    }
-
-    let metadata = tokio::fs::metadata(&canonical)
-        .await
-        .map_err(map_io_error)?;
-    if !metadata.is_file() {
-        return Err(FileError::NotFound);
-    }
-
-    Ok(ResolvedFile {
-        path: canonical,
-        length: metadata.len(),
     })
 }
 
+/// Opened-handle containment, resolved in one blocking task.
+///
+/// The candidate is opened once. Containment is decided from the final
+/// resolved location of that handle, and the same handle supplies the metadata
+/// and the response body. Nothing reopens a pathname after validation, so a
+/// namespace change after the open cannot substitute a different object.
+///
+/// The document root comes from `fs::canonicalize`. On Windows that is itself
+/// `GetFinalPathNameByHandleW(VOLUME_NAME_DOS)`, and on Linux it is the same
+/// resolution the kernel reports for an open descriptor, so both sides of the
+/// comparison share one representation. `open_contained` documents each
+/// platform's way of finding the final location.
+///
+/// Opening, validating and (for a small GET) reading happen in that one task:
+/// one blocking-pool round trip per request. The earlier non-Windows path made
+/// four (metadata, canonicalize, open, metadata) and opened the file again by
+/// pathname after the containment check.
+async fn resolve_file(
+    document_root: &Path,
+    uri_path: &str,
+    read_small: bool,
+    inline: bool,
+    candidates: Candidates,
+) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
+    let relative = relative_request_path(uri_path)?;
+    if inline {
+        return open_and_read(document_root, relative, read_small, candidates);
+    }
+    let document_root = document_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        open_and_read(&document_root, relative, read_small, candidates)
+    })
+    .await
+    .map_err(|error| FileError::Io(io::Error::other(error)))?
+}
+
+/// The blocking part of a static request, run on whichever thread
+/// [`StaticIo`] chose.
+///
+/// The requested file is always opened and validated first: a sidecar is
+/// served only in place of a file that exists, and its name is the requested
+/// file's final location plus the encoding's suffix. A sidecar is looked up
+/// without the directory-index rule and validated on its own handle.
+fn open_and_read(
+    document_root: &Path,
+    relative: PathBuf,
+    read_small: bool,
+    candidates: Candidates,
+) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
+    let (path, file, metadata) = open_contained(document_root, relative)?;
+    let sidecar = find_sidecar(document_root, &path, candidates, read_small)?;
+    // The requested file is only read when it is the one likely served.
+    let file = loaded(
+        path,
+        file,
+        metadata.len(),
+        metadata.modified().ok(),
+        None,
+        read_small && sidecar.is_none(),
+    )?;
+    Ok((file, sidecar))
+}
+
+fn find_sidecar(
+    document_root: &Path,
+    requested: &Path,
+    candidates: Candidates,
+    read_small: bool,
+) -> Result<Option<Sidecar>, FileError> {
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let Ok(relative) = requested.strip_prefix(document_root) else {
+        return Ok(None);
+    };
+    for encoding in candidates {
+        let mut name = relative.as_os_str().to_owned();
+        name.push(encoding.extension());
+        // A missing, outside or unreadable sidecar is not an error: the
+        // requested file is served instead.
+        let Ok(Lookup::File {
+            path,
+            file,
+            length,
+            modified,
+        }) = lookup_within(document_root, Path::new(&name))
+        else {
+            continue;
+        };
+        let file = loaded(
+            requested.to_path_buf(),
+            file,
+            length,
+            modified,
+            Some(encoding),
+            read_small,
+        )?;
+        return Ok(Some(Sidecar { path, file }));
+    }
+    Ok(None)
+}
+
+fn loaded(
+    path: PathBuf,
+    file: std::fs::File,
+    length: u64,
+    modified: Option<SystemTime>,
+    encoding: Option<Encoding>,
+    read: bool,
+) -> Result<ResolvedFile, FileError> {
+    if read && length <= SMALL_FILE {
+        let (bytes, length) = read_whole(file, length).map_err(map_io_error)?;
+        return Ok(ResolvedFile {
+            path,
+            content: FileContent::Read(bytes),
+            length,
+            modified,
+            encoding,
+        });
+    }
+    Ok(ResolvedFile {
+        path,
+        content: FileContent::Open(file),
+        length,
+        modified,
+        encoding,
+    })
+}
+
+/// Reads at most `length` bytes, the size the validated handle reported. A
+/// file that shrank since is served as what was read, with that length; one
+/// that grew is cut at the reported size, as the streamed path does.
+fn read_whole(mut file: std::fs::File, length: u64) -> io::Result<(Bytes, u64)> {
+    use std::io::Read;
+    let mut buffer = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    buffer.truncate(filled);
+    Ok((Bytes::from(buffer), filled as u64))
+}
+
+#[cfg(windows)]
+fn open_contained(
+    document_root: &Path,
+    relative: PathBuf,
+) -> Result<(PathBuf, std::fs::File, std::fs::Metadata), FileError> {
+    let mut candidate = document_root.join(relative);
+    // Index selection only: this decides which name to open and is not a
+    // containment check. A directory cannot be opened without
+    // FILE_FLAG_BACKUP_SEMANTICS, which also changes access checks when the
+    // backup privilege is enabled, so the served handle is never opened that
+    // way: opening one fails, and only then is the name looked up as a
+    // directory. A file, the common case, costs one open instead of a
+    // metadata query (itself an open on Windows) followed by an open. If the
+    // namespace changes in between, the object that is opened is still
+    // validated below.
+    let file = match open_unless_directory(&candidate).map_err(map_io_error)? {
+        Some(file) => file,
+        None => {
+            candidate.push(INDEX_FILE);
+            std::fs::File::open(&candidate).map_err(map_io_error)?
+        }
+    };
+    #[cfg(test)]
+    test_seam::reached(test_seam::Checkpoint::Opened, &candidate);
+
+    let final_location = final_path_of(&file).map_err(FileError::FinalPath)?;
+    // Component-wise: `C:\www` does not contain `C:\www-other`, and a
+    // representation mismatch fails closed rather than open.
+    if !final_location.starts_with(document_root) {
+        return Err(FileError::Forbidden);
+    }
+    #[cfg(test)]
+    test_seam::reached(test_seam::Checkpoint::Validated, &candidate);
+
+    let metadata = file.metadata().map_err(map_io_error)?;
+    if !metadata.is_file() {
+        return Err(FileError::NotFound);
+    }
+    Ok((final_location, file, metadata))
+}
+
+/// Opens `candidate` for reading, or returns `None` when it names a directory.
+/// Opening a directory without backup semantics fails with access denied, so
+/// the metadata query runs only on that failure; any other failure, and access
+/// denied on something that is not a directory, is returned as it was.
+#[cfg(windows)]
+fn open_unless_directory(candidate: &Path) -> io::Result<Option<std::fs::File>> {
+    match std::fs::File::open(candidate) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            match std::fs::metadata(candidate) {
+                Ok(metadata) if metadata.is_dir() => Ok(None),
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `GetFinalPathNameByHandleW` with `FILE_NAME_NORMALIZED | VOLUME_NAME_DOS`,
+/// the same query `std::fs::canonicalize` performs on Windows.
+#[cfg(windows)]
+fn final_path_of(file: &std::fs::File) -> io::Result<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    };
+
+    const FILE_NAME_NORMALIZED_VOLUME_NAME_DOS: u32 = 0;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: std::os::windows::io::RawHandle,
+            path: *mut u16,
+            path_length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+
+    let mut buffer = vec![0_u16; 512];
+    loop {
+        let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: the handle is owned by `file` and outlives this call, and
+        // `buffer` is writable for `capacity` UTF-16 units.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                capacity,
+                FILE_NAME_NORMALIZED_VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A result shorter than the buffer is the path without its NUL; a
+        // larger one is the required size including the NUL.
+        if length < buffer.len() {
+            buffer.truncate(length);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        buffer.resize(length, 0);
+    }
+}
+
+/// Opened-handle containment on non-Windows targets.
+///
+/// The candidate is opened once, following symbolic links as `canonicalize`
+/// followed them before, and containment is then decided on where the opened
+/// descriptor really is. On Linux that is the
+/// kernel's own answer for the descriptor (`/proc/self/fd`), so a rename or
+/// link swap after the open cannot substitute a different object, and the
+/// served bytes come from the descriptor that was checked. Other Unix targets
+/// have no portable equivalent and fall back to canonicalizing the opened
+/// name, the pathname model, which is not qualified against concurrent
+/// namespace changes; the served bytes still come from the opened descriptor.
+///
+/// The open is non-blocking so that a FIFO or device node in the document
+/// root cannot park a blocking-pool thread waiting for a writer; such an
+/// object is refused after the open because it is not a regular file. The
+/// flag does not change reads from a regular file.
+#[cfg(not(windows))]
+fn open_contained(
+    document_root: &Path,
+    relative: PathBuf,
+) -> Result<(PathBuf, std::fs::File, std::fs::Metadata), FileError> {
+    let mut candidate = document_root.join(relative);
+    let mut file = open_for_reading(&candidate).map_err(map_io_error)?;
+    let mut metadata = file.metadata().map_err(map_io_error)?;
+    if metadata.is_dir() {
+        // Index selection only; the index is validated on its own handle.
+        candidate.push(INDEX_FILE);
+        file = open_for_reading(&candidate).map_err(map_io_error)?;
+        metadata = file.metadata().map_err(map_io_error)?;
+    }
+
+    let final_location = final_path_of(&file, &candidate).map_err(FileError::FinalPath)?;
+    // Component-wise: `/srv/www` does not contain `/srv/www-other`.
+    if !crate::access::within(document_root, &final_location) {
+        return Err(FileError::Forbidden);
+    }
+    if !metadata.is_file() {
+        return Err(FileError::NotFound);
+    }
+    Ok((final_location, file, metadata))
+}
+
+#[cfg(not(windows))]
+fn open_for_reading(candidate: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblocking_open_flag())
+        .open(candidate)
+}
+
+/// `O_NONBLOCK` where its value is known for the target, otherwise no flag:
+/// std exposes no portable constant and this crate does not depend on libc.
+#[cfg(not(windows))]
+const fn nonblocking_open_flag() -> i32 {
+    if cfg!(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv64",
+            target_arch = "loongarch64",
+            target_arch = "s390x",
+            target_arch = "powerpc64"
+        )
+    )) {
+        0o4000
+    } else if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )) {
+        0x0004
+    } else {
+        0
+    }
+}
+
+/// Where the opened descriptor really is. On Linux, `/proc/self/fd/N` names
+/// the object the descriptor refers to; a file unlinked after the open is
+/// reported with a ` (deleted)` suffix, which still lies under its directory.
+#[cfg(target_os = "linux")]
+fn final_path_of(file: &std::fs::File, _candidate: &Path) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+fn final_path_of(_file: &std::fs::File, candidate: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(candidate)
+}
+
 pub(crate) fn normalize_path(uri_path: &str) -> Result<PathBuf, PathError> {
+    let mut normalized: PathBuf = decode_segments(uri_path)?
+        .iter()
+        .map(|segment| &**segment)
+        .collect();
+    if normalized.as_os_str().is_empty() {
+        normalized.push(INDEX_FILE);
+    }
+
+    Ok(normalized)
+}
+
+/// The decoded, validated segments of a request path, in order. Empty and
+/// `.` segments are dropped; `..`, encoded separators, NUL and (on Windows)
+/// drive or stream syntax are refused, so the segments can only name
+/// something beneath whatever root they are joined to.
+pub(crate) fn decode_segments(uri_path: &str) -> Result<Vec<Cow<'_, str>>, PathError> {
     if !uri_path.starts_with('/') {
         return Err(PathError::InvalidEncoding);
     }
 
-    let mut normalized = PathBuf::new();
+    let mut segments = Vec::new();
     for encoded_segment in uri_path.split('/') {
         if encoded_segment.is_empty() {
             continue;
@@ -120,17 +778,99 @@ pub(crate) fn normalize_path(uri_path: &str) -> Result<PathBuf, PathError> {
             return Err(PathError::Traversal);
         }
 
-        normalized.push(segment);
+        segments.push(segment);
     }
 
-    if normalized.as_os_str().is_empty() {
-        normalized.push(INDEX_FILE);
-    }
-
-    Ok(normalized)
+    Ok(segments)
 }
 
-fn percent_decode(input: &str) -> Result<String, PathError> {
+/// What a relative path names beneath a document root, decided on the object
+/// actually opened, as `serve` decides it.
+pub(crate) enum Lookup {
+    /// A regular file whose final location is inside the root. `path` is that
+    /// final location, so a name the filesystem rewrote (letter case, trailing
+    /// dots or spaces on Windows) is reported as the object it really is.
+    File {
+        path: PathBuf,
+        file: std::fs::File,
+        length: u64,
+        modified: Option<SystemTime>,
+    },
+    Directory,
+    Missing,
+    /// Resolves outside the root, through a link or junction.
+    Outside,
+}
+
+/// Looks up `relative` beneath `document_root` without the directory index
+/// rule. Blocking; call it from a blocking task.
+#[cfg(windows)]
+pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result<Lookup> {
+    let candidate = document_root.join(relative);
+    let file = match open_unless_directory(&candidate) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(Lookup::Directory),
+        Err(error) if is_missing(&error) => return Ok(Lookup::Missing),
+        Err(error) => return Err(error),
+    };
+    let path = final_path_of(&file)?;
+    if !path.starts_with(document_root) {
+        return Ok(Lookup::Outside);
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(Lookup::Missing);
+    }
+    Ok(Lookup::File {
+        path,
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        file,
+    })
+}
+
+/// Decided on the opened descriptor, as `open_contained` decides it.
+#[cfg(not(windows))]
+pub(crate) fn lookup_within(document_root: &Path, relative: &Path) -> io::Result<Lookup> {
+    let candidate = document_root.join(relative);
+    let file = match open_for_reading(&candidate) {
+        Ok(file) => file,
+        Err(error) if is_missing(&error) => return Ok(Lookup::Missing),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    // As on Windows, a directory is reported before containment: its index
+    // is looked up, and validated, on its own.
+    if metadata.is_dir() {
+        return Ok(Lookup::Directory);
+    }
+    let path = final_path_of(&file, &candidate)?;
+    if !crate::access::within(document_root, &path) {
+        return Ok(Lookup::Outside);
+    }
+    if !metadata.is_file() {
+        return Ok(Lookup::Missing);
+    }
+    Ok(Lookup::File {
+        path,
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        file,
+    })
+}
+
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    ) || error.raw_os_error() == Some(123)
+}
+
+/// Decoded `input`; borrowed when it holds no escape, the common case.
+fn percent_decode(input: &str) -> Result<Cow<'_, str>, PathError> {
+    if !input.contains('%') {
+        return Ok(Cow::Borrowed(input));
+    }
     let input = input.as_bytes();
     let mut decoded = Vec::with_capacity(input.len());
     let mut index = 0;
@@ -150,7 +890,9 @@ fn percent_decode(input: &str) -> Result<String, PathError> {
         }
     }
 
-    String::from_utf8(decoded).map_err(|_| PathError::InvalidEncoding)
+    String::from_utf8(decoded)
+        .map(Cow::Owned)
+        .map_err(|_| PathError::InvalidEncoding)
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
@@ -164,10 +906,10 @@ const fn hex_value(byte: u8) -> Option<u8> {
 
 pub(crate) fn file_response(
     path: &std::path::Path,
-    body: Bytes,
+    body: ResponseBody,
     content_length: u64,
-) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(body));
+) -> Response<ResponseBody> {
+    let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     response
         .headers_mut()
@@ -179,15 +921,22 @@ pub(crate) fn file_response(
             .expect("a file length is a valid header value"),
     );
     response
+        .headers_mut()
+        .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response
 }
 
-fn error_response(error: FileError) -> Response<Full<Bytes>> {
+fn error_response(error: FileError) -> Response<ResponseBody> {
     match error {
         FileError::BadRequest => text_response(StatusCode::BAD_REQUEST, "Bad Request"),
         FileError::Forbidden => text_response(StatusCode::FORBIDDEN, "Forbidden"),
         FileError::NotFound => text_response(StatusCode::NOT_FOUND, "Not Found"),
+        FileError::FinalPath(error) => {
+            log_error!("cannot determine the final location of an opened static file: {error}");
+            text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
         FileError::Io(error) => {
-            eprintln!("failed to serve static file: {error}");
+            log_error!("failed to serve static file: {error}");
             text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         }
     }
@@ -195,14 +944,29 @@ fn error_response(error: FileError) -> Response<Full<Bytes>> {
 
 fn map_io_error(error: io::Error) -> FileError {
     match error.kind() {
-        io::ErrorKind::NotFound => FileError::NotFound,
+        // A request path that runs through a regular file, such as
+        // `/style.css/x`, names nothing; it is not a server fault.
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FileError::NotFound,
         io::ErrorKind::PermissionDenied => FileError::Forbidden,
         _ => FileError::Io(error),
     }
 }
 
-fn text_response(status: StatusCode, message: &'static str) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from_static(message.as_bytes())));
+fn text_response(status: StatusCode, message: &'static str) -> Response<ResponseBody> {
+    if status.is_client_error() || status.is_server_error() {
+        let mut response = error_text_response(status, message);
+        response
+            .extensions_mut()
+            .insert(crate::access_log::ErrorReason(message));
+        return response;
+    }
+    error_text_response(status, message)
+}
+
+fn error_text_response(status: StatusCode, message: &'static str) -> Response<ResponseBody> {
+    let mut response = Response::new(ResponseBody::buffered(Bytes::from_static(
+        message.as_bytes(),
+    )));
     *response.status_mut() = status;
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -212,14 +976,14 @@ fn text_response(status: StatusCode, message: &'static str) -> Response<Full<Byt
     response
 }
 
-fn insert_common_headers(response: &mut Response<Full<Bytes>>) {
+fn insert_common_headers(response: &mut Response<ResponseBody>) {
     response
         .headers_mut()
         .insert(SERVER, HeaderValue::from_static(SERVER_NAME));
 }
 
 #[cfg(feature = "profiling")]
-pub(crate) fn constant_response() -> Response<Full<Bytes>> {
+pub(crate) fn constant_response() -> Response<ResponseBody> {
     text_response(StatusCode::OK, "Hello, Hamster Wheel!")
 }
 
@@ -252,6 +1016,55 @@ fn mime_type(path: &std::path::Path) -> &'static str {
         "application/wasm"
     } else {
         "application/octet-stream"
+    }
+}
+
+/// Test-only ordering control for the Windows opened-handle path. It does not
+/// exist outside unit-test builds of this crate.
+#[cfg(all(test, windows))]
+mod test_seam {
+    use std::{
+        path::{Path, PathBuf},
+        sync::Mutex,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Checkpoint {
+        /// The candidate handle is open; its final location is not yet known.
+        Opened,
+        /// The handle passed containment; metadata and the body are next.
+        Validated,
+    }
+
+    type Action = Box<dyn FnOnce() + Send>;
+
+    static PENDING: Mutex<Vec<(PathBuf, Checkpoint, Action)>> = Mutex::new(Vec::new());
+
+    /// Runs `action` once, on the resolving thread, when a request for a
+    /// candidate under `scope` reaches `checkpoint`. Scopes keep concurrently
+    /// running tests from triggering each other's actions.
+    pub(super) fn arm(
+        scope: &Path,
+        checkpoint: Checkpoint,
+        action: impl FnOnce() + Send + 'static,
+    ) {
+        PENDING
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((scope.to_path_buf(), checkpoint, Box::new(action)));
+    }
+
+    pub(super) fn reached(checkpoint: Checkpoint, candidate: &Path) {
+        let action = {
+            let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+            pending
+                .iter()
+                .position(|(scope, at, _)| *at == checkpoint && candidate.starts_with(scope))
+                .map(|index| pending.remove(index).2)
+        };
+        if let Some(action) = action {
+            action();
+        }
     }
 }
 
@@ -327,5 +1140,493 @@ mod tests {
             mime_type(Path::new("data.unknown")),
             "application/octet-stream"
         );
+    }
+    #[test]
+    fn plain_segments_are_borrowed_and_escaped_ones_decoded() {
+        let segments = decode_segments("/assets//./caf%C3%A9/a%2Eb/plain.txt").unwrap();
+        assert_eq!(segments, ["assets", "caf\u{e9}", "a.b", "plain.txt"]);
+        assert!(matches!(segments[0], Cow::Borrowed(_)));
+        assert!(matches!(segments[1], Cow::Owned(_)));
+        assert!(matches!(segments[3], Cow::Borrowed(_)));
+        assert_eq!(decode_segments("/a/%2E%2E/b"), Err(PathError::Traversal));
+        assert_eq!(decode_segments("/a/%2"), Err(PathError::InvalidEncoding));
+        assert_eq!(decode_segments("/a/%FF"), Err(PathError::InvalidEncoding));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_filesystem_type {
+    use std::path::Path;
+
+    use super::{StaticIo, filesystem_type, unescape_mount_field};
+
+    const TABLE: &str = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+30 22 0:26 / /srv rw shared:2 - nfs4 server:/export rw
+31 30 0:27 / /srv/local rw shared:3 - tmpfs tmpfs rw
+32 22 0:28 / /mnt/with\\040space rw shared:4 - fuse.sshfs host: rw
+33 22 0:29 / /srv2 rw shared:5 - xfs /dev/sdb1 rw
+34 22 0:30 / /srv2 rw shared:6 - cifs //host/share rw
+";
+
+    #[test]
+    fn the_most_specific_and_latest_mount_decides() {
+        let kind = |path: &str| filesystem_type(TABLE, Path::new(path));
+        assert_eq!(kind("/var/www").as_deref(), Some("ext4"));
+        assert_eq!(kind("/srv/site").as_deref(), Some("nfs4"));
+        assert_eq!(kind("/srv/local/site").as_deref(), Some("tmpfs"));
+        // A path that only shares a name prefix is not under the mount.
+        assert_eq!(kind("/srv-other").as_deref(), Some("ext4"));
+        assert_eq!(kind("/mnt/with space/x").as_deref(), Some("fuse.sshfs"));
+        // The later mount on the same point hides the earlier one.
+        assert_eq!(kind("/srv2/site").as_deref(), Some("cifs"));
+        assert_eq!(filesystem_type("", Path::new("/")), None);
+    }
+
+    #[test]
+    fn mount_fields_unescape_octal_and_keep_other_backslashes() {
+        assert_eq!(unescape_mount_field("/a\\040b\\011c"), "/a b\tc");
+        assert_eq!(unescape_mount_field("/a\\134b"), "/a\\b");
+        assert_eq!(unescape_mount_field("/a\\9b\\"), "/a\\9b\\");
+    }
+
+    #[test]
+    fn explicit_choices_ignore_the_filesystem() {
+        assert!(StaticIo::Inline.runs_inline(Path::new("/nonexistent")));
+        assert!(!StaticIo::BlockingPool.runs_inline(Path::new("/")));
+        assert_eq!(StaticIo::parse("auto"), Some(StaticIo::Auto));
+        assert_eq!(StaticIo::parse("Auto"), None);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_containment {
+    use super::*;
+    use std::{fs, io::Read};
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "hamster-wheel-linux-containment-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("public")).expect("scratch root should be created");
+        path
+    }
+
+    #[test]
+    fn replacing_the_file_after_validation_serves_the_validated_object() {
+        let parent = scratch("replace");
+        let root = fs::canonicalize(parent.join("public")).expect("root canonicalizes");
+        fs::write(root.join("page.txt"), b"validated").expect("fixture written");
+        fs::write(parent.join("outside.txt"), b"outside").expect("outside written");
+
+        let (path, mut file, metadata) =
+            open_contained(&root, PathBuf::from("page.txt")).expect("inside file opens");
+        let length = metadata.len();
+        assert_eq!(path, root.join("page.txt"));
+        // Swap the name for a link that leaves the root, after validation.
+        fs::remove_file(root.join("page.txt")).expect("fixture removed");
+        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("page.txt"))
+            .expect("link created");
+
+        let mut served = Vec::new();
+        file.read_to_end(&mut served)
+            .expect("validated handle reads");
+        assert_eq!(served, b"validated");
+        assert_eq!(length, 9);
+        fs::remove_dir_all(&parent).expect("scratch removed");
+    }
+
+    #[test]
+    fn a_link_leaving_the_root_is_refused_on_the_opened_descriptor() {
+        let parent = scratch("escape");
+        let root = fs::canonicalize(parent.join("public")).expect("root canonicalizes");
+        fs::write(parent.join("outside.txt"), b"outside").expect("outside written");
+        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("link.txt"))
+            .expect("link created");
+        // A sibling whose name shares the root's prefix is still outside.
+        fs::create_dir_all(parent.join("public-other")).expect("sibling created");
+        fs::write(parent.join("public-other/x.txt"), b"x").expect("sibling file");
+        std::os::unix::fs::symlink(parent.join("public-other/x.txt"), root.join("prefix.txt"))
+            .expect("prefix link created");
+
+        assert!(matches!(
+            open_contained(&root, PathBuf::from("link.txt")),
+            Err(FileError::Forbidden)
+        ));
+        assert!(matches!(
+            open_contained(&root, PathBuf::from("prefix.txt")),
+            Err(FileError::Forbidden)
+        ));
+        assert!(matches!(
+            lookup_within(&root, Path::new("link.txt")),
+            Ok(Lookup::Outside)
+        ));
+        fs::remove_dir_all(&parent).expect("scratch removed");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_containment_tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        },
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use bytes::Bytes;
+    use http_body_util::BodyExt;
+    use hyper::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH};
+
+    use super::{
+        Precompressed, respond,
+        test_seam::{self, Checkpoint},
+    };
+
+    const INSIDE: &[u8] = b"inside-original";
+    const SECRET: &[u8] = b"OUTSIDE-SECRET-BYTES-THAT-MUST-NEVER-BE-SERVED";
+
+    /// A document root and a sibling `outside` directory. Junctions are removed
+    /// as links before the tree is deleted so cleanup never traverses them.
+    struct Fixture {
+        base: PathBuf,
+        root: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let base = std::env::temp_dir().join(format!(
+                "hamster-static-{name}-{}-{unique}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(base.join("www")).unwrap();
+            fs::create_dir_all(base.join("outside")).unwrap();
+            // The production root is canonical, so the fixture root is too.
+            let root = fs::canonicalize(base.join("www")).unwrap();
+            let outside = fs::canonicalize(base.join("outside")).unwrap();
+            Self {
+                base,
+                root,
+                outside,
+            }
+        }
+
+        fn junction(&self, link: &Path, target: &Path) {
+            let output = Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            remove_links(&self.base);
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn remove_links(directory: &Path) {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() || is_junction(&metadata) {
+                let _ = fs::remove_dir(&path);
+            } else if metadata.is_dir() {
+                remove_links(&path);
+            }
+        }
+    }
+
+    fn is_junction(metadata: &fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    struct Fetched {
+        status: StatusCode,
+        content_length: Option<u64>,
+        body: Bytes,
+    }
+
+    async fn fetch(is_head: bool, root: &Path, uri_path: &str) -> Fetched {
+        let method = if is_head { Method::HEAD } else { Method::GET };
+        let response = respond(
+            &method,
+            &HeaderMap::new(),
+            root,
+            uri_path,
+            &crate::access::AccessPolicy::default(),
+            false,
+            Precompressed::default(),
+        )
+        .await;
+        let status = response.status();
+        let content_length = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .map(|value| value.to_str().unwrap().parse().unwrap());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        Fetched {
+            status,
+            content_length,
+            body,
+        }
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    fn assert_not_disclosed(fetched: &Fetched, fixture: &Fixture) {
+        assert!(
+            !contains(&fetched.body, SECRET),
+            "outside bytes were served"
+        );
+        let outside = fixture.outside.to_string_lossy();
+        assert!(
+            !contains(&fetched.body, outside.as_bytes()),
+            "the outside location was disclosed"
+        );
+        let unprefixed = outside.trim_start_matches(r"\\?\");
+        assert!(!contains(&fetched.body, unprefixed.as_bytes()));
+    }
+
+    /// Arms `action` and returns a flag proving it actually ran, so a test
+    /// cannot pass vacuously because its namespace change never happened.
+    fn arm(
+        fixture: &Fixture,
+        checkpoint: Checkpoint,
+        action: impl FnOnce() + Send + 'static,
+    ) -> Arc<AtomicBool> {
+        let fired = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fired);
+        test_seam::arm(&fixture.root, checkpoint, move || {
+            action();
+            flag.store(true, Ordering::Release);
+        });
+        fired
+    }
+
+    #[tokio::test]
+    async fn get_and_head_serve_an_inside_file_from_its_opened_handle() {
+        let fixture = Fixture::new("inside");
+        fs::write(fixture.root.join("a.txt"), INSIDE).unwrap();
+
+        let get = fetch(false, &fixture.root, "/a.txt").await;
+        assert_eq!(get.status, StatusCode::OK);
+        assert_eq!(get.body, INSIDE);
+        assert_eq!(get.content_length, Some(INSIDE.len() as u64));
+
+        let head = fetch(true, &fixture.root, "/a.txt").await;
+        assert_eq!(head.status, StatusCode::OK);
+        assert_eq!(head.content_length, Some(INSIDE.len() as u64));
+        assert!(head.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn serves_a_junction_that_resolves_inside_the_root() {
+        let fixture = Fixture::new("junction-inside");
+        fs::create_dir(fixture.root.join("real")).unwrap();
+        fs::write(fixture.root.join("real").join("page.txt"), INSIDE).unwrap();
+        fixture.junction(&fixture.root.join("alias"), &fixture.root.join("real"));
+
+        let get = fetch(false, &fixture.root, "/alias/page.txt").await;
+        assert_eq!(get.status, StatusCode::OK);
+        assert_eq!(get.body, INSIDE);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_junction_that_resolves_outside_the_root() {
+        let fixture = Fixture::new("junction-outside");
+        fs::write(fixture.outside.join("secret.txt"), SECRET).unwrap();
+        fixture.junction(&fixture.root.join("escape"), &fixture.outside);
+
+        for is_head in [false, true] {
+            let fetched = fetch(is_head, &fixture.root, "/escape/secret.txt").await;
+            assert_eq!(fetched.status, StatusCode::FORBIDDEN, "head={is_head}");
+            assert_ne!(fetched.content_length, Some(SECRET.len() as u64));
+            assert_not_disclosed(&fetched, &fixture);
+        }
+    }
+
+    #[tokio::test]
+    async fn get_and_head_agree_on_containment() {
+        let fixture = Fixture::new("agreement");
+        fs::write(fixture.root.join("a.txt"), INSIDE).unwrap();
+        fs::create_dir(fixture.root.join("real")).unwrap();
+        fs::write(fixture.root.join("real").join("page.txt"), INSIDE).unwrap();
+        fixture.junction(&fixture.root.join("alias"), &fixture.root.join("real"));
+        fs::write(fixture.outside.join("secret.txt"), SECRET).unwrap();
+        fixture.junction(&fixture.root.join("escape"), &fixture.outside);
+        // A sibling sharing the root's name as a string prefix: `www-other`
+        // must not count as inside `www`.
+        let sibling = fixture.base.join("www-other");
+        fs::create_dir(&sibling).unwrap();
+        fs::write(sibling.join("secret.txt"), SECRET).unwrap();
+        fixture.junction(&fixture.root.join("sibling"), &sibling);
+
+        for (path, expected) in [
+            ("/a.txt", StatusCode::OK),
+            ("/alias/page.txt", StatusCode::OK),
+            ("/escape/secret.txt", StatusCode::FORBIDDEN),
+            ("/sibling/secret.txt", StatusCode::FORBIDDEN),
+            ("/missing.txt", StatusCode::NOT_FOUND),
+        ] {
+            let get = fetch(false, &fixture.root, path).await;
+            let head = fetch(true, &fixture.root, path).await;
+            assert_eq!(get.status, expected, "GET {path}");
+            assert_eq!(head.status, get.status, "HEAD and GET disagree on {path}");
+            assert!(head.body.is_empty() || head.status != StatusCode::OK);
+            if get.status == StatusCode::OK {
+                assert_eq!(head.content_length, Some(get.body.len() as u64), "{path}");
+            } else {
+                assert_not_disclosed(&get, &fixture);
+                assert_not_disclosed(&head, &fixture);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn replacing_the_file_after_open_serves_the_opened_object() {
+        let fixture = Fixture::new("replace-file");
+        fs::write(fixture.root.join("a.txt"), INSIDE).unwrap();
+        let root = fixture.root.clone();
+        let fired = arm(&fixture, Checkpoint::Opened, move || {
+            fs::rename(root.join("a.txt"), root.join("a.old")).unwrap();
+            fs::write(root.join("a.txt"), SECRET).unwrap();
+        });
+
+        let get = fetch(false, &fixture.root, "/a.txt").await;
+        assert!(fired.load(Ordering::Acquire), "namespace change must run");
+        assert_eq!(get.status, StatusCode::OK);
+        assert_eq!(get.body, INSIDE);
+        assert_not_disclosed(&get, &fixture);
+    }
+
+    #[tokio::test]
+    async fn retargeting_a_junction_after_open_serves_the_opened_object() {
+        let fixture = Fixture::new("retarget-junction");
+        fs::create_dir(fixture.root.join("real")).unwrap();
+        fs::write(fixture.root.join("real").join("page.txt"), INSIDE).unwrap();
+        fs::write(fixture.outside.join("page.txt"), SECRET).unwrap();
+        fixture.junction(&fixture.root.join("alias"), &fixture.root.join("real"));
+
+        let alias = fixture.root.join("alias");
+        let outside = fixture.outside.clone();
+        let fired = arm(&fixture, Checkpoint::Opened, move || {
+            fs::remove_dir(&alias).unwrap();
+            let output = Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&alias)
+                .arg(&outside)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        });
+
+        let get = fetch(false, &fixture.root, "/alias/page.txt").await;
+        assert!(fired.load(Ordering::Acquire), "namespace change must run");
+        assert_eq!(get.status, StatusCode::OK);
+        assert_eq!(get.body, INSIDE);
+        assert_not_disclosed(&get, &fixture);
+    }
+
+    #[tokio::test]
+    async fn replacing_an_intermediate_directory_after_open_cannot_redirect() {
+        let fixture = Fixture::new("replace-intermediate");
+        fs::create_dir(fixture.root.join("dir")).unwrap();
+        fs::write(fixture.root.join("dir").join("f.txt"), INSIDE).unwrap();
+        fs::write(fixture.outside.join("f.txt"), SECRET).unwrap();
+
+        let root = fixture.root.clone();
+        let outside = fixture.outside.clone();
+        let replaced = Arc::new(AtomicBool::new(false));
+        let replaced_flag = Arc::clone(&replaced);
+        let fired = arm(&fixture, Checkpoint::Opened, move || {
+            // NTFS refuses to rename a directory while a file below it is
+            // open, which is itself part of the protection. Either way the
+            // opened object must be the one served.
+            if fs::rename(root.join("dir"), root.join("dir.old")).is_ok() {
+                let output = Command::new("cmd")
+                    .args(["/D", "/C", "mklink", "/J"])
+                    .arg(root.join("dir"))
+                    .arg(&outside)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                replaced_flag.store(true, Ordering::Release);
+            }
+        });
+
+        let get = fetch(false, &fixture.root, "/dir/f.txt").await;
+        assert!(fired.load(Ordering::Acquire), "namespace change must run");
+        eprintln!(
+            "intermediate directory replaced after open: {}",
+            replaced.load(Ordering::Acquire)
+        );
+        assert_eq!(get.status, StatusCode::OK);
+        assert_eq!(get.body, INSIDE);
+        assert_not_disclosed(&get, &fixture);
+    }
+
+    /// Falsification: an implementation that validates one handle and then
+    /// reopens the pathname would serve the replacement placed here, after
+    /// validation. The replacement also has a different length, so HEAD proves
+    /// its metadata came from the validated handle too.
+    #[tokio::test]
+    async fn namespace_change_after_validation_does_not_change_the_served_object() {
+        for is_head in [false, true] {
+            let fixture = Fixture::new(if is_head {
+                "after-validation-head"
+            } else {
+                "after-validation-get"
+            });
+            fs::write(fixture.root.join("a.txt"), INSIDE).unwrap();
+            let root = fixture.root.clone();
+            let fired = arm(&fixture, Checkpoint::Validated, move || {
+                fs::rename(root.join("a.txt"), root.join("a.old")).unwrap();
+                fs::write(root.join("a.txt"), SECRET).unwrap();
+            });
+
+            let fetched = fetch(is_head, &fixture.root, "/a.txt").await;
+            assert!(fired.load(Ordering::Acquire), "namespace change must run");
+            assert_eq!(fetched.status, StatusCode::OK);
+            assert_eq!(fetched.content_length, Some(INSIDE.len() as u64));
+            if is_head {
+                assert!(fetched.body.is_empty());
+            } else {
+                assert_eq!(fetched.body, INSIDE);
+            }
+            assert_not_disclosed(&fetched, &fixture);
+        }
     }
 }

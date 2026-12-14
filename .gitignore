@@ -1,8 +1,22 @@
 /target/
 # Locally supplied PHP runtime; do not vendor binaries in Git.
 /php/
+# Locally supplied Laravel applications used for 0.4 worker measurement.
+# These are whole third-party projects with their own vendor trees.
+/www/
 .env
 .env.*
 !.env.example
 Thumbs.db
 Desktop.ini
+
+# Claude Code local state: personal settings, permission caches, local agents,
+# commands and the project instruction file. These stay on disk for the tool to
+# read; the repository conventions live in AGENTS.md and doc/.
+/.claude/
+/CLAUDE.md
+CLAUDE.local.md
+__pycache__/
+/ssl/
+/.review-artifacts/
+/review-php-ini/

@@ -1,0 +1,15 @@
+# abrows.sh 4 rounds x 4 requests, /rows at C1, r15 = before (dev 2fd2084), copy = after
+r15 round 1 server 0.290 s/req workers 7.000 s/req wall 7.287 s/req
+copy round 1 server 0.147 s/req workers 7.098 s/req wall 7.331 s/req
+r15 round 2 server 0.297 s/req workers 6.803 s/req wall 7.091 s/req
+copy round 2 server 0.145 s/req workers 7.013 s/req wall 7.218 s/req
+r15 round 3 server 0.287 s/req workers 6.655 s/req wall 6.933 s/req
+copy round 3 server 0.158 s/req workers 6.907 s/req wall 7.122 s/req
+r15 round 4 server 0.300 s/req workers 7.855 s/req wall 8.118 s/req
+copy round 4 server 0.158 s/req workers 6.885 s/req wall 7.096 s/req
+# server process peak memory after two /rows requests (r15 = before, dev 2fd2084; copy = after)
+r15 VmHWM 312324 kB, size 139609930
+copy VmHWM 143484 kB, size 139609930
+r15 VmHWM 312752 kB, size 139609930
+copy VmHWM 143648 kB, size 139609930
+md5 of both pages: 0f36f61bc4825f6e7cb0f2f6f116fdf9

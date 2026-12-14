@@ -1,0 +1,62 @@
+[package]
+name = "hamster-wheel-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hamster-wheel = { path = "..", features = ["fuzzing"] }
+
+# Kept out of the server's own build: `cargo build` at the top level never
+# compiles this crate or libFuzzer.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "worker_frames"
+path = "fuzz_targets/worker_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fastcgi_response"
+path = "fuzz_targets/fastcgi_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_headers"
+path = "fuzz_targets/request_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http1_connection"
+path = "fuzz_targets/http1_connection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http2_connection"
+path = "fuzz_targets/http2_connection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worker_stream"
+path = "fuzz_targets/worker_stream.rs"
+test = false
+doc = false
+bench = false

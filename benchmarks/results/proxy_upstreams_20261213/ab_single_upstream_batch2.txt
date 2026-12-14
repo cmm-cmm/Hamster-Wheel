@@ -1,0 +1,12 @@
+new rps=34514.6942 success=100.00%
+dev rps=37385.3569 success=100.00%
+dev rps=37422.2840 success=100.00%
+new rps=37194.9070 success=100.00%
+new rps=38564.7632 success=100.00%
+dev rps=34515.5303 success=100.00%
+dev rps=34754.6825 success=100.00%
+new rps=36636.2733 success=100.00%
+new rps=35541.5601 success=100.00%
+dev rps=37996.9943 success=100.00%
+dev rps=38168.9694 success=100.00%
+new rps=38693.5769 success=100.00%

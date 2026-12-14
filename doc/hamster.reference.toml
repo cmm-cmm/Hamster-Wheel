@@ -1,0 +1,229 @@
+# Hamster Wheel reference configuration: every key the server accepts, with
+# its default and range. A test (`config::tests::the_reference_lists_every_key`)
+# fails when a key is added to the server and not here, or listed here and no
+# longer accepted, so this file stays complete.
+#
+# It is a catalogue, not a deployment: copy the sections you need. Paths are
+# placeholders. Relative paths resolve beside the configuration file.
+# Check a file with:  hamster-wheel --config hamster.toml --validate
+#
+# "reload" below means SIGUSR1 on Unix or `hamster-wheel --config ... --control
+# reload` on Windows (doc/CONFIG_RELOAD_0_8.md). Keys marked "restart" are refused by a
+# reload and need a restart.
+
+[server]
+# Cleartext HTTP listener, IP:port. Optional only when [server.tls] exists.
+# Default "127.0.0.1:8080" for the built-in configuration. restart.
+listen = "0.0.0.0:8080"
+# Concurrent connections across all listeners. Default 1024, 1-65536. restart.
+max_connections = 1024
+# Seconds to receive a request head. Default 30, 1-3600.
+header_read_timeout = 30
+# Seconds of silence allowed while a request body arrives. Default 30, 1-3600.
+body_read_timeout = 30
+# Seconds a response may make no write progress before the connection is
+# closed. Default 30, 1-3600.
+write_progress_timeout = 30
+# Total request-body bytes held in memory at once; 0 disables the budget.
+# Default 67108864 (64 MiB). restart.
+max_body_memory = 67108864
+# HTTP/1 read and write buffer ceiling per connection, which also bounds the
+# largest request head. Default 65536, 8192-1048576. restart.
+http1_max_buffer_size = 65536
+# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers run.
+# restart.
+threads = 4
+
+# Windows only: a local named pipe for `--control status|ping|stop|reload|
+# reload-certificates`. Refused on other platforms; remove this section there.
+# Absent: no endpoint. restart.
+[server.control]
+name = "edge"                 # letters, digits, '-', '_', '.'; 1-64 long
+
+# Health, readiness and metrics on a separate listener (doc/OBSERVABILITY_0_8.md).
+# Absent: not served. Keep it on loopback. restart.
+[server.admin]
+listen = "127.0.0.1:9090"     # serves /health, /ready, /metrics
+
+# One JSON record per request plus lifecycle records (doc/ACCESS_LOG_0_8.md).
+# Absent: no access log and no per-request logging cost. restart.
+[server.access_log]
+path = "logs/access.jsonl"    # absent: stdout
+rotate_bytes = 104857600      # absent or 0: never rotate; otherwise >= 4096; needs path
+keep = 4                      # archives kept, 0-64; needs rotate_bytes
+include_query = false         # query strings often carry credentials
+queue_capacity = 1024         # records waiting for the writer, 1-65536
+
+# The server's own lines: listeners, workers, errors, reloads
+# (doc/SERVER_LOG.md). Absent: info on stdout, the rest on stderr.
+[server.log]
+level = "info"                # error | warn | info | debug; reload may change it
+format = "text"               # text | json; restart
+path = "logs/server.log"      # absent: stderr; restart
+rotate_bytes = 10485760       # absent or 0: never rotate; otherwise >= 4096; restart
+keep = 4                      # 0-64; restart
+
+# One identifier per request, given to the application and upstreams, written
+# to the access log and echoed on the response (doc/SERVER_LOG.md). Absent: off.
+# reload.
+[server.request_id]
+header = "X-Request-Id"
+trust_incoming = false        # true only behind a proxy that sets the header
+response_header = true
+
+# HTTPS listener (doc/TLS_V1.md). Certificates reload on SIGHUP or
+# `--control reload-certificates`. listen and http2: restart.
+[server.tls]
+listen = "0.0.0.0:8443"
+handshake_timeout = 10        # seconds, 1-60
+http2 = true                  # offer h2 by ALPN; default true (doc/HTTP2.md)
+# true: every cleartext request to a configured host is answered 308 to the
+# same host over HTTPS on this listener's port, with its path and query,
+# instead of being served. Needs server.listen. Default false. reload.
+redirect_cleartext = false
+# doc/TLS_OPTIONS.md. All four: restart.
+min_version = "1.2"           # "1.2" | "1.3"
+session_cache = 256           # sessions kept for resumption, 0-1048576; 0: none
+session_tickets = false       # stateless resumption tickets; key rotates every 6 h
+
+# Present: every TLS client must show a certificate from these CAs.
+# The file is reread on certificate reload.
+[server.tls.client_auth]
+ca = "certs/clients-ca.pem"   # PEM, one or more CA certificates
+# With server.listen and redirect_cleartext = false, plain HTTP would serve
+# the same sites with no certificate, so that is refused unless this is true.
+allow_cleartext = false
+
+[[server.tls.certificates]]
+cert = "certs/example.com.pem"   # PEM chain, leaf first
+key = "certs/example.com.key"    # PEM private key
+names = ["example.com", "www.example.com"]
+default = true                   # served when SNI names no certificate
+ocsp = "certs/example.com.ocsp"  # DER OCSP response to staple; reread on reload
+
+# A virtual host, matched on the request's Host without its port. A Host that
+# matches no name or alias gets 404.
+[[hosts]]
+name = "example.com"
+aliases = ["www.example.com", "127.0.0.1"]
+# 404 before routing for these path prefixes and file names, matched by
+# component, not substring.
+deny_paths = ["/vendor", "/storage", "/.git"]
+deny_names = [".env", "composer.json", "composer.lock"]
+
+# Locations: the longest matching `path` prefix wins. `handler` is one of
+# static, php_worker, proxy, fastcgi, redirect, not_found. Every location may
+# also set response headers (see /assets below). All location keys: reload.
+
+[[hosts.locations]]
+path = "/assets"
+handler = "static"
+root = "public/assets"
+static_io = "auto"               # auto | inline | blocking_pool
+precompressed = ["br", "gzip"]   # serve file.br / file.gz sidecars when accepted
+compress = ["zstd", "br", "gzip"]  # compress at request time (doc/COMPRESSION.md);
+                                   # absent: off. Valid on every handler but not_found.
+compress_min_length = 512        # bytes; smaller known-length bodies go as is
+
+# Set on every response from this location, replacing the handler's or the
+# application's value. Names the server manages (Content-Length, Vary,
+# Location, Connection, ...) are refused.
+[hosts.locations.headers]
+Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+X-Content-Type-Options = "nosniff"
+Cache-Control = "public, max-age=86400"
+
+[[hosts.locations]]
+path = "/internal"
+handler = "not_found"
+
+# Answers every request with a redirect, over both listeners. Typical use: a
+# moved path, or a [[hosts]] block for an old domain. For HTTP to HTTPS on
+# this server use server.tls.redirect_cleartext; with [server.tls] present, a
+# target that sends every path to the same host's HTTPS port is refused.
+[[hosts.locations]]
+path = "/old-blog"
+handler = "redirect"
+
+[hosts.locations.redirect]
+to = "https://blog.example.com"  # https://..., http://... or /path. "https://{host}"
+                              # keeps the request's host, which routing has
+                              # already matched against names and aliases.
+status = 308                  # 301 | 302 | 303 | 307 | 308 (default)
+keep_path = true              # append the whole request path, this location's
+                              # prefix included, and query (default)
+
+[[hosts.locations]]
+path = "/api"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3000"  # http://host[:port], resolved once at start
+connect_timeout = 5           # seconds, 1-3600
+response_header_timeout = 30  # seconds, 1-3600, from the end of the upload
+progress_timeout = 30         # seconds, 1-3600, inactivity in either direction
+idle_timeout = 4              # seconds, 1-3600
+max_idle = 64                 # idle connections kept, 0-4096; 0: no reuse
+preserve_host = true          # forward the client's Host
+websocket = false             # relay WebSocket upgrades (Reverb, Socket.IO, Next.js HMR)
+websocket_idle_timeout = 3600 # seconds, 1-86400, with no byte either way; needs websocket = true
+websocket_max_connections = 256 # concurrent tunnels for this location, 1-server.max_connections; needs websocket = true
+
+# Several upstreams for one location: taken in turn; a request whose
+# connection is refused or times out moves to the next one, and that upstream
+# is skipped for fail_timeout. Every other key above applies to each of them.
+[[hosts.locations]]
+path = "/app"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]  # 1-16; instead of upstream
+fail_timeout = 10             # seconds, 1-3600; only with upstreams
+
+# Optional active health check, only with upstreams. Each member gets a GET of
+# `path` on a connection of its own; a 2xx or 3xx status passes. `fails` failures
+# in a row take the member out of turn, `passes` successes in a row bring it
+# back. Changing it needs a restart.
+[hosts.locations.proxy.health_check]
+path = "/health"              # required; origin form, query allowed
+interval = 5                  # seconds between probes, 1-3600
+timeout = 2                   # seconds per probe, 1-3600, at most interval
+fails = 2                     # 1-100
+passes = 2                    # 1-100
+
+[[hosts.locations]]
+path = "/legacy"
+handler = "fastcgi"
+root = "sites/legacy"         # required: the scripts live here
+
+[hosts.locations.fastcgi]
+servers = ["unix:/run/php/legacy.sock"]  # 1-64; IP:port or unix:/abs/path (Unix only)
+concurrency = 8               # exchanges per server at once, 1-256
+index = "index.php"           # front controller and directory index
+connect_timeout = 5           # seconds, 1-3600
+response_timeout = 60         # seconds, 1-3600, backend inactivity
+keep_connections = true       # FCGI_KEEP_CONN
+resolve_cache = 1             # seconds, 0-60; 0: resolve every request
+
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+compress = ["zstd", "br", "gzip"]
+
+# A persistent PHP application (doc/PHP_WORKER.md). Any change: restart.
+[hosts.locations.php]
+executable = "/usr/bin/php"   # the PHP CLI binary itself, not a wrapper
+script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
+workers = 4                   # 1-64. Default 1.
+queue_capacity = 32           # requests waiting for a worker, 1-128. Default workers x 8.
+request_timeout = 30          # seconds, 1-3600. Default 5.
+startup_timeout = 30          # seconds, 1-300. Default 5.
+max_requests = 10000          # recycle a worker after this many; absent: never
+max_worker_age = 3600         # recycle a worker after this many seconds; absent: never
+respond_before_cleanup = false  # needs a worker script that supports it
+max_response_size = 536870912   # bytes, 8 MiB-4 GiB
+max_request_body = 1048576       # bytes, 1 KiB-6 MiB; larger bodies get 413
+prefork = false               # Linux only: boot once, fork workers (needs pcntl)
+
+[hosts.locations.php.env]
+HAMSTER_LARAVEL_PATH = "/var/www/app"

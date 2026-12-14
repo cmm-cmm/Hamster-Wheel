@@ -6,14 +6,14 @@ require __DIR__ . '/protocol.php';
 
 /** @var FixtureApplication $application */
 $application = require __DIR__ . '/bootstrap.php';
-$stdin = fopen('php://stdin', 'rb');
+$stdin = hamster_open_worker_stdin();
 $stdout = fopen('php://stdout', 'wb');
-if ($stdin === false || $stdout === false) {
+if ($stdout === false) {
     fwrite(STDERR, "cannot open standard streams\n");
     exit(2);
 }
 
-hamster_send_ready($stdout);
+hamster_ready($stdin, $stdout);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     $kind = ord($frame[0]);
@@ -28,6 +28,15 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     $request = hamster_decode_request($frame);
     $application->requestCount++;
 
+    parse_str($request['query'], $query);
+    if (isset($query['execution_marker'], $query['execution_id'])) {
+        file_put_contents(
+            (string) $query['execution_marker'],
+            (string) $query['execution_id'] . "\n",
+            FILE_APPEND | LOCK_EX
+        );
+    }
+
     if ($request['path'] === '/malformed') {
         hamster_write_frame($stdout, chr(99));
         continue;
@@ -37,10 +46,18 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         exit(31);
     }
 
-    parse_str($request['query'], $query);
-    if ($request['path'] === '/delay') {
+    if (isset($query['start_marker'])) {
+        file_put_contents((string) $query['start_marker'], (string) getmypid(), LOCK_EX);
+    }
+    if ($request['path'] === '/delay' || $request['path'] === '/state-delay' || $request['path'] === '/crash') {
         $milliseconds = min(10_000, max(0, (int) ($query['ms'] ?? 0)));
         usleep($milliseconds * 1000);
+    }
+    if (isset($query['done_marker'])) {
+        file_put_contents((string) $query['done_marker'], (string) getmypid(), LOCK_EX);
+    }
+    if ($request['path'] === '/crash') {
+        exit(42);
     }
 
     $response = [
@@ -52,11 +69,15 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
 
     switch ($request['path']) {
         case '/state':
+        case '/state-delay':
             $response['headers'] = [['content-type', 'application/json']];
             $response['body'] = json_encode([
                 'pid' => getmypid(),
                 'bootstrap' => $application->bootstrapCount,
                 'request' => $application->requestCount,
+                'boot_pid' => $application->bootPid,
+                'parent' => function_exists('posix_getppid') ? posix_getppid() : 0,
+                'random' => mt_rand(),
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             break;
         case '/json':
@@ -77,6 +98,21 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
                 'body' => $request['body'],
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             break;
+        case '/metadata':
+            $response['headers'] = [['content-type', 'application/json']];
+            $response['body'] = json_encode([
+                'pid' => getmypid(),
+                'http_version' => $request['http_version'],
+                'scheme' => $request['scheme'],
+                'peer_addr' => $request['peer_addr'],
+                'peer_port' => $request['peer_port'],
+                'local_addr' => $request['local_addr'],
+                'local_port' => $request['local_port'],
+                'method' => $request['method'],
+                'uri' => $request['uri'],
+                'headers' => $request['headers'],
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            break;
         case '/echo':
             $response['status'] = 201;
             $response['headers'] = [
@@ -91,12 +127,56 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/big':
+        case '/big-then-exit':
+        case '/early-big':
+            // ?bytes=N: a response of N bytes, for bodies larger than a frame.
+            parse_str($request['query'], $query);
+            $bytes = (int) ($query['bytes'] ?? 0);
+            $response['headers'] = [['content-type', 'application/octet-stream']];
+            $response['body'] = substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes);
+            break;
         case '/delay':
             $response['body'] = 'delayed';
             break;
         case '/exit-after-response':
             $response['body'] = 'exiting';
             break;
+        case '/early-mode':
+            $response['body'] = getenv('HAMSTER_RESPOND_BEFORE_CLEANUP') === false ? 'unset' : 'set';
+            break;
+        case '/early':
+        case '/early-then-exit':
+        case '/early-wrong-id':
+            $response['body'] = 'early';
+            break;
+    }
+
+    // /big-then-exit sends only the first part of its response, then dies,
+    // so the client has the head and part of the body when the worker fails.
+    if ($request['path'] === '/big-then-exit') {
+        $payload = hamster_encode_response($response);
+        hamster_write_all($stdout, pack('N', HAMSTER_PART_BYTES + 1) . chr(HAMSTER_PART));
+        hamster_write_all($stdout, substr($payload, 0, HAMSTER_PART_BYTES));
+        exit(44);
+    }
+
+    // /early* answer first and then "clean up" for ms milliseconds, recording
+    // the finished cleanup in requestCount so /state can prove ordering.
+    $early = str_starts_with($request['path'], '/early') && $request['path'] !== '/early-mode';
+    if ($early && hamster_respond_before_cleanup()) {
+        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response($response)));
+        usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
+        if ($request['path'] === '/early-then-exit') {
+            exit(43);
+        }
+        $application->requestCount += 1000;
+        hamster_send_cleanup_done($stdout, $request['path'] === '/early-wrong-id' ? $request['id'] + 1 : $request['id']);
+        continue;
+    }
+    if ($early) {
+        // Without the option the same cleanup happens before the only response.
+        usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
     }
 
     hamster_write_frame($stdout, hamster_encode_response($response));

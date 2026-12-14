@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (default features)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Clippy (all features)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Link profiling benchmarks
+        run: cargo bench --no-run --features profiling --locked
+
+      - name: Run default test suite
+        run: cargo test --locked
+
+      - name: Check THIRD_PARTY_LICENSES.md matches Cargo.lock
+        if: runner.os == 'Linux'
+        run: python3 packaging/third-party-licenses.py --check
+
+  linux-php:
+    name: PHP Worker & Signal Tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP CLI, CGI, and FPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-cgi php-fpm procps
+          mkdir -p php/8.5
+          ln -sf "$(command -v php)" php/8.5/php
+          ln -sf "$(command -v php-cgi)" php/8.5/php-cgi
+          FPM_BIN="$(ls /usr/sbin/php-fpm* | head -n 1)"
+          echo "HAMSTER_PHP_FPM=$FPM_BIN" >> "$GITHUB_ENV"
+          php/8.5/php -v
+          "$FPM_BIN" -v
+
+      - name: Run ignored PHP unit, signal, worker, CGI, and FPM suites
+        run: |
+          cargo test --locked --lib -- --ignored
+          cargo test --locked --test unix_signals -- --ignored
+          cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
+          cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
+
+  audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit --deny warnings

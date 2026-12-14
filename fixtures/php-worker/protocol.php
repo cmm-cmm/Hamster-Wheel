@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const HAMSTER_PROTOCOL_VERSION = 1;
+const HAMSTER_PROTOCOL_VERSION = 3;
 const HAMSTER_MAX_FRAME = 8 * 1024 * 1024;
 const HAMSTER_MAX_HEADERS = 128;
 const HAMSTER_READY = 1;
@@ -10,10 +10,69 @@ const HAMSTER_REQUEST = 2;
 const HAMSTER_RESPONSE = 3;
 const HAMSTER_SHUTDOWN = 4;
 const HAMSTER_SHUTDOWN_ACK = 5;
+// Only when the server set HAMSTER_RESPOND_BEFORE_CLEANUP=1: a response sent
+// before the request's cleanup, then CLEANUP_DONE once the cleanup succeeded.
+// The server keeps the worker busy in between and rejects both kinds otherwise.
+const HAMSTER_RESPONSE_BEFORE_CLEANUP = 6;
+const HAMSTER_CLEANUP_DONE = 7;
+// A response larger than one frame goes as PART frames ending in a LAST_PART.
+// Each carries the next slice of the RESPONSE payload after its kind byte;
+// the server joins the slices back into one payload, up to its
+// php.max_response_size (HAMSTER_MAX_RESPONSE_SIZE).
+const HAMSTER_PART = 8;
+const HAMSTER_LAST_PART = 9;
+const HAMSTER_PART_BYTES = HAMSTER_MAX_FRAME - 1;
+// Only when the server set HAMSTER_PREFORK=1 (php.prefork, Linux): the
+// process that boots the application answers ZYGOTE_READY instead of READY,
+// then forks one worker for each FORK the server sends and answers FORKED
+// with that worker's PID. See hamster_ready().
+const HAMSTER_ZYGOTE_READY = 10;
+const HAMSTER_FORK = 11;
+const HAMSTER_FORKED = 12;
+
+/** @return resource */
+function hamster_open_worker_stdin()
+{
+    if (PHP_OS_FAMILY !== 'Windows') {
+        $stream = fopen('php://stdin', 'rb');
+        if ($stream === false) {
+            throw new RuntimeException('cannot open php://stdin');
+        }
+        return $stream;
+    }
+
+    $context = stream_context_create(['pipe' => ['blocking' => true]]);
+    if (!is_resource($context)) {
+        throw new RuntimeException('cannot create blocking stdin pipe context');
+    }
+
+    error_clear_last();
+    $stream = @fopen('php://stdin', 'rb', false, $context);
+    if ($stream === false) {
+        $error = error_get_last();
+        $detail = is_array($error) && isset($error['message'])
+            ? ': ' . $error['message']
+            : '';
+        throw new RuntimeException('cannot open php://stdin with blocking pipe context' . $detail);
+    }
+
+    $metadata = stream_get_meta_data($stream);
+    if (($metadata['stream_type'] ?? null) !== 'STDIO' || ($metadata['blocked'] ?? false) !== true) {
+        fclose($stream);
+        throw new RuntimeException('php://stdin did not initialize as a blocking STDIO stream');
+    }
+
+    return $stream;
+}
 
 function hamster_read_exact($stream, int $length): ?string
 {
-    $result = '';
+    // One fread nearly always returns all of it from the stream's buffer;
+    // the loop below is for the rest.
+    $result = fread($stream, $length);
+    if ($result === false) {
+        throw new RuntimeException('stdin read failed');
+    }
     while (strlen($result) < $length) {
         $chunk = fread($stream, $length - strlen($result));
         if ($chunk === false) {
@@ -32,13 +91,19 @@ function hamster_read_exact($stream, int $length): ?string
 
 function hamster_write_all($stream, string $bytes): void
 {
+    // The first write passes the string itself: a pipe or socket nearly
+    // always takes all of it, and only a retry needs the substring copy.
+    $written = fwrite($stream, $bytes);
     $offset = 0;
-    while ($offset < strlen($bytes)) {
-        $written = fwrite($stream, substr($bytes, $offset));
+    while (true) {
         if ($written === false || $written === 0) {
             throw new RuntimeException('stdout write failed');
         }
         $offset += $written;
+        if ($offset >= strlen($bytes)) {
+            break;
+        }
+        $written = fwrite($stream, substr($bytes, $offset));
     }
     fflush($stream);
 }
@@ -60,29 +125,140 @@ function hamster_read_frame($stream): ?string
     return $payload;
 }
 
-function hamster_write_frame($stream, string $payload): void
+/**
+ * A RESPONSE too large for one frame, kept as its encoded head and its body.
+ * hamster_write_frame() sends it as PART frames cut from the two strings, so
+ * the body is never copied into one frame string first: a worker holding a
+ * 140 MB page then holds it once, not twice. hamster_encode_response_frame()
+ * returns one where hamster_encode_response() would build such a frame.
+ */
+final class HamsterLargeResponse
 {
+    public function __construct(public string $head, public string $body)
+    {
+    }
+
+    public function length(): int
+    {
+        return strlen($this->head) + strlen($this->body);
+    }
+
+    /** $size bytes of the payload head . body, from $offset. */
+    public function slice(int $offset, int $size): string
+    {
+        $headLength = strlen($this->head);
+        if ($offset >= $headLength) {
+            return substr($this->body, $offset - $headLength, $size);
+        }
+        if ($offset + $size <= $headLength) {
+            return substr($this->head, $offset, $size);
+        }
+        return substr($this->head, $offset) . substr($this->body, 0, $size - ($headLength - $offset));
+    }
+}
+
+function hamster_write_frame($stream, string|HamsterLargeResponse $payload): void
+{
+    if ($payload instanceof HamsterLargeResponse) {
+        hamster_write_parts($stream, $payload);
+        return;
+    }
     $length = strlen($payload);
+    if ($length > HAMSTER_MAX_FRAME && hamster_is_response($payload)) {
+        hamster_write_parts($stream, $payload);
+        return;
+    }
     if ($length < 1 || $length > HAMSTER_MAX_FRAME) {
         throw new RuntimeException("invalid output frame length {$length}");
     }
-    hamster_write_all($stream, pack('N', $length) . $payload);
+    if ($length < HAMSTER_SPLIT_WRITE_BYTES) {
+        hamster_write_all($stream, pack('N', $length) . $payload);
+        return;
+    }
+    // Prepending the prefix would copy the whole payload; a second write is
+    // cheaper for a large frame. Rust reads the prefix on its own anyway.
+    hamster_write_all($stream, pack('N', $length));
+    hamster_write_all($stream, $payload);
+}
+
+function hamster_is_response(string $payload): bool
+{
+    $kind = ord($payload[0]);
+    return $kind === HAMSTER_RESPONSE || $kind === HAMSTER_RESPONSE_BEFORE_CLEANUP;
+}
+
+/** Writes a RESPONSE payload larger than one frame as PART frames. */
+function hamster_write_parts($stream, string|HamsterLargeResponse $payload): void
+{
+    $length = is_string($payload) ? strlen($payload) : $payload->length();
+    if ($length > hamster_max_response_size()) {
+        throw new RuntimeException("response of {$length} bytes exceeds the server's limit");
+    }
+    for ($offset = 0; $offset < $length; $offset += HAMSTER_PART_BYTES) {
+        $size = min(HAMSTER_PART_BYTES, $length - $offset);
+        $kind = $offset + $size === $length ? HAMSTER_LAST_PART : HAMSTER_PART;
+        hamster_write_all($stream, pack('N', $size + 1) . chr($kind));
+        hamster_write_all(
+            $stream,
+            is_string($payload) ? substr($payload, $offset, $size) : $payload->slice($offset, $size)
+        );
+    }
+}
+
+/**
+ * The largest response payload the server accepts. A server that predates
+ * PART frames does not set the variable, and accepts one frame.
+ */
+function hamster_max_response_size(): int
+{
+    $configured = getenv('HAMSTER_MAX_RESPONSE_SIZE');
+    if ($configured === false || ! ctype_digit($configured)) {
+        return HAMSTER_MAX_FRAME;
+    }
+    return max(HAMSTER_MAX_FRAME, (int) $configured);
+}
+
+/** Frames this large are written as prefix and payload, without a copy. */
+const HAMSTER_SPLIT_WRITE_BYTES = 32 * 1024;
+
+// The integer readers unpack at an offset rather than through
+// hamster_take(): a request has a few dozen fields and the substring each
+// one made was a measurable part of decoding.
+function hamster_need(string $bytes, int $offset, int $length): void
+{
+    if ($offset + $length > strlen($bytes)) {
+        throw new RuntimeException("truncated payload at {$offset}");
+    }
 }
 
 function hamster_u16(string $bytes, int &$offset): int
 {
-    return unpack('nvalue', hamster_take($bytes, $offset, 2))['value'];
+    hamster_need($bytes, $offset, 2);
+    $value = unpack('n', $bytes, $offset)[1];
+    $offset += 2;
+    return $value;
+}
+
+function hamster_u8(string $bytes, int &$offset): int
+{
+    hamster_need($bytes, $offset, 1);
+    return ord($bytes[$offset++]);
 }
 
 function hamster_u32(string $bytes, int &$offset): int
 {
-    return unpack('Nvalue', hamster_take($bytes, $offset, 4))['value'];
+    hamster_need($bytes, $offset, 4);
+    $value = unpack('N', $bytes, $offset)[1];
+    $offset += 4;
+    return $value;
 }
 
 function hamster_u64(string $bytes, int &$offset): int
 {
-    $parts = unpack('Nhigh/Nlow', hamster_take($bytes, $offset, 8));
-    return ($parts['high'] << 32) | $parts['low'];
+    hamster_need($bytes, $offset, 8);
+    $parts = unpack('N2', $bytes, $offset);
+    $offset += 8;
+    return ($parts[1] << 32) | $parts[2];
 }
 
 function hamster_take(string $bytes, int &$offset, int $length): string
@@ -105,36 +281,154 @@ function hamster_bytes_u32(string $bytes, int &$offset): string
     return hamster_take($bytes, $offset, hamster_u32($bytes, $offset));
 }
 
+// The decoder reads every field in place, without the helper call per field
+// that hamster_u16() and friends make: those calls were most of the time a
+// worker spent decoding a request.
 function hamster_decode_request(string $payload): array
 {
-    $offset = 0;
-    $kind = ord(hamster_take($payload, $offset, 1));
+    // inet_ntop() is the dearest call here and a worker sees the same few
+    // addresses again and again, so their text forms are kept.
+    static $addresses = [];
+    $length = strlen($payload);
+    // kind, id, HTTP version, scheme and the peer's address family.
+    if ($length < 12) {
+        throw new RuntimeException('truncated payload at 0');
+    }
+    $kind = ord($payload[0]);
     if ($kind !== HAMSTER_REQUEST) {
         throw new RuntimeException("expected request frame, received {$kind}");
     }
-    $request = [
-        'id' => hamster_u64($payload, $offset),
-        'method' => hamster_bytes_u16($payload, $offset),
-        'uri' => hamster_bytes_u32($payload, $offset),
-        'path' => hamster_bytes_u32($payload, $offset),
-        'query' => hamster_bytes_u32($payload, $offset),
-        'headers' => [],
-    ];
-    $headerCount = hamster_u16($payload, $offset);
+    $id = unpack('J', $payload, 1)[1];
+    $httpVersionCode = ord($payload[9]);
+    $httpVersion = match ($httpVersionCode) {
+        1 => 'HTTP/1.0',
+        2 => 'HTTP/1.1',
+        3 => 'HTTP/2.0',
+        default => throw new RuntimeException("unsupported HTTP version {$httpVersionCode}"),
+    };
+    // The scheme of the client's connection, established by the Hamster
+    // listener that accepted it. Never inferred from a forwarding header.
+    $schemeCode = ord($payload[10]);
+    $scheme = match ($schemeCode) {
+        1 => 'http',
+        2 => 'https',
+        default => throw new RuntimeException("unsupported scheme {$schemeCode}"),
+    };
+    $offset = 11;
+    $endpoints = [];
+    for ($side = 0; $side < 2; $side++) {
+        if ($offset >= $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $family = ord($payload[$offset]);
+        $size = match ($family) {
+            4 => 4,
+            6 => 16,
+            default => throw new RuntimeException("unsupported address family {$family}"),
+        };
+        if ($offset + 1 + $size + 2 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $packed = substr($payload, $offset + 1, $size);
+        $address = $addresses[$packed] ?? null;
+        if ($address === null) {
+            $address = inet_ntop($packed);
+            if ($address === false) {
+                throw new RuntimeException("invalid address bytes for family {$family}");
+            }
+            if (count($addresses) >= 256) {
+                $addresses = [];
+            }
+            $addresses[$packed] = $address;
+        }
+        $offset += 1 + $size;
+        $endpoints[] = $address;
+        $endpoints[] = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+        $offset += 2;
+    }
+    // method (u16 length), then uri, path and query (u32 lengths).
+    $fields = [];
+    for ($field = 0; $field < 4; $field++) {
+        $wide = $field !== 0;
+        $prefix = $wide ? 4 : 2;
+        if ($offset + $prefix > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $size = unpack($wide ? 'N' : 'n', $payload, $offset)[1];
+        $offset += $prefix;
+        if ($offset + $size > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $fields[] = substr($payload, $offset, $size);
+        $offset += $size;
+    }
+    if ($offset + 2 > $length) {
+        throw new RuntimeException("truncated payload at {$offset}");
+    }
+    $headerCount = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+    $offset += 2;
     if ($headerCount > HAMSTER_MAX_HEADERS) {
         throw new RuntimeException("too many headers: {$headerCount}");
     }
+    $headers = [];
     for ($index = 0; $index < $headerCount; $index++) {
-        $request['headers'][] = [
-            hamster_bytes_u16($payload, $offset),
-            hamster_bytes_u32($payload, $offset),
-        ];
+        if ($offset + 2 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $size = (ord($payload[$offset]) << 8) | ord($payload[$offset + 1]);
+        $offset += 2;
+        if ($offset + $size + 4 > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $name = substr($payload, $offset, $size);
+        $offset += $size;
+        $size = unpack('N', $payload, $offset)[1];
+        $offset += 4;
+        if ($offset + $size > $length) {
+            throw new RuntimeException("truncated payload at {$offset}");
+        }
+        $headers[] = [$name, substr($payload, $offset, $size)];
+        $offset += $size;
     }
-    $request['body'] = hamster_bytes_u32($payload, $offset);
-    if ($offset !== strlen($payload)) {
-        throw new RuntimeException('request has trailing bytes');
+    if ($offset + 4 > $length) {
+        throw new RuntimeException("truncated payload at {$offset}");
     }
-    return $request;
+    $size = unpack('N', $payload, $offset)[1];
+    $offset += 4;
+    if ($offset + $size !== $length) {
+        throw new RuntimeException($offset + $size > $length ? "truncated payload at {$offset}" : 'request has trailing bytes');
+    }
+    return [
+        'id' => $id,
+        'http_version' => $httpVersion,
+        'scheme' => $scheme,
+        'peer_addr' => $endpoints[0],
+        'peer_port' => $endpoints[1],
+        'local_addr' => $endpoints[2],
+        'local_port' => $endpoints[3],
+        'method' => $fields[0],
+        'uri' => $fields[1],
+        'path' => $fields[2],
+        'query' => $fields[3],
+        'headers' => $headers,
+        'body' => substr($payload, $offset, $size),
+    ];
+}
+
+/** @return array{address:string,port:int} */
+function hamster_decode_endpoint(string $payload, int &$offset): array
+{
+    $family = hamster_u8($payload, $offset);
+    $packed = match ($family) {
+        4 => hamster_take($payload, $offset, 4),
+        6 => hamster_take($payload, $offset, 16),
+        default => throw new RuntimeException("unsupported address family {$family}"),
+    };
+    $address = inet_ntop($packed);
+    if ($address === false) {
+        throw new RuntimeException("invalid address bytes for family {$family}");
+    }
+    return ['address' => $address, 'port' => hamster_u16($payload, $offset)];
 }
 
 function hamster_pack_u16(int $value): string
@@ -167,18 +461,82 @@ function hamster_pack_bytes_u32(string $value): string
 
 function hamster_encode_response(array $response): string
 {
+    $head = hamster_encode_response_head($response);
+    $body = $response['body'] ?? '';
+    // One interpolation sizes the result once, so a large body is copied once.
+    return "{$head}{$body}";
+}
+
+/**
+ * hamster_encode_response(), except that a response too large for one frame
+ * comes back as a HamsterLargeResponse that shares the caller's body string
+ * instead of a copy of it. Pass the result to hamster_write_frame().
+ */
+function hamster_encode_response_frame(array $response): string|HamsterLargeResponse
+{
+    $head = hamster_encode_response_head($response);
+    $body = $response['body'] ?? '';
+    if (strlen($head) + strlen($body) <= HAMSTER_MAX_FRAME) {
+        return "{$head}{$body}";
+    }
+    return new HamsterLargeResponse($head, $body);
+}
+
+/** The RESPONSE payload up to and including the body's length field. */
+function hamster_encode_response_head(array $response): string
+{
     $headers = $response['headers'] ?? [];
-    if (count($headers) > HAMSTER_MAX_HEADERS) {
+    $count = count($headers);
+    if ($count > HAMSTER_MAX_HEADERS) {
         throw new RuntimeException('too many response headers');
     }
-    $payload = chr(HAMSTER_RESPONSE)
-        . hamster_pack_u64($response['id'])
-        . hamster_pack_u16($response['status'])
-        . hamster_pack_u16(count($headers));
+    // One pack() per header instead of the field helpers, for the same reason
+    // as the decoder.
+    $payload = pack('CJnn', HAMSTER_RESPONSE, $response['id'], $response['status'], $count);
     foreach ($headers as [$name, $value]) {
-        $payload .= hamster_pack_bytes_u16($name) . hamster_pack_bytes_u32($value);
+        if (strlen($name) > 0xffff) {
+            throw new RuntimeException('u16 string too large');
+        }
+        $payload .= pack('n', strlen($name)) . $name . pack('N', strlen($value)) . $value;
     }
-    return $payload . hamster_pack_bytes_u32($response['body'] ?? '');
+    return $payload . pack('N', strlen($response['body'] ?? ''));
+}
+
+function hamster_respond_before_cleanup(): bool
+{
+    return getenv('HAMSTER_RESPOND_BEFORE_CLEANUP') === '1';
+}
+
+/** Turns an encoded RESPONSE into a RESPONSE_BEFORE_CLEANUP with the same fields. */
+function hamster_before_cleanup(string|HamsterLargeResponse $responsePayload): string|HamsterLargeResponse
+{
+    if ($responsePayload instanceof HamsterLargeResponse) {
+        $responsePayload = clone $responsePayload;
+    }
+    hamster_before_cleanup_in_place($responsePayload);
+    return $responsePayload;
+}
+
+/**
+ * hamster_before_cleanup() for a frame the caller no longer needs as a
+ * RESPONSE: changes the kind byte in place instead of copying the body.
+ */
+function hamster_before_cleanup_in_place(string|HamsterLargeResponse &$responsePayload): void
+{
+    if ($responsePayload instanceof HamsterLargeResponse) {
+        $head = &$responsePayload->head;
+    } else {
+        $head = &$responsePayload;
+    }
+    if ($head === '' || ord($head[0]) !== HAMSTER_RESPONSE) {
+        throw new RuntimeException('only a RESPONSE frame can be sent before cleanup');
+    }
+    $head[0] = chr(HAMSTER_RESPONSE_BEFORE_CLEANUP);
+}
+
+function hamster_send_cleanup_done($stdout, int $id): void
+{
+    hamster_write_frame($stdout, chr(HAMSTER_CLEANUP_DONE) . hamster_pack_u64($id));
 }
 
 function hamster_send_ready($stdout): void
@@ -187,6 +545,134 @@ function hamster_send_ready($stdout): void
         $stdout,
         chr(HAMSTER_READY) . hamster_pack_u16(HAMSTER_PROTOCOL_VERSION) . hamster_pack_u32(getmypid())
     );
+}
+
+/** Whether the server asked this process to boot once and fork its workers. */
+function hamster_prefork(): bool
+{
+    return getenv('HAMSTER_PREFORK') === '1';
+}
+
+/**
+ * Tells the server that the application has booted and this worker is ready.
+ *
+ * With php.prefork the process that gets here is not a worker: it stays as
+ * the pool's booted parent, forks a worker each time the server asks, and
+ * returns only in a forked worker. That worker shares the parent's booted
+ * application and loaded code with the other workers instead of holding its
+ * own copy. Its $stdin and $stdout are replaced by its own connection to the
+ * server, so a caller that kept the old stream elsewhere must take the new one.
+ *
+ * $afterFork runs in each forked worker before it reports READY. Use it to
+ * drop anything that must not be shared between processes, such as a
+ * database connection the application opened while it booted.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ */
+function hamster_ready(&$stdin, &$stdout, ?callable $afterFork = null): void
+{
+    if (! hamster_prefork()) {
+        hamster_send_ready($stdout);
+        return;
+    }
+    $path = hamster_serve_forks($stdin, $stdout);
+    $connection = hamster_forked_worker_setup($stdin, $stdout, $path);
+    $stdin = $connection;
+    $stdout = $connection;
+    if ($afterFork !== null) {
+        $afterFork();
+    }
+    hamster_send_ready($stdout);
+}
+
+/**
+ * The booted parent's loop. Returns the server's socket path in a forked
+ * worker; the parent itself only ever exits.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ */
+function hamster_serve_forks($stdin, $stdout): string
+{
+    if (PHP_OS_FAMILY !== 'Linux' || ! function_exists('pcntl_fork')) {
+        throw new RuntimeException('php.prefork needs Linux and the pcntl extension');
+    }
+    // The kernel reaps exited workers, so none stays a zombie while the
+    // parent waits for the next FORK. The server watches each worker on its
+    // own and does not need the parent to report exits.
+    pcntl_signal(SIGCHLD, SIG_IGN);
+    hamster_write_frame(
+        $stdout,
+        chr(HAMSTER_ZYGOTE_READY) . hamster_pack_u16(HAMSTER_PROTOCOL_VERSION) . hamster_pack_u32(getmypid())
+    );
+    while (($frame = hamster_read_frame($stdin)) !== null) {
+        $kind = ord($frame[0]);
+        if ($kind === HAMSTER_SHUTDOWN) {
+            if (strlen($frame) !== 1) {
+                throw new RuntimeException('shutdown frame has trailing bytes');
+            }
+            hamster_send_shutdown_ack($stdout);
+            exit(0);
+        }
+        if ($kind !== HAMSTER_FORK) {
+            throw new RuntimeException("prefork parent received frame kind {$kind}");
+        }
+        $offset = 1;
+        $path = hamster_bytes_u16($frame, $offset);
+        if ($offset !== strlen($frame) || $path === '') {
+            throw new RuntimeException('malformed FORK frame');
+        }
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            return $path;
+        }
+        hamster_write_frame($stdout, chr(HAMSTER_FORKED) . hamster_pack_u32(max($pid, 0)));
+    }
+    exit(0);
+}
+
+/**
+ * Detaches a forked worker from its parent's pipes and connects it to the
+ * server.
+ *
+ * @param resource $stdin
+ * @param resource $stdout
+ * @return resource
+ */
+function hamster_forked_worker_setup($stdin, $stdout, string $path)
+{
+    pcntl_signal(SIGCHLD, SIG_DFL);
+    // Holding the parent's pipes would keep the server from seeing the
+    // parent exit. Descriptors 0 and 1 are reopened on /dev/null so that
+    // nothing the application prints can reach a pipe; the statics keep
+    // them open for the rest of the process.
+    static $sinks = [];
+    foreach ([$stdin, $stdout] as $stream) {
+        if (is_resource($stream)) {
+            fclose($stream);
+        }
+    }
+    if (defined('STDIN') && is_resource(STDIN)) {
+        fclose(STDIN);
+        $sinks[] = fopen('/dev/null', 'rb');
+    }
+    if (defined('STDOUT') && is_resource(STDOUT)) {
+        fclose(STDOUT);
+        $sinks[] = fopen('/dev/null', 'wb');
+    }
+    // A worker must not repeat its parent's (and its siblings')
+    // mt_rand()/rand()/shuffle() sequence.
+    mt_srand();
+
+    $connection = @stream_socket_client('unix://' . $path, $errorCode, $errorMessage, 10);
+    if ($connection === false) {
+        throw new RuntimeException("forked worker cannot connect to the server: {$errorMessage}");
+    }
+    stream_set_blocking($connection, true);
+    stream_set_timeout($connection, 365 * 24 * 3600);
+    stream_set_write_buffer($connection, 0);
+    return $connection;
 }
 
 function hamster_send_shutdown_ack($stdout): void

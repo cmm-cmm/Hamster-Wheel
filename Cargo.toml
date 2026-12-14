@@ -1,19 +1,37 @@
 [package]
 name = "hamster-wheel"
-version = "0.1.0"
+version = "0.9.1"
 edition = "2024"
-description = "HTTP server with static files, routing, configuration, and a persistent PHP worker prototype"
+license = "MIT"
+homepage = "https://konexforge.com"
+repository = "https://github.com/cmm-cmm/Hamster-Wheel"
+description = "HTTP server with static files, routing, configuration, and persistent PHP worker pools"
 
 [features]
 profiling = []
+# Exposes `hamster_wheel::fuzz` for the cargo-fuzz targets in fuzz/
+# (doc/FUZZING.md). Not for production builds. `tokio/test-util` lets the
+# harness pause time, so idle deadlines pass instantly once the input is spent.
+fuzzing = ["tokio/test-util"]
+
+[build-dependencies]
+embed-resource = "3.0"
 
 [dependencies]
 bytes = "1"
+# Runtime response compression (`compress` on a location, doc/COMPRESSION.md).
+brotli = { version = "8", default-features = false, features = ["std"] }
+flate2 = "1"
+zstd = { version = "0.13", default-features = false }
+# Already in the build through hyper's `http2` feature; named directly only to
+# tell a peer's HTTP/2 protocol error from a local one (doc/HTTP2.md).
+h2 = "0.4.21"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [[bench]]
@@ -40,3 +58,26 @@ required-features = ["profiling"]
 name = "configuration"
 harness = false
 required-features = ["profiling"]
+
+[[bench]]
+name = "php_ipc"
+harness = false
+required-features = ["profiling"]
+
+[[bench]]
+name = "proxy"
+harness = false
+required-features = ["profiling"]
+
+[[bench]]
+name = "windows_tcp_stall"
+harness = false
+required-features = ["profiling"]
+
+[[bench]]
+name = "tls"
+harness = false
+required-features = ["profiling"]
+
+[dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }

@@ -1,0 +1,3 @@
+{"cell": "a.html 22 B, no Accept-Encoding, C1", "binary": "precompressed candidate", "requests": 50000, "concurrency": 1, "rps": [20046, 20794, 20950], "p99_ms_median_run": 0.071}
+{"cell": "a.html 22 B, Accept-Encoding br, sidecar a.html.br served, C1", "binary": "precompressed candidate", "requests": 50000, "concurrency": 1, "rps": [20680, 20864, 21039], "p99_ms_median_run": 0.073}
+{"cell": "b.html 22 B, Accept-Encoding br, no sidecar, C1", "binary": "precompressed candidate", "requests": 50000, "concurrency": 1, "rps": [21962, 22100, 22617], "p99_ms_median_run": 0.067}

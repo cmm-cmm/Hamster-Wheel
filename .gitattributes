@@ -1,0 +1,8 @@
+# Keep shell scripts, systemd units, and package manifests LF even on Windows checkouts
+# so Docker and Linux packaging work directly from a Windows working tree.
+*.sh text eol=lf
+packaging/php-worker-files.txt text eol=lf
+packaging/linux/hamster-wheel.service text eol=lf
+
+# Fuzz seeds carry exact wire bytes (including HTTP/1 CRLF); never normalize them.
+fuzz/seeds/** -text

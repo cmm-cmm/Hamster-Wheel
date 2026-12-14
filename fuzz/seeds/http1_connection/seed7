@@ -1,0 +1,2 @@
+GET /secret.php HTTP/1.0
+

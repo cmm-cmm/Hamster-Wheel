@@ -9,11 +9,32 @@ Request -> HostRouter -> LocationRouter -> Handler -> Response
 
 ## HostRouter
 
-`HostRouter` stores a small `Vec<VirtualHost>`. It reads exactly one `Host`
-header, validates a restricted DNS hostname plus optional `u16` port, ignores
-the port for selection, and compares hostnames case-insensitively. Missing,
-duplicate, or malformed Host values return `400`; an unconfigured hostname
-returns `404`. Wildcards are intentionally unsupported.
+`HostRouter` stores a small `Vec<VirtualHost>`. At the HTTP boundary it first
+requires exactly one `Host` header and validates a restricted DNS hostname plus
+optional `u16` port. For the usual origin-form request-target, that header is
+the effective request authority. For absolute-form, the request-target
+authority is validated, replaces `Host`, and becomes the effective authority
+for both virtual-host selection and the request passed to the handler. This
+implements the HTTP/1.1 requirement to ignore the received Host identity for
+absolute-form without allowing routing and application-visible authority to
+disagree.
+
+Missing, duplicate, or malformed Host fields still return `400`, including for
+absolute-form, because HTTP/1.1 requires a valid single field even when its
+identity is superseded. A missing or invalid absolute authority also returns
+`400`; an effective hostname that is not configured returns `404`. The port is
+preserved for downstream handlers but ignored for virtual-host selection, and
+hostname comparison is case-insensitive. Explicit port-based virtual hosts,
+wildcards, bracketed IPv6 literal authorities, authority-form and asterisk-form
+routing are intentionally unsupported.
+
+On the TLS listener, SNI selects the certificate and the certificate limits
+the authorities a connection may be served for. After the authority is
+validated (malformed stays `400`) and before virtual-host lookup, an authority
+the presented certificate's configured `names` do not cover is answered
+`421 Misdirected Request` (RFC 9110 sections 4.3.3 and 15.5.20), whether or not
+that host is configured; within the scope, routing is exactly as above. The
+cleartext listener passes no scope and is unchanged. See `doc/TLS_V1.md`.
 
 A vector avoids allocating a lowercase hostname on every request. It is the
 simplest representation for the two hard-coded milestone hosts; a different
@@ -32,6 +53,14 @@ root catch-all. Invalid configuration and duplicates fail during construction.
 `Static` delegates directly to the milestone 0.0.2 static implementation and
 holds its pre-canonicalized document root. `Simple` constructs fixed responses
 and currently supplies the `/api` placeholder and routing errors.
+`FastCgi` holds a per-location backend (document root, index, servers and slots)
+and decides per request, on the file actually opened, whether the path runs a
+script, is served as a static file or goes to the front controller
+(`doc/FASTCGI_V1.md`). Host-wide `deny_paths` and
+`deny_names` are checked before any location handler, so overlapping static
+and FastCGI locations cannot accidentally override private-path policy;
+filesystem handlers also check the final opened-file location. Hamster does
+not read Apache `.htaccess` rules. See `doc/FASTCGI_V1.md`.
 
 The router is built once, shared by `Arc`, and never mutated. Request routing
 does not parse configuration, canonicalize the document root, rebuild tables,

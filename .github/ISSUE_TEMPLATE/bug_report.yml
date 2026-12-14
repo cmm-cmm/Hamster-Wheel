@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a reproducible bug, crash, or unexpected server behavior.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! For security issues, please use [GitHub Security Advisories](https://github.com/cmm-cmm/Hamster-Wheel/security/advisories/new) instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: Hamster Wheel Version & Build
+      description: Output of `hamster-wheel --config <path> --validate` (first line) or the release tag/image used.
+      placeholder: "v0.9.1 (Windows ZIP / Debian .deb / Docker ghcr.io/...)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System / Environment
+      options:
+        - Windows x86_64
+        - Linux x86_64 (Debian / Ubuntu)
+        - Linux x86_64 (Other distro)
+        - Docker / Container
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: php_version
+    attributes:
+      label: PHP / Backend Version (if applicable)
+      placeholder: "e.g., PHP 8.5.13 NTS / PHP-FPM 8.4 / Upstream HTTP service / Static only"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the Bug
+      description: Clear summary of what happened vs. what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps & Configuration
+      description: Include a minimal `hamster.toml` (redact secrets/keys) and commands to reproduce.
+      render: toml
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Error Output
+      description: Server log, access log JSON line, or `--validate` output.
+      render: shell

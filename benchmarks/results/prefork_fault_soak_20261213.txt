@@ -1,0 +1,47 @@
+# benchmarks/fault_soak_linux.sh 600 (same loads and faults), 4 vCPU host, FrankenPHP php-cli 8.5 as PHP
+
+## before: failure history forgiven per generation
+### hello
+  Requests/sec:	7040.4983
+  [200] 4224296 responses
+  [502] 5 responses
+### crash
+  [502] 39 responses
+  [503] 21 responses
+### delay
+  [504] 353 responses
+  [503] 236 responses
+  [502] 10 responses
+### server log
+cooldown_lines=16 no_live_worker_lines=6 highest_failure=14
+### after the load
+503 503 503 503 503 
+workers_after=0
+1797130884 rss_kb=9140 fds=13 threads=3 procs=1 zombies=1 dirs=1
+exit_ok=stopped leftover_php=0 dirs=0
+### samples (first, last, max)
+1797130277 rss_kb=8688 fds=40 threads=3 procs=5 zombies=0 dirs=2
+1797130884 rss_kb=9140 fds=13 threads=3 procs=1 zombies=1 dirs=1
+max rss_kb=9172 max fds=41
+
+## after: forgiven 15 s after the last counted failure
+### hello
+  Requests/sec:	17883.3260
+  [200] 10729999 responses
+  [502] 13 responses
+### crash
+  [502] 60 responses
+### delay
+  [504] 592 responses
+  [502] 7 responses
+### server log
+cooldown_lines=0 no_live_worker_lines=0 highest_failure=4
+### after the load
+200 200 200 200 200 
+workers_after=3
+1797131525 rss_kb=8972 fds=21 threads=3 procs=0 zombies=0 dirs=1
+exit_ok=stopped leftover_php=0 dirs=0
+### samples (first, last, max)
+1797130916 rss_kb=8468 fds=41 threads=3 procs=4 zombies=0 dirs=1
+1797131525 rss_kb=8972 fds=21 threads=3 procs=0 zombies=0 dirs=1
+max rss_kb=9000 max fds=42
