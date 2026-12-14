@@ -36,8 +36,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=2">
-<script src="/assets/site.js?v=2" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=3">
+<script src="/assets/site.js?v=3" defer></script>
 
 <script type="application/ld+json">
 {
@@ -147,7 +147,7 @@
       <a href="#features">Capabilities</a>
       <a href="#architecture">Architecture</a>
       <a href="#benchmarks">Benchmarks</a>
-      <a href="#install">Install</a>
+      <a href="#download">Download</a>
       <a href="#config">Config</a>
       <a href="#faq">FAQ</a>
       <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
@@ -178,9 +178,12 @@
           <strong>Hamster Wheel</strong> is a free, open-source HTTP/1.1 &amp; HTTP/2 web and application server built in Rust (<code>hyper</code> 1, <code>tokio</code>, <code>aws-lc-rs</code>). Serve contained static files, persistent PHP worker pools, FastCGI, and reverse-proxied WebSockets with zero external dependencies.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="#install">Get Started</a>
-          <a class="btn btn-ghost" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1" target="_blank" rel="noopener">Download v0.9.1</a>
-          <a class="btn btn-ghost" href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+          <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+            <span>Download for Windows<small>v0.9.1 · +crt-static .zip · 4.4 MB</small></span>
+          </a>
+          <a class="btn btn-ghost" href="#download">All platforms (Linux · Docker)</a>
+          <a class="btn btn-ghost" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="checks">
           <span><b>✓</b> MIT License</span>
@@ -482,13 +485,70 @@
     </div>
   </section>
 
-  <!-- Install -->
-  <section class="sec sec-alt" id="install">
-    <div class="wrap">
+  <!-- Download & Install -->
+  <section class="sec sec-alt" id="download">
+    <div class="wrap" id="install">
       <div class="sec-head">
-        <span class="eyebrow">Install v0.9.1</span>
-        <h2>Deploy anywhere in 60 seconds</h2>
-        <p>Every GitHub Release includes <code>SHA256SUMS</code> and GitHub Build Provenance Attestations.</p>
+        <span class="eyebrow">Download v0.9.1</span>
+        <h2>One click to download, 60 seconds to run</h2>
+        <p>Click any package below for a direct download from GitHub Releases—verified with <code>SHA256SUMS</code> and Build Provenance Attestations.</p>
+      </div>
+
+      <div class="dl">
+        <div class="dl-card">
+          <img class="mascot" src="/assets/brand/icon-reverse.svg" width="185" height="185" alt="" loading="lazy">
+          <h3>Get Hamster Wheel v0.9.1</h3>
+          <p>Free, open-source (MIT) single binary. No installer, no Visual C++ Redistributable on Windows, and glibc &gt;= 2.34 on Linux.</p>
+          <div class="dl-actions">
+            <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Download for Windows (x86_64)</span><span class="dl-btn-sub">hamster-wheel-0.9.1-windows-x86_64.zip · +crt-static</span></span>
+              </span>
+              <span class="dl-size">4.4 MB</span>
+            </a>
+
+            <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Download for Debian / Ubuntu (.deb)</span><span class="dl-btn-sub">hamster-wheel_0.9.1-1_amd64.deb · systemd + user</span></span>
+              </span>
+              <span class="dl-size">3.4 MB</span>
+            </a>
+
+            <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Download for Generic Linux (.tar.gz)</span><span class="dl-btn-sub">hamster-wheel-0.9.1-linux-x86_64.tar.gz · relocatable</span></span>
+              </span>
+              <span class="dl-size">4.8 MB</span>
+            </a>
+          </div>
+
+          <div class="dl-meta">
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/SHA256SUMS">SHA256SUMS</a>
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1" target="_blank" rel="noopener">Release notes v0.9.1</a>
+            <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">All releases</a>
+          </div>
+        </div>
+
+        <div class="dl-steps">
+          <div>
+            <h4>Quick start in 4 steps</h4>
+            <ol>
+              <li><strong>Download</strong> the archive for your OS above and verify against <code>SHA256SUMS</code>.</li>
+              <li><strong>Extract</strong> (or <code>sudo dpkg -i</code> on Debian/Ubuntu).</li>
+              <li><strong>Validate</strong> with <code>hamster-wheel --config hamster.toml --validate</code>.</li>
+              <li><strong>Run</strong> <code>hamster-wheel --config hamster.toml</code> (or <code>systemctl enable --now</code>).</li>
+            </ol>
+          </div>
+          <div class="dl-docker-box">
+            <div><span class="p">$ </span>docker pull cmmcmm/hamster-wheel:0.9.1</div>
+            <div><span class="p">$ </span>docker run -d --init -p 8080:8080 cmmcmm/hamster-wheel:0.9.1</div>
+          </div>
+          <p class="dl-req">For PHP worker or FastCGI workloads, supply <strong>PHP 8.5.12+ NTS</strong> (<code>8.5.12-1+</code> on Windows). Static &amp; reverse proxy run standalone.</p>
+        </div>
       </div>
 
       <div class="tabs" role="tablist" data-tabs="install" aria-label="Installation methods">

@@ -73,11 +73,22 @@
     return { select: select, byHash: byHash };
   }
 
-  // Detect OS to default the Install tab intelligently
+  // Detect OS to default the Install tab and direct Hero download button
   var platform = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "").toLowerCase();
   var isWin = /win/.test(platform);
   var isLinux = !/mac|iphone|ipad|android/.test(platform) && /linux|x11/.test(platform);
   var defaultInstall = isWin ? "install-windows" : (isLinux ? "install-deb" : "install-docker");
+
+  var heroDl = document.getElementById("heroDownloadBtn");
+  if (heroDl && isLinux) {
+    var isVi = document.documentElement.lang === "vi";
+    heroDl.href = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb";
+    var span = heroDl.querySelector("span");
+    if (span) {
+      span.innerHTML = (isVi ? "Tải cho Linux (.deb)" : "Download for Linux (.deb)") +
+        "<small>v0.9.1 · Debian/Ubuntu x64 · 3.4 MB</small>";
+    }
+  }
 
   var installCtrl = initTabs(document.querySelector("[data-tabs='install']"), defaultInstall, true);
   initTabs(document.querySelector("[data-tabs='config']"), "cfg-tls", false);

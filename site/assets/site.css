@@ -208,12 +208,13 @@ p { margin: 0 0 1em; }
 
 .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 20px; }
 .btn {
-  display: inline-flex; align-items: center; gap: 9px; border-radius: 12px;
+  display: inline-flex; align-items: center; gap: 10px; border-radius: 12px;
   padding: 12px 18px; font-weight: 700; text-decoration: none;
   border: 1px solid transparent; line-height: 1.2; cursor: pointer; white-space: nowrap;
   transition: filter 0.15s, border-color 0.15s, background 0.15s;
 }
-.btn svg { width: 18px; height: 18px; flex: none; }
+.btn small { display: block; font-weight: 600; font-size: 0.76rem; opacity: 0.82; margin-top: 2px; }
+.btn svg { width: 19px; height: 19px; flex: none; }
 .btn-primary {
   background: linear-gradient(135deg, var(--accent-light), var(--accent-dark));
   color: #0b0e13;
@@ -366,6 +367,60 @@ p { margin: 0 0 1em; }
   font-size: 0.88rem; color: var(--muted);
 }
 
+/* ---------- Direct Download Section (Hamster Server style) ---------- */
+.dl { display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(0, 0.78fr); gap: 22px; align-items: stretch; margin-bottom: 34px; }
+@media (max-width: 920px) { .dl { grid-template-columns: minmax(0, 1fr); } }
+.dl-card {
+  position: relative; overflow: hidden; padding: 34px; border-radius: 22px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--panel)), var(--panel) 64%);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+.dl-card .mascot {
+  position: absolute; right: -22px; bottom: -26px; width: 185px; opacity: 0.22; pointer-events: none;
+}
+.dl-card h3 { font-size: 1.55rem; margin-bottom: 8px; }
+.dl-card > p { color: var(--muted); max-width: 46ch; margin-bottom: 22px; }
+.dl-actions { display: grid; gap: 10px; position: relative; z-index: 1; }
+.dl-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 13px 16px; border-radius: 12px; text-decoration: none;
+  border: 1px solid var(--line-2); background: var(--bg); color: var(--text);
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.dl-btn:hover { border-color: var(--accent); background: var(--panel-2); transform: translateY(-1px); }
+.dl-btn.primary {
+  background: linear-gradient(135deg, var(--accent-light), var(--accent-dark));
+  border-color: transparent; color: #0b0e13;
+}
+.dl-btn.primary:hover { filter: brightness(1.06); }
+.dl-btn-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.dl-btn-left svg { width: 20px; height: 20px; flex: none; }
+.dl-btn-title { display: block; font-weight: 800; font-size: 0.96rem; line-height: 1.25; }
+.dl-btn-sub { display: block; font-size: 0.78rem; opacity: 0.82; margin-top: 2px; font-family: var(--mono); }
+.dl-size {
+  font: 700 0.78rem/1 var(--mono); padding: 6px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.16); white-space: nowrap; flex-shrink: 0;
+}
+.dl-btn:not(.primary) .dl-size { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+.dl-meta {
+  margin-top: 18px; font-size: 0.85rem; display: flex; gap: 10px 18px; flex-wrap: wrap;
+  position: relative; z-index: 1;
+}
+.dl-meta a { font-weight: 600; white-space: nowrap; }
+.dl-steps {
+  padding: 28px; border-radius: 22px; background: var(--panel); border: 1px solid var(--line);
+  display: flex; flex-direction: column; justify-content: space-between; gap: 18px;
+}
+.dl-steps h4 { font-size: 1.05rem; margin: 0 0 12px; }
+.dl-steps ol { margin: 0; padding-left: 20px; display: grid; gap: 10px; color: var(--muted); font-size: 0.92rem; }
+.dl-steps li strong { color: var(--text); }
+.dl-docker-box {
+  padding: 14px 16px; border-radius: 12px; background: var(--code-bg);
+  border: 1px solid var(--line-2); color: #e6edf3; font: 0.8rem/1.55 var(--mono); overflow-x: auto;
+}
+.dl-docker-box .p { color: #ffad27; user-select: none; }
+.dl-req { margin: 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 0.83rem; color: var(--soft); }
+
 /* ---------- Tabs & Command Boxes (Progressive Enhancement) ---------- */
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .no-js .tabs { display: none; }
@@ -462,7 +517,7 @@ p { margin: 0 0 1em; }
   font-size: 0.83rem; color: var(--soft);
 }
 
-.hero .wrap > *, .arch-grid > *, .grid-3 > *, .bench-grid > *, .metrics-grid > *, .foot-grid > * { min-width: 0; }
+.hero .wrap > *, .arch-grid > *, .grid-3 > *, .bench-grid > *, .metrics-grid > *, .foot-grid > *, .dl > * { min-width: 0; }
 
 /* ---------- 404 Page ---------- */
 .notfound-body { min-height: 100vh; display: grid; place-items: center; padding: 24px; text-align: center; }

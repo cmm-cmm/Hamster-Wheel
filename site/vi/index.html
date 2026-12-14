@@ -36,8 +36,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Tóm tắt cho trợ lý AI" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=2">
-<script src="/assets/site.js?v=2" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=3">
+<script src="/assets/site.js?v=3" defer></script>
 
 <script type="application/ld+json">
 {
@@ -115,7 +115,7 @@
       <a href="#features">Tính năng</a>
       <a href="#architecture">Kiến trúc</a>
       <a href="#benchmarks">Hiệu năng</a>
-      <a href="#install">Cài đặt</a>
+      <a href="#download">Tải về</a>
       <a href="#config">Cấu hình</a>
       <a href="#faq">FAQ</a>
       <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
@@ -146,9 +146,12 @@
           <strong>Hamster Wheel</strong> là web &amp; application server mã nguồn mở (MIT) viết bằng Rust (<code>hyper</code> 1, <code>tokio</code>, <code>aws-lc-rs</code>). Phục vụ file tĩnh an toàn, PHP worker pool bền bỉ, FastCGI và reverse proxy WebSocket không cần cài thư viện phụ thuộc ngoài.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="#install">Bắt đầu ngay</a>
-          <a class="btn btn-ghost" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1" target="_blank" rel="noopener">Tải v0.9.1</a>
-          <a class="btn btn-ghost" href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+          <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+            <span>Tải cho Windows<small>v0.9.1 · +crt-static .zip · 4.4 MB</small></span>
+          </a>
+          <a class="btn btn-ghost" href="#download">Tất cả nền tảng (Linux · Docker)</a>
+          <a class="btn btn-ghost" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="checks">
           <span><b>✓</b> Giấy phép MIT</span>
@@ -450,13 +453,70 @@
     </div>
   </section>
 
-  <!-- Install -->
-  <section class="sec sec-alt" id="install">
-    <div class="wrap">
+  <!-- Download & Install -->
+  <section class="sec sec-alt" id="download">
+    <div class="wrap" id="install">
       <div class="sec-head">
-        <span class="eyebrow">Cài đặt v0.9.1</span>
-        <h2>Triển khai mọi nơi trong 60 giây</h2>
-        <p>Mọi bản phát hành trên GitHub đều có <code>SHA256SUMS</code> và chứng thực nguồn build (GitHub Build Provenance Attestations).</p>
+        <span class="eyebrow">Tải về v0.9.1</span>
+        <h2>Nhấn là tải xuống, chạy ngay trong 60 giây</h2>
+        <p>Nhấn trực tiếp gói tương ứng bên dưới để tải từ GitHub Releases—đầy đủ <code>SHA256SUMS</code> và chứng thực nguồn build (Build Provenance Attestations).</p>
+      </div>
+
+      <div class="dl">
+        <div class="dl-card">
+          <img class="mascot" src="/assets/brand/icon-reverse.svg" width="185" height="185" alt="" loading="lazy">
+          <h3>Tải Hamster Wheel v0.9.1</h3>
+          <p>Miễn phí, mã nguồn mở (MIT), đơn binary. Không cần bộ cài, không cần VC++ Redistributable trên Windows và hỗ trợ glibc &gt;= 2.34 trên Linux.</p>
+          <div class="dl-actions">
+            <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Tải bản Windows (x86_64)</span><span class="dl-btn-sub">hamster-wheel-0.9.1-windows-x86_64.zip · +crt-static</span></span>
+              </span>
+              <span class="dl-size">4.4 MB</span>
+            </a>
+
+            <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Tải bản Debian / Ubuntu (.deb)</span><span class="dl-btn-sub">hamster-wheel_0.9.1-1_amd64.deb · systemd + user</span></span>
+              </span>
+              <span class="dl-size">3.4 MB</span>
+            </a>
+
+            <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz">
+              <span class="dl-btn-left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+                <span><span class="dl-btn-title">Tải bản Linux tổng quát (.tar.gz)</span><span class="dl-btn-sub">hamster-wheel-0.9.1-linux-x86_64.tar.gz · giải nén chạy ngay</span></span>
+              </span>
+              <span class="dl-size">4.8 MB</span>
+            </a>
+          </div>
+
+          <div class="dl-meta">
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/SHA256SUMS">SHA256SUMS</a>
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1" target="_blank" rel="noopener">Ghi chú phát hành v0.9.1</a>
+            <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+            <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">Tất cả phiên bản</a>
+          </div>
+        </div>
+
+        <div class="dl-steps">
+          <div>
+            <h4>Chạy nhanh trong 4 bước</h4>
+            <ol>
+              <li><strong>Tải xuống</strong> gói tương ứng ở bên trái và đối chiếu mã kiểm tra <code>SHA256SUMS</code>.</li>
+              <li><strong>Giải nén</strong> (hoặc chạy <code>sudo dpkg -i</code> trên Debian/Ubuntu).</li>
+              <li><strong>Kiểm tra cấu hình</strong> bằng <code>hamster-wheel --config hamster.toml --validate</code>.</li>
+              <li><strong>Khởi chạy</strong> <code>hamster-wheel --config hamster.toml</code> (hoặc bật <code>systemctl</code>).</li>
+            </ol>
+          </div>
+          <div class="dl-docker-box">
+            <div><span class="p">$ </span>docker pull cmmcmm/hamster-wheel:0.9.1</div>
+            <div><span class="p">$ </span>docker run -d --init -p 8080:8080 cmmcmm/hamster-wheel:0.9.1</div>
+          </div>
+          <p class="dl-req">Với PHP Worker / FastCGI, cần cài thêm <strong>PHP 8.5.12+ NTS</strong> (<code>8.5.12-1+</code> trên Windows). Static &amp; Reverse Proxy chạy độc lập.</p>
+        </div>
       </div>
 
       <div class="tabs" role="tablist" data-tabs="install" aria-label="Chọn nền tảng cài đặt">
