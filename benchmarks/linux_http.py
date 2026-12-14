@@ -13,7 +13,8 @@ binaries alternate A B B A A B per cell, and one line is printed per binary.
 GROUP is static, simple, php, php_browser, fcgi or all (the default).
 php_browser repeats two php cells with the thirteen request headers a desktop
 browser sends for a page (about 800 bytes), where the 22-byte cells send oha's
-four. Every result is one
+four, and adds /page_headers, whose response carries the eight headers of a
+Laravel page (two of them cookies). Every result is one
 JSON line on stdout. Build release first; `cargo install oha` provides the
 client. Port 8080 (and 9101 for FastCGI) must be free.
 """
@@ -82,7 +83,9 @@ PLAN = {
     "php_browser": [("php_hello browser W1 C1", "php_w1", "/hello", 20000, 1, 200, "GET", None,
                      BROWSER_HEADERS),
                     ("php_hello browser W4 C32", "php_w4", "/hello", 50000, 32, 200, "GET", None,
-                     BROWSER_HEADERS)],
+                     BROWSER_HEADERS),
+                    ("php_page_headers browser W4 C32", "php_w4", "/page_headers", 50000, 32, 200,
+                     "GET", None, BROWSER_HEADERS)],
     "fcgi": [("fcgi_hello K4 C1", "fcgi", "/bench.php", 5000, 1, 200),
              ("fcgi_hello K4 C4", "fcgi", "/bench.php", 10000, 4, 200),
              ("fcgi_json K4 C16", "fcgi", "/bench.php?workload=json", 10000, 16, 200)],

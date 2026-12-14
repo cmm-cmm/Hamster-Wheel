@@ -4255,7 +4255,8 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
         if reserved_response_header(&name) {
             return Err(format!("worker may not set response header {name}"));
         }
-        let value = HeaderValue::from_bytes(&raw_value).map_err(|error| error.to_string())?;
+        // Shares the payload's buffer instead of copying the value.
+        let value = HeaderValue::from_maybe_shared(raw_value).map_err(|error| error.to_string())?;
         response.headers_mut().append(name, value);
     }
     response
@@ -4920,7 +4921,10 @@ mod tests {
         let invalid_header = WorkerResponse {
             request_id: 1,
             status: 200,
-            headers: vec![(b"bad header".to_vec(), b"value".to_vec())],
+            headers: vec![(
+                bytes::Bytes::from_static(b"bad header"),
+                bytes::Bytes::from_static(b"value"),
+            )],
             body: bytes::Bytes::new(),
             stream: None,
         };
@@ -4928,7 +4932,10 @@ mod tests {
         let reserved = WorkerResponse {
             request_id: 1,
             status: 200,
-            headers: vec![(b"content-length".to_vec(), b"7".to_vec())],
+            headers: vec![(
+                bytes::Bytes::from_static(b"content-length"),
+                bytes::Bytes::from_static(b"7"),
+            )],
             body: bytes::Bytes::new(),
             stream: None,
         };
@@ -4979,7 +4986,7 @@ mod tests {
             echoed
                 .headers
                 .iter()
-                .filter(|(name, _)| name == b"x-repeat")
+                .filter(|(name, _)| name == &b"x-repeat"[..])
                 .count(),
             2
         );

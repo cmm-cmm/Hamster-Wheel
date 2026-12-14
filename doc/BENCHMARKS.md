@@ -4103,3 +4103,54 @@ counted one each of `recvfrom`, `write` (pipe), `read` (pipe), `writev`
 remaining per-request system calls are the minimum for one pipe round trip
 plus the `wait4` that proves a worker had not exited before its request was
 written, which the never-retry rule depends on; it was kept.
+
+## PHP worker response headers shared with the frame (Linux, 2026-12-14)
+
+Raw: [`linux_response_headers_ab_20261214.jsonl`](../benchmarks/results/linux_response_headers_ab_20261214.jsonl).
+Same host, client and PHP as the entry above. Base is `borrowed_headers`
+from that entry (`6cb4350`); `shared_response_headers` decodes a response's
+header names and values as ranges of the frame and turns each value into a
+`HeaderValue` that shares the frame's buffer, instead of copying name and
+value into two `Vec`s and then again into the `HeaderValue`.
+`linux_http.py --runs 5 php_browser php`, interleaved, medians. `php_browser`
+gains `/page_headers`: the browser request of the entry above, answered with
+the eight headers of a Laravel page (two cookies). Every response as
+expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p99 ms | Hamster µs | PHP µs |
+|---|---|---|---:|---:|---:|
+| php_hello browser W1 C1 | base | 11,136 / **11,267** / 11,840 | 0.142 | 39.0 | 27.0 |
+| | shared_response_headers | 11,162 / **11,448** / 11,564 | 0.124 | 39.5 | 25.0 |
+| php_hello browser W4 C32 | base | 52,324 / **53,707** / 60,361 | 0.963 | 32.0 | 17.4 |
+| | shared_response_headers | 51,917 / **54,488** / 56,566 | 0.968 | 30.0 | 17.8 |
+| php_page_headers browser W4 C32 | base | 48,579 / **50,205** / 54,653 | 0.994 | 33.8 | 18.6 |
+| | shared_response_headers | 49,600 / **55,162** / 58,387 | 0.992 | 31.4 | 17.0 |
+| php_hello W1 C1 | base | 12,267 / **12,731** / 13,106 | 0.135 | 37.0 | 20.5 |
+| | shared_response_headers | 12,197 / **12,721** / 12,956 | 0.126 | 37.0 | 21.0 |
+| php_json W1 C1 | base | 11,980 / **12,907** / 13,077 | 0.115 | 37.0 | 20.5 |
+| | shared_response_headers | 11,813 / **12,194** / 12,720 | 0.120 | 39.0 | 21.5 |
+| php_echo 12 B W1 C1 | base | 10,430 / **10,964** / 11,216 | 0.134 | 61.0 | 23.5 |
+| | shared_response_headers | 10,164 / **10,953** / 11,319 | 0.148 | 62.5 | 22.5 |
+| php_hello W4 C4 | base | 35,489 / **36,639** / 37,610 | 0.228 | 35.2 | 17.4 |
+| | shared_response_headers | 35,110 / **36,036** / 38,094 | 0.210 | 36.6 | 18.4 |
+| php_hello W4 C32 | base | 58,758 / **61,542** / 63,635 | 0.730 | 28.8 | 15.2 |
+| | shared_response_headers | 57,337 / **61,231** / 65,191 | 0.941 | 28.0 | 14.6 |
+
+Deterministic count, callgrind, the server's user space over 4,000
+`/page_headers` requests with nine browser headers at C8, four workers,
+after 1,000 warm-up requests:
+
+| Binary | Instructions per request | Allocations per request |
+|---|---:|---:|
+| `753953d` (before either change) | 63,347 | 65.0 |
+| `borrowed_headers` (`6cb4350`) | 54,450 | 39.0 |
+| `shared_response_headers` | 48,384 | 16.0 |
+
+FACT: the two changes together cut the server's user-space instructions per
+browser page request by 24% and its allocations by 75%. FACT: in RPS the
+`/page_headers` median rose 10% and Hamster CPU fell 7%, but every cell's
+ranges overlap, including `php_json W1 C1`, whose median fell 5.5% on a
+response with one header, which this change cannot make slower. INFERENCE:
+at this host's noise level (W1 C1 medians have ranged 12,191 to 12,907 for
+the same code in the entries above) the RPS cells resolve neither change on
+its own; the instruction and allocation counts do.

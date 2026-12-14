@@ -137,7 +137,9 @@ pub(crate) enum WorkerHttpVersion {
 pub(crate) struct WorkerResponse {
     pub request_id: u64,
     pub status: u16,
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Views into the payload the head arrived in, like `body`: a header
+    /// becomes a `HeaderValue` without being copied.
+    pub headers: Vec<(Bytes, Bytes)>,
     /// A view into the payload the response arrived in, so a large body is
     /// never copied out of it. Empty when `stream` carries the body.
     pub body: Bytes,
@@ -416,9 +418,10 @@ where
     };
     let (head, body_length) = decode_response_head(&mut decoder)?;
     let body_start = decoder.position;
-    let first = Bytes::from(prefix).slice(body_start..);
+    let prefix = Bytes::from(prefix);
+    let first = prefix.slice(body_start..);
     Ok(ResponseStart::Parts {
-        head: head.with_body(Bytes::new()),
+        head: head.with_body(&prefix, Bytes::new()),
         commit,
         first,
         body_length,
@@ -709,7 +712,9 @@ pub(crate) fn decode_response(payload: &[u8]) -> Result<WorkerResponse, Protocol
     let mut decoder = Decoder::new(payload);
     decoder.expect_kind(RESPONSE, "RESPONSE")?;
     let (head, body) = decode_response_fields(decoder)?;
-    Ok(head.with_body(Bytes::copy_from_slice(&payload[body])))
+    let payload = Bytes::copy_from_slice(payload);
+    let body = payload.slice(body);
+    Ok(head.with_body(&payload, body))
 }
 
 /// Whether the worker has finished its own work for the request.
@@ -740,22 +745,30 @@ pub(crate) fn decode_response_commit(
     };
     let (head, body) = decode_response_fields(decoder)?;
     // The body is the payload's tail; keep it in place instead of copying.
-    Ok((head.with_body(Bytes::from(payload).slice(body)), commit))
+    let payload = Bytes::from(payload);
+    let body = payload.slice(body);
+    Ok((head.with_body(&payload, body), commit))
 }
 
 /// A decoded response before its body is attached.
 struct ResponseHead {
     request_id: u64,
     status: u16,
-    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Name and value ranges within the payload the head was decoded from.
+    headers: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl ResponseHead {
-    fn with_body(self, body: Bytes) -> WorkerResponse {
+    /// `payload` is the buffer the head was decoded from.
+    fn with_body(self, payload: &Bytes, body: Bytes) -> WorkerResponse {
         WorkerResponse {
             request_id: self.request_id,
             status: self.status,
-            headers: self.headers,
+            headers: self
+                .headers
+                .into_iter()
+                .map(|(name, value)| (payload.slice(name), payload.slice(value)))
+                .collect(),
             body,
             stream: None,
         }
@@ -793,7 +806,9 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
     }
     let mut headers = Vec::with_capacity(header_count);
     for _ in 0..header_count {
-        headers.push((decoder.bytes_u16()?.to_vec(), decoder.bytes_u32()?.to_vec()));
+        let name = decoder.range_u16()?;
+        let value = decoder.range_u32()?;
+        headers.push((name, value));
     }
     let length = decoder.u32()? as usize;
     Ok((
@@ -876,6 +891,22 @@ impl<'a> Decoder<'a> {
 
     fn u64(&mut self) -> Result<u64, ProtocolError> {
         Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    /// Where the next u16-prefixed field lies in the input, consumed.
+    fn range_u16(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u16()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
+    }
+
+    /// Where the next u32-prefixed field lies in the input, consumed.
+    fn range_u32(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u32()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
     }
 
     fn bytes_u16(&mut self) -> Result<&'a [u8], ProtocolError> {
@@ -1219,7 +1250,10 @@ mod tests {
         assert_eq!(read.response.status, 200);
         assert_eq!(
             read.response.headers,
-            [(b"content-type".to_vec(), b"text/html".to_vec())]
+            [(
+                Bytes::from_static(b"content-type"),
+                Bytes::from_static(b"text/html")
+            )]
         );
         assert!(read.response.body.is_empty());
         assert!(read.body == payload[payload.len() - body_len..]);
