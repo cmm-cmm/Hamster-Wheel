@@ -342,15 +342,18 @@ Required for an edge-capable 1.0:
   12/12/2026 it gained a Linux, HTTP/2 and fuzzing section (three findings
   fixed: an HTTP/2 zero-window hold, HTTP/2 error logging, a world-readable
   packaged configuration), a dependency audit, a first fuzzing pass
-  (`doc/FUZZING.md`) and a 60-minute soak (`doc/SOAK.md`). Still open: no race
-  harness against the containment property and no third-party review. The
+  (`doc/FUZZING.md`) and a 60-minute soak (`doc/SOAK.md`). On 14/12/2026 a
+  Linux race harness (`tests/containment_race.rs`) swapped names under
+  static and X-Sendfile requests with no escape. Still open: the same harness
+  on Windows and a third-party review. The
   dev-to-main bar is `doc/RELEASE_CRITERIA.md`.
   Filesystem containment: Windows and (since 12/12/2026) Linux decide on the
   opened handle's final location and serve that handle. Other Unix targets
   still open by canonical pathname after the check and are not qualified
   against concurrent namespace changes;
 - reproducible Windows and Linux release benchmarks with declared saturation
-  points rather than best-run headlines;
+  points rather than best-run headlines (Linux since 14/12/2026:
+  `benchmarks/linux_saturation.py`; Windows still open);
 - the Linux static-file path. It was measured at 268 us of Hamster CPU per
   request and 2 to 3.4 times slower than Caddy. On 12/12/2026 the non-Windows
   `resolve_file` became one blocking task with opened-descriptor containment;
@@ -535,4 +538,5 @@ Required before 0.9 scope is frozen:
 Required before the 1.0 release candidate:
 
 8. identify which configuration and protocol surfaces receive a 1.0 stability
-   guarantee.
+   guarantee. A proposal, with the remaining 1.0 gates, is
+   `doc/RELEASE_1_0_READINESS.md`.
