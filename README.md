@@ -117,19 +117,19 @@ Without `--config`, `hamster-wheel` serves `./public` on `127.0.0.1:8080`. The c
 
 ```toml
 [server]
-bind = "0.0.0.0:8080"
+listen = "0.0.0.0:8080"
 
 [server.admin]
-bind = "127.0.0.1:9090"
+listen = "127.0.0.1:9090"
 
 [[hosts]]
-names = ["*"]
+name = "localhost"
+aliases = ["127.0.0.1"]
 
 [[hosts.locations]]
-prefix = "/"
+path = "/"
 handler = "static"
 root = "./public"
-index = "index.html"
 compress = ["zstd", "br", "gzip"]
 ```
 

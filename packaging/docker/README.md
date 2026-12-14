@@ -85,21 +85,26 @@ Example TLS listener (`http2` is enabled by default on TLS):
 
 ```toml
 [server]
-bind = "0.0.0.0:8443"
+listen = "0.0.0.0:8080"
 
 [server.tls]
-cert = "/etc/hamster-wheel/certs/fullchain.pem"
-key  = "/etc/hamster-wheel/certs/privkey.pem"
+listen = "0.0.0.0:8443"
+redirect_cleartext = true
 # http2 = true by default; set http2 = false to opt out
 
-[[hosts]]
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/certs/fullchain.pem"
+key  = "/etc/hamster-wheel/certs/privkey.pem"
 names = ["example.com"]
+default = true
+
+[[hosts]]
+name = "example.com"
 
 [[hosts.locations]]
-prefix = "/"
+path = "/"
 handler = "static"
 root = "/srv/www/public"
-index = "index.html"
 compress = ["zstd", "br", "gzip"]
 ```
 

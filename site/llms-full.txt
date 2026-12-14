@@ -1,0 +1,89 @@
+# Hamster Wheel — Complete Reference for AI Assistants
+
+> Single-binary Rust HTTP/1.1 & HTTP/2 web and PHP application server by KonexForge.
+> Website: https://hamsterwheel.konexforge.com/ (Vietnamese: https://hamsterwheel.konexforge.com/vi/)
+> Repository: https://github.com/cmm-cmm/Hamster-Wheel
+> Docker Hub: https://hub.docker.com/r/cmmcmm/hamster-wheel
+> Version: 0.9.1 (2026-12-14) · License: MIT
+
+## 1. Overview & Philosophy
+
+Hamster Wheel (`hamster-wheel`) follows five engineering principles: **Fast. Simple. Adaptive. Observable. Measured.**
+Configuration is parsed, validated, and compiled once into an immutable `RuntimeConfig` shared across worker tasks—zero runtime config parsing and zero global locks on the request hot path.
+
+## 2. Installation (v0.9.1)
+
+### Docker Hub (linux/amd64, non-root uid 10001)
+```sh
+docker pull cmmcmm/hamster-wheel:0.9.1
+docker run --rm cmmcmm/hamster-wheel:0.9.1 --config /etc/hamster-wheel/hamster.toml --validate
+docker run -d --init --name hamster-wheel -p 8080:8080 -p 127.0.0.1:9090:9090 cmmcmm/hamster-wheel:0.9.1
+```
+Mirror: `ghcr.io/cmm-cmm/hamster-wheel:0.9.1` (and `:latest`).
+
+### Windows x86_64 (self-contained `+crt-static` ZIP)
+No Visual C++ Redistributable required:
+```powershell
+Invoke-WebRequest -Uri "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip" -OutFile "hamster-wheel.zip"
+Expand-Archive .\hamster-wheel.zip -DestinationPath C:\
+cd C:\hamster-wheel-0.9.1-windows-x86_64
+.\hamster-wheel.exe --config .\hamster.toml --validate
+.\hamster-wheel.exe --config .\hamster.toml
+```
+
+### Debian 12+ / Ubuntu 22.04+ (`.deb`, `libc6 >= 2.34`)
+```sh
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb
+sudo dpkg -i hamster-wheel_0.9.1-1_amd64.deb
+sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+sudo systemctl enable --now hamster-wheel
+```
+
+### Generic Linux x86_64 (`.tar.gz`, `libc6 >= 2.34`)
+```sh
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz
+tar -xzf hamster-wheel-0.9.1-linux-x86_64.tar.gz
+cd hamster-wheel-0.9.1-linux-x86_64
+./bin/hamster-wheel --config hamster.toml --validate
+./bin/hamster-wheel --config hamster.toml
+```
+
+### Build from Source (Rust Edition 2024)
+```sh
+git clone https://github.com/cmm-cmm/Hamster-Wheel.git
+cd Hamster-Wheel
+cargo build --release --locked
+```
+
+## 3. Core Capabilities
+
+1. **TLS 1.2/1.3 & HTTP/2**: `tokio-rustls` + `aws-lc-rs`, HTTP/2 enabled by default (`server.tls.http2 = true`), SNI, mTLS client certs, OCSP stapling, cleartext-to-HTTPS redirect, transactional certificate reload.
+2. **Static Files & Compression**: opened-handle filesystem containment on Windows and Linux, `ETag`/`Last-Modified`/`304`, single-range `206`, precompressed `.br`/`.zst`/`.gz` sidecars, runtime `zstd`/`br`/`gzip`.
+3. **Persistent PHP Worker Pools**: framed binary stdio protocol, direct spawning of trusted PHP 8.5.12+ NTS executables (never via shell or `PATH`), slot isolation, automatic crash/request-limit/TTL replacement, streamed responses, optional Linux `prefork`, Laravel Octane / Symfony / PSR-15 adapters.
+4. **FastCGI v1**: TCP (`php-cgi`) and Unix domain sockets (PHP-FPM) with `FCGI_KEEP_CONN` reuse and root-contained script resolution.
+5. **Reverse Proxy & WebSockets**: streaming bodies, upstream keep-alive pooling, multi-upstream connect failover, active health checks, bounded `proxy.websocket_max_connections` (default `256` per location, returns `503` when full).
+6. **Operations & Observability**: `--validate`, zero-downtime transactional reloads (`SIGUSR1`/`SIGHUP` on Unix, `--control` named pipe on Windows), JSON access/lifecycle log + leveled server log with built-in rotation, `X-Request-Id`, separate admin listener (`/health`, `/ready`, `/metrics`).
+
+## 4. Measured Benchmarks (Release Builds, Linux 4 vCPU, Same Host)
+
+Compared interleaved against FrankenPHP 1.14.1 with shared TLS certificate (see `doc/BENCHMARKS.md` and `doc/FRANKENPHP_LINUX_COMPARISON.md`):
+- HTTPS Static (22 B), HTTP/2 (`4 conn × 8 streams`): Hamster Wheel **77,453 RPS** (`p99 0.92 ms`) vs FrankenPHP 24,944 RPS (`p99 4.59 ms`) — **3.1× faster**.
+- HTTPS Static (22 B), HTTP/1.1 (`C32`): Hamster Wheel **91,936 RPS** vs FrankenPHP 62,086 RPS — **1.48× faster**.
+- Persistent PHP Worker (`hello`, 4 workers, HTTP/2 `4 × 8`): Hamster Wheel **38,392 RPS** vs FrankenPHP 19,889 RPS — **1.93× faster**.
+- HTTP Static with `ETag` + `Accept-Ranges` (`C32`): Hamster Wheel **120,019 RPS** (`p99 0.90 ms`) vs FrankenPHP 63,586 RPS (`p99 4.72 ms`) — **1.89× faster**.
+- Real Laravel 12 app: throughput within ±10% parity while Hamster Wheel uses 9–18% less CPU per request and isolates each PHP worker in its own OS process.
+
+## 5. Security & Soak Verification
+
+- **Soak testing**: Three 60-minute Linux soaks (207M, 61M, 59.6M requests, 0 failed) and a 43-minute Windows full-stack soak (45.08M requests, 14 upstream kills, 8 live reloads, 0 non-proxy errors, flat Private Bytes and handle counts).
+- **Fuzzing**: Six `cargo-fuzz` targets (HTTP/1, FastCGI, redirects, path containment, worker protocol) run 20 minutes each with zero open server findings.
+- **Supply chain**: `cargo audit --deny warnings` clean (138 crates), `THIRD_PARTY_LICENSES.md` verified against `Cargo.lock` (86 crates), `SHA256SUMS` + GitHub Build Provenance Attestations on releases.
+- **PHP runtime note**: Hamster Wheel does not bundle PHP. Operators supplying PHP 8.5 should run **PHP 8.5.12 or later** (`8.5.12-1+` on Windows) to address upstream PHP Core advisories.
+
+## 6. Frequently Asked Questions
+
+- **Does Hamster Wheel require Nginx, Apache, or Caddy in front of it?** No. As of v0.9.1, Hamster Wheel is edge-capable with TLS 1.2/1.3, default HTTP/2, SNI, mTLS, OCSP stapling, and live certificate reload.
+- **Does it require Visual C++ Redistributable on Windows?** No. The official Windows x86_64 release ZIP is statically linked with `+crt-static`.
+- **How do I reload configuration without dropping requests?** Validate first with `hamster-wheel --config <path> --validate`, then send `SIGUSR1` on Linux/Docker (`SIGHUP` for TLS certs) or use `--control <pipe> reload` on Windows.
+- **Can it run classic PHP apps without Laravel Octane?** Yes, via FastCGI v1 (`handler = "fastcgi"`) talking to PHP-FPM (Unix socket or TCP) or `php-cgi`.
+- **What license is Hamster Wheel under?** MIT License, maintained by KonexForge (`contact@konexforge.com`).

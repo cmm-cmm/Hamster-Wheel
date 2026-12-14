@@ -10,3 +10,4 @@ ssl/
 .env.*
 **/__pycache__/
 benchmarks/results/
+site/

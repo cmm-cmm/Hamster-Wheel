@@ -1,0 +1,19 @@
+# The website, https://hamsterwheel.konexforge.com/ - static files in site/, served by a
+# Cloudflare Worker with static assets, like the other Konex Forge sites. No build step: the
+# folder is uploaded as it is. Cloudflare Workers Builds (Git integration with
+# cmm-cmm/Hamster-Wheel, trigger "Deploy default branch") runs `npx wrangler deploy` on every
+# push to main. By hand, from the repository root:  npx wrangler deploy
+name = "hamster-wheel"
+compatibility_date = "2026-12-14"
+workers_dev = false
+
+# A Custom Domain: Wrangler creates the DNS record and the certificate for it on deploy.
+# It has to be a route with custom_domain = true; a top-level [[custom_domains]] table is not a
+# Wrangler field and would be skipped with an "Unexpected fields" warning.
+routes = [
+    { pattern = "hamsterwheel.konexforge.com", custom_domain = true }
+]
+
+[assets]
+directory = "./site"
+not_found_handling = "404-page"

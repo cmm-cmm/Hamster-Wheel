@@ -1,0 +1,39 @@
+# Hamster Wheel
+
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT), single-binary HTTP/1.1 & HTTP/2 web and application server written in Rust (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`, edition 2024) by KonexForge. It combines edge TLS 1.2/1.3 with HTTP/2 enabled by default, opened-handle static file containment, persistent PHP worker pools (Laravel Octane, Symfony, PSR-15), FastCGI v1 (`php-cgi` and PHP-FPM), and a streaming reverse proxy with bounded WebSockets. Current version: 0.9.1 (2026-12-14) for Windows x86_64, Linux x86_64, and Docker (`linux/amd64`).
+
+Key facts:
+
+- Platforms: Windows x86_64 (self-contained `+crt-static` ZIP, no VC++ Redistributable required), Linux x86_64 Debian 12+ / Ubuntu 22.04+ `.deb` and relocatable `.tar.gz` (`libc6 >= 2.34`), and Docker (`cmmcmm/hamster-wheel:0.9.1` on Docker Hub, `ghcr.io/cmm-cmm/hamster-wheel:0.9.1` on GHCR, non-root `uid 10001`).
+- TLS & HTTP/2: TLS 1.2 / 1.3 via `tokio-rustls` + `aws-lc-rs`, `server.tls.http2 = true` by default on TLS listeners (opt-out via `http2 = false`), SNI, mTLS, OCSP stapling, cleartext-to-HTTPS redirect, and live transactional certificate reload (`SIGHUP` on Unix, `--control` named pipe on Windows).
+- Static files: opened-handle filesystem containment on Windows and Linux prevents path traversal and symlink escape; supports `ETag`, `Last-Modified`, `304`, single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
+- Persistent PHP worker pools: spawns trusted PHP 8.5.12+ NTS workers directly (never through a shell or `PATH`) over a typed binary stdio protocol with process-level slot isolation, automatic crash/TTL/request-limit recycling, streamed responses, and optional Linux `prefork`.
+- FastCGI v1: connects to operator-managed `php-cgi` (TCP) or PHP-FPM (Unix domain socket / TCP) with `FCGI_KEEP_CONN` reuse.
+- Reverse proxy: streaming bodies, keep-alive pooling, multi-upstream connect failover, active health checks, and opt-in WebSocket tunneling capped by `proxy.websocket_max_connections` (default `256` per location).
+- Operations: `--validate` dry-run check, transactional zero-downtime config reload (`SIGUSR1` on Unix, `--control` named pipe on Windows), JSON access/lifecycle log + leveled server log with built-in size rotation, `X-Request-Id`, and separate admin listener (`/health`, `/ready`, `/metrics`).
+- Measured performance (release builds on Linux 4 vCPU vs FrankenPHP 1.14.1, same host): HTTPS HTTP/2 static (`4 conn × 8 streams`) 77,453 RPS (p99 0.92 ms, 3.1×); HTTPS HTTP/1.1 static C32 91,936 RPS (1.48×); persistent PHP worker HTTP/2 (`4 × 8`) 38,392 RPS (1.93×).
+- Qualification: three 60-minute Linux soaks (207M, 61M, 59.6M reqs, 0 failed), Windows 43-minute full-stack soak (45.08M reqs, 0 non-proxy errors, 0 leaks), 6 `cargo-fuzz` targets (20m each, 0 open findings), clean `cargo audit --deny warnings`, SHA256SUMS + GitHub Build Provenance Attestations.
+
+## Docs
+
+- [Vietnamese page / Trang tiếng Việt](https://hamsterwheel.konexforge.com/vi/): overview, install guide, architecture, benchmarks and FAQ in Vietnamese
+- [Full description for AI assistants](https://hamsterwheel.konexforge.com/llms-full.txt): complete install commands, TOML presets, benchmarks, operations and FAQ
+- [Windows Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_WINDOWS.md): ZIP, PHP 8.5.12+ NTS, WinSW Service, named-pipe reload
+- [Linux Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_LINUX.md): `.deb` & `.tar.gz`, systemd hardening, `prefork`, PHP-FPM, `SIGUSR1`/`SIGHUP`
+- [Docker Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_DOCKER.md): Docker Hub, Compose + PHP-FPM, multi-stage PHP worker
+- [Complete Reference Config](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml): every key in `hamster.toml`
+- [Security Review](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/SECURITY_REVIEW_0_9.md): threat model, containment, audits and fuzzing
+
+## Download
+
+- [GitHub Release v0.9.1](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1)
+- [Windows x86_64 ZIP (+crt-static)](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip)
+- [Debian / Ubuntu x86_64 .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb)
+- [Linux x86_64 .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz)
+- [Docker Hub (cmmcmm/hamster-wheel)](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+
+## Source
+
+- [GitHub Repository](https://github.com/cmm-cmm/Hamster-Wheel): Rust (Edition 2024), MIT License
+- [Changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md)
+- [KonexForge](https://konexforge.com/)

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>https://hamsterwheel.konexforge.com/</loc>
+    <lastmod>2026-12-14</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/"/>
+    <image:image><image:loc>https://hamsterwheel.konexforge.com/assets/og-image.png</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://hamsterwheel.konexforge.com/vi/</loc>
+    <lastmod>2026-12-14</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/"/>
+    <xhtml:link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/"/>
+    <image:image><image:loc>https://hamsterwheel.konexforge.com/assets/og-image-vi.png</image:loc></image:image>
+  </url>
+</urlset>
