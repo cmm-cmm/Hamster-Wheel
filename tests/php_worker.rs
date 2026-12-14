@@ -302,7 +302,12 @@ fn url_encode(value: &Path) -> String {
 async fn wait_for_marker(path: &Path) -> String {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(value) = tokio::fs::read_to_string(path).await {
+            // PHP's file_put_contents creates the file before it writes the
+            // pid, so an existing but empty marker is not there yet; every
+            // marker the fixtures write has content.
+            if let Ok(value) = tokio::fs::read_to_string(path).await
+                && !value.is_empty()
+            {
                 break value;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
