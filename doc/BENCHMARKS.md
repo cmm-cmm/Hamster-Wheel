@@ -4154,3 +4154,77 @@ response with one header, which this change cannot make slower. INFERENCE:
 at this host's noise level (W1 C1 medians have ranged 12,191 to 12,907 for
 the same code in the entries above) the RPS cells resolve neither change on
 its own; the instruction and allocation counts do.
+
+## TLS and HTTP/2 against cleartext, 22 B and 1 MiB (Linux, 2026-12-14)
+
+Raw: [`linux_tls_h2_20261214.jsonl`](../benchmarks/results/linux_tls_h2_20261214.jsonl).
+Same host and client as the entries above (4 vCPU Xeon, 15 GiB, oha 1.17.0
+sharing the four vCPUs with the server), release build of `dev-linux` at
+`0c87a68`. `linux_io.py --runs 3 tls`: one static site served on 8080 in
+cleartext and on 8443 with a self-signed P-256 certificate made by the
+script, the server's default TLS settings. HTTP/1.1 and HTTP/2 both over TLS; oha opens one connection per
+concurrent client in both, so h2 here measures framing and stream cost,
+not multiplexing. 200,000 requests for 22 B, 20,000 for 1 MiB, C32,
+medians of three runs. Every response 200, no transport errors.
+
+| Cell | RPS min / **median** / max | p50 ms | p99 ms | Hamster µs/req |
+|---|---|---:|---:|---:|
+| 22 B, HTTP/1.1 cleartext | 128,287 / **130,411** / 133,184 | 0.198 | 0.988 | 18.8 |
+| 22 B, HTTP/1.1 TLS | 114,666 / **117,682** / 120,377 | 0.218 | 1.011 | 19.7 |
+| 22 B, HTTP/2 TLS | 83,010 / **85,227** / 88,753 | 0.312 | 1.395 | 29.0 |
+| 1 MiB, HTTP/1.1 cleartext | 7,124 / **8,136** / 8,270 | 3.591 | 9.987 | 290 |
+| 1 MiB, HTTP/1.1 TLS | 3,924 / **3,973** / 4,085 | 7.875 | 18.287 | 462 |
+| 1 MiB, HTTP/2 TLS | 3,197 / **3,292** / 3,416 | 9.130 | 19.577 | 519 |
+
+Deterministic count, callgrind over the server's user space, 4,000 22-byte
+requests at C8 on warm connections: about 40,000 instructions per request
+over TLS HTTP/1.1 and about 73,000 over HTTP/2. `strace -c` counted the same
+seven system calls per request for both.
+
+FACT: on small responses TLS costs this server about 1 µs of CPU per
+request and 10% of throughput at C32, where the client's own TLS work
+shares the CPU. FACT: HTTP/2 costs about 9 µs more per request than
+TLS HTTP/1.1 and 28% of throughput; the extra instructions are in the
+`h2` crate (HPACK, stream state, the per-stream task it spawns), not in
+Hamster's handler graph, and no system call is added. FACT: on 1 MiB
+bodies TLS halves throughput: encryption is about 170 µs of the 462 µs
+per request, and the cleartext path's zero-copy advantage is gone.
+INFERENCE: nothing in Hamster's own code stands out on these paths; the
+HTTP/2 gap belongs to the protocol library and is the cost of a feature
+the roadmap requires, so it is recorded rather than worked on for 1.0.
+
+## Concurrency sweep and declared saturation points (Linux, 2026-12-14)
+
+Raw: [`linux_saturation_20261214.jsonl`](../benchmarks/results/linux_saturation_20261214.jsonl).
+Same host, client and build as the entry above, PHP 8.3.6 NTS CLI.
+`linux_saturation.py --runs 3`: each cell is measured at concurrency 1, 2,
+4 and so on, three runs per step, median per step. Requests per step grow
+with concurrency (static `max(20000, 2000·c)`, one worker
+`max(10000, 500·c)`, four workers `max(20000, 1000·c)`). The PHP sweeps
+stop at 64 because the pools run with `queue_capacity = 64`: past workers
+plus 64 waiting connections the pool answers 503 by design, and the sweep
+counts only responses PHP served. The **saturation point** is the lowest
+concurrency whose median reaches 95% of the cell's peak median. Every
+response 200, no transport errors.
+
+| Cell | C1 | C4 | C8 | C16 | C32 | C64 | C128 | C256 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| static 22 B | 22,744 | 61,570 | 80,030 | 102,016 | 124,238 | 127,095 | 136,821 | 142,538 |
+| PHP `/hello`, 1 worker | 11,146 | 15,958 | 17,105 | 17,599 | 16,833 | 17,331 | | |
+| PHP `/hello`, 4 workers | 12,500 | 35,619 | 52,789 | 51,262 | 58,235 | 56,698 | | |
+
+| Cell | Peak median RPS (at C) | Saturation point | p50 / p99 ms there | p50 / p99 ms at the last step |
+|---|---|---:|---|---|
+| static 22 B | 142,538 (C256) | C128, 136,821 | 0.832 / 2.659 | 1.388 / 4.301 (C256) |
+| PHP, 1 worker | 17,599 (C16) | C8, 17,105 | 0.454 / 0.655 | 3.660 / 5.421 (C64) |
+| PHP, 4 workers | 58,235 (C32) | C32, 58,235 | 0.529 / 0.964 | 1.105 / 1.616 (C64) |
+
+FACT: past its saturation point each cell holds its throughput while
+latency grows with the queue, linearly for PHP (one worker: p50 doubles
+with each doubling of concurrency from C8), with no collapse and no
+error up to the queue limit. FACT: four workers on four vCPUs, with the
+client on the same vCPUs, give 3.3 times one worker's throughput.
+INFERENCE: on this host the declared operating points are C128 for small
+static files and C8 per PHP worker; above them extra concurrency only adds
+waiting. They describe this four-vCPU shared host, not a dedicated server,
+and the sweep is the procedure to repeat on the target machine.

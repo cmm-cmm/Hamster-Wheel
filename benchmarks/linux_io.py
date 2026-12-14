@@ -5,7 +5,7 @@ bodies of 1 MiB in each direction.
 
   benchmarks/linux_io.py [--runs N] [--oha PATH] [--php PATH] [--bin PATH ...] [GROUP ...]
 
-GROUP is large, cold, payload or all (the default).
+GROUP is large, cold, payload, tls or all (the default).
 
 - large: one static file of 64 KiB (read whole in the step that opens it),
   65 KiB and 1 MiB (both streamed from the blocking pool), at C1 and C32.
@@ -20,6 +20,10 @@ GROUP is large, cold, payload or all (the default).
   GET /big?bytes=1048576 (response body only), POST 1 MiB to /large (both),
   and GET of the same 1 MiB file named by X-Sendfile (php.sendfile_root),
   which needs a binary that knows that key.
+- tls: the 22-byte and 1 MiB static files over HTTPS with HTTP/1.1 and with
+  HTTP/2 (one stream per connection), beside the same files in cleartext,
+  C32. A throwaway self-signed P-256 certificate is made with `openssl` in
+  the temporary directory; the client skips verification.
 
 Fresh server per run, warm-up, one measured oha run; with several --bin
 arguments the binaries alternate A B B A A B. CPU is user+system from
@@ -71,6 +75,14 @@ def prepare(directory, php):
         f'executable = "{php}"\nscript = "{REPO}/fixtures/php-worker/worker.php"\n'
         'workers = 4\nqueue_capacity = 64\nmax_request_body = 2097152\n')
     files["php_w4_sendfile"] = files["php_w4"] + f'sendfile_root = "{root}"\n'
+    cert, key = os.path.join(directory, "cert.pem"), os.path.join(directory, "key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert,
+                    "-days", "2", "-subj", "/CN=localhost", "-addext",
+                    "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+    files["static_tls"] = files["static_auto"].replace(
+        '[[hosts]]', f'[server.tls]\nlisten = "127.0.0.1:8443"\n[[server.tls.certificates]]\n'
+                     f'cert = "{cert}"\nkey = "{key}"\nnames = ["localhost"]\n[[hosts]]', 1)
     configs = {}
     for name, text in files.items():
         configs[name] = os.path.join(directory, f"{name}.toml")
@@ -89,13 +101,15 @@ def evict(root):
             os.close(descriptor)
 
 
-def oha(args, target, requests, concurrency, method="GET", body=None, urls=None):
+def oha(args, target, requests, concurrency, method="GET", body=None, urls=None, extra=()):
     command = [args.oha, "--no-tui", "--output-format", "json", "-n", str(requests),
-               "-c", str(concurrency), "-m", method]
+               "-c", str(concurrency), "-m", method, *extra]
     if body:
         command += ["-D", body]
     if urls:
         command += ["--urls-from-file", urls]
+    elif target.startswith("https://"):
+        command.append(target)
     else:
         command.append(f"http://127.0.0.1:8080{target}")
     return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
@@ -108,6 +122,9 @@ def summary(result, requests, expected):
                 unexpected=requests - result["statusCodeDistribution"].get(str(expected), 0),
                 errors=sum(result.get("errorDistribution", {}).values()))
 
+
+TLS_H1 = ("--insecure", "--http-version", "1.1")
+TLS_H2 = ("--insecure", "--http2")
 
 # name, config, target ("cold", "hot", "mixed" or a path), requests, concurrency[, method, body?]
 PLAN = {
@@ -130,12 +147,23 @@ PLAN = {
                 ("POST 1 MiB /large W4 C16", "php_w4", "/large", 3000, 16, "POST", True),
                 ("GET 1 MiB X-Sendfile W4 C16", "php_w4_sendfile", "/sendfile?path=1m.bin", 3000,
                  16, "GET", False)],
+    "tls": [("22 B http/1.1 cleartext C32", "static_tls", "/index.html", 200000, 32),
+            ("22 B http/1.1 TLS C32", "static_tls", "https://localhost:8443/index.html", 200000,
+             32, "GET", False, TLS_H1),
+            ("22 B h2 TLS C32", "static_tls", "https://localhost:8443/index.html", 200000, 32,
+             "GET", False, TLS_H2),
+            ("1 MiB http/1.1 cleartext C32", "static_tls", "/1m.bin", 10000, 32),
+            ("1 MiB http/1.1 TLS C32", "static_tls", "https://localhost:8443/1m.bin", 10000, 32,
+             "GET", False, TLS_H1),
+            ("1 MiB h2 TLS C32", "static_tls", "https://localhost:8443/1m.bin", 10000, 32, "GET",
+             False, TLS_H2)],
 }
 
 
 def measure(args, binary, cell, root, body, configs, directory):
     _, config, target, requests, concurrency, *rest = cell
     method, with_body = (rest[0], rest[1]) if rest else ("GET", False)
+    extra = rest[2] if len(rest) > 2 else ()
     payload = body if with_body else None
     urls = None
     if target in ("cold", "hot", "mixed"):
@@ -154,7 +182,7 @@ def measure(args, binary, cell, root, body, configs, directory):
             if target != "hot":
                 evict(root)
         else:
-            oha(args, target, 200, min(concurrency, 8), method, payload)
+            oha(args, target, 200, min(concurrency, 8), method, payload, extra=extra)
         time.sleep(0.3)
         if target == "mixed":
             # A cached 22-byte file on four other connections for as long as
@@ -165,7 +193,7 @@ def measure(args, binary, cell, root, body, configs, directory):
                 stderr=subprocess.DEVNULL, text=True)
             time.sleep(0.5)
         before = cpu_ticks(server.pid)
-        result = oha(args, target, requests, concurrency, method, payload, urls)
+        result = oha(args, target, requests, concurrency, method, payload, urls, extra)
         after = cpu_ticks(server.pid)
         row = summary(result, requests, 200)
         if side:
