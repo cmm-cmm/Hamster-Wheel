@@ -109,9 +109,9 @@ link after validation to show the validated bytes are what is served. If
 (macOS, BSD) still canonicalize the opened name, the pathname model, which
 remains this review's standing item for those targets only.
 
-Not covered: no test runs a concurrent namespace change against either path.
-The Windows property is argued from the API contract, not from a race
-harness.
+Not covered (until 2026-12-14, see "Containment race harness" below): no
+test ran a concurrent namespace change against either path. The Windows
+property is still argued from the API contract, not from a race harness.
 
 ## Configuration secrets
 
@@ -612,9 +612,30 @@ Three standing items from the sections above were closed:
    advisories), HTTP/2 enabled by default with TLS, and the tracked third-party
    binary `ssl/legacy.dll` removed from the repository.
 
+## Containment race harness (Linux, 2026-12-14)
+
+The standing item "no race harness against the containment property" is
+closed for Linux. `tests/containment_race.rs` races three kinds of name swap
+(an atomically replaced symlink, a directory replaced by a symlink, a file
+replaced by a symlink) between inside and outside the root against eight
+concurrent clients, under `static_io = "inline"` and `"blocking_pool"`, and
+fails on any response carrying a byte of the outside file or any status other
+than 200 (inside bytes), 403 or 404. It also requires both outcomes to occur,
+so a run where the swaps never met a request does not pass. A 60-second
+release run per mode served 3.4 million requests with no escape. A mutant
+that validates the opened name instead of the opened descriptor fails it in
+under two seconds, as does the same mutant in `lookup_within` against
+`sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`.
+Details: `doc/STATIC_CONTAINMENT.md`.
+
+Still not covered: Windows (no harness run; the property rests on
+`GetFinalPathNameByHandleW`), other Unix targets (pathname model, not
+qualified), and hard links, which no path-based containment can see.
+
 ## What this review did not do
 
-- No race harness, no penetration test and no third-party review. Fuzzing
+- No race harness on Windows (Linux has one since 2026-12-14), no
+  penetration test and no third-party review. Fuzzing
   is one first pass of twenty minutes per target (`doc/FUZZING.md`).
 - The dependency audit covers the Rust tree only, and only as pinned in
   `Cargo.lock`. Nothing checks PHP, the WinSW wrapper or the operator's own

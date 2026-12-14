@@ -455,6 +455,58 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    /// `lookup_within` decides on the opened descriptor like the static
+    /// path, which `tests/containment_race.rs` races; this races it here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_name_swapped_under_it_never_serves_outside_the_root() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = Root::new("race");
+        let sendfile = Arc::new(root.sendfile());
+        let files = sendfile.root.clone();
+        let outside = root.0.join("outside.txt");
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut round = 0_u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let fresh = files.join(format!(".swap-{round}"));
+                    let made = if round.is_multiple_of(2) {
+                        std::os::unix::fs::symlink(&outside, &fresh)
+                    } else {
+                        std::fs::write(&fresh, b"plain report")
+                    };
+                    if made.is_ok() {
+                        let _ = std::fs::rename(&fresh, files.join("swapped.txt"));
+                    }
+                    round += 1;
+                }
+            })
+        };
+        let (mut served, mut refused) = (0, 0);
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            let response = sendfile
+                .apply(&Method::GET, &HeaderMap::new(), application("swapped.txt"))
+                .await;
+            let status = response.status();
+            let bytes = body(response).await;
+            assert!(!bytes.starts_with(b"outside"), "served {bytes:?}");
+            match status {
+                StatusCode::OK => served += 1,
+                StatusCode::NOT_FOUND | StatusCode::INTERNAL_SERVER_ERROR => refused += 1,
+                other => panic!("unexpected {other}"),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        assert!(
+            served > 0 && refused > 0,
+            "{served} served, {refused} refused"
+        );
+    }
+
     #[tokio::test]
     async fn leaves_other_responses_alone_but_strips_the_header() {
         let root = Root::new("passthrough");
