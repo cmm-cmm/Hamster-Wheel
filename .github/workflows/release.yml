@@ -39,7 +39,7 @@ jobs:
 
       - name: Attest Windows artifact
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: target/package/*.zip
 
@@ -74,7 +74,7 @@ jobs:
 
       - name: Attest Linux artifacts
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             target/package/*.tar.gz
