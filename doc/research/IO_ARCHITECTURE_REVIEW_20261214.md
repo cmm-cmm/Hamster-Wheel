@@ -123,10 +123,11 @@ Trong 0.9.x, theo thứ tự:
 1. **Static trên Windows (cần máy Windows).**
    - Chạy capture ETW C4/C8 theo `doc/WINDOWS_STATIC_PROFILING.md`.
    - Chạy A/B `static_io = "inline"` so với mặc định bằng `benchmarks/static_http.ps1`. Đường đọc file lớn inline mới (mục 4) cũng áp dụng khi chọn `inline` trên Windows.
-2. **Pipe của PHP worker trên Linux.**
-   - Thử `F_SETPIPE_SZ` cho stdin của worker. Trần mặc định của `/proc/sys/fs/pipe-max-size` là 1 MiB.
-   - Đo bằng `benchmarks/linux_io.py payload`.
-   - Đường prefork dùng Unix socket nên phải đo riêng.
+2. **Pipe của PHP worker trên Linux: đã làm (14/12).**
+   - Stdin của worker giờ được nâng lên 256 KiB, bằng stdout.
+   - FACT: POST 1 MiB tăng từ 2.109 lên 2.544 RPS (+21%), CPU phía Hamster giảm 17%. Số `write` trên 500 request giảm từ 9.485 xuống 2.972.
+   - Pipe 1 MiB chỉ thêm khoảng 5% nhưng với 64 worker sẽ vượt giới hạn mềm `pipe-user-pages-soft`, nên giữ 256 KiB.
+   - Còn lại: client gửi body 1 MiB tới server trong khoảng 17 lần `recvfrom`; đường prefork (Unix socket) chưa đo.
 3. **Cold read trên ổ chậm.** Đo lại nhóm `cold` trên một volume bị throttle (cgroup `io.max` hoặc `dm-delay`). Đây là bước kiểm chứng chính sách `auto`, chưa phải sửa gì.
 
 Sau 1.0 (R&D, không hứa phiên bản):

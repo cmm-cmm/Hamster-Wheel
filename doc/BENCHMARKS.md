@@ -3963,3 +3963,44 @@ about 6 `read` calls and left in one `writev` of 323 µs. INFERENCE: the
 request direction is bound by the pipe's 64 KiB capacity and the wake-ups it
 forces; `F_SETPIPE_SZ` on the worker's stdin is the next experiment, not done
 here.
+
+## PHP worker stdin pipe at 256 KiB (Linux, 2026-12-14)
+
+Raw: [`linux_pipe_ab_20261214.jsonl`](../benchmarks/results/linux_pipe_ab_20261214.jsonl).
+Same host and client as the entry above, PHP 8.3.6 NTS CLI, four workers
+(one for the W1 cells), release builds. Base is `dev-linux` at `d3f0962`
+(stdout pipe already 256 KiB, stdin at the kernel's 64 KiB). `stdin_256k`
+also grows stdin to 256 KiB with `F_SETPIPE_SZ`; `pipes_1m` grows both pipes
+to 1 MiB and was measured only to size the choice. `linux_io.py --runs 5
+payload` and `linux_http.py --runs 3 php`, binaries interleaved, medians.
+Every response 200, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p50 / p99 ms | Hamster µs | PHP µs |
+|---|---|---|---|---:|---:|
+| POST 1 MiB /hello W4 C16 | base | 1,971 / **2,109** / 2,161 | 7.50 / 10.63 | 667 | 633 |
+| | stdin_256k | 2,392 / **2,544** / 2,670 | 6.11 / 9.18 | 550 | 570 |
+| | pipes_1m | 2,531 / **2,678** / 2,705 | 5.78 / 10.05 | 507 | 583 |
+| GET 1 MiB /big W4 C16 | base | 2,679 / **2,804** / 2,921 | 5.66 / 7.56 | 603 | 407 |
+| | stdin_256k | 2,746 / **2,825** / 3,296 | 5.57 / 7.85 | 627 | 397 |
+| | pipes_1m | 2,903 / **3,066** / 3,191 | 5.11 / 7.96 | 597 | 433 |
+| POST 1 MiB /large W4 C16 | base | 1,213 / **1,256** / 1,291 | 12.60 / 16.72 | 1,193 | 937 |
+| | stdin_256k | 1,417 / **1,447** / 1,487 | 10.83 / 15.31 | 1,067 | 833 |
+| | pipes_1m | 1,492 / **1,564** / 1,711 | 10.01 / 15.26 | 1,000 | 853 |
+| php_hello W1 C1 | base / stdin_256k | 12,150 / 12,348 | 0.12 / 0.13 (p99) | 40 / 39 | 22 / 21 |
+| php_json W1 C1 | base / stdin_256k | 12,321 / 12,429 | 0.12 / 0.12 | 38 / 38 | 23 / 22 |
+| php_echo 12 B W1 C1 | base / stdin_256k | 10,331 / 9,920 (ranges 10,148–10,480 / 9,308–10,156) | 0.15 / 0.16 | 65 / 68 | 24 / 25 |
+| php_hello W4 C4 | base / stdin_256k | 36,219 / 36,894 | 0.21 / 0.21 | 37 / 37 | 17 / 18 |
+| php_hello W4 C32 | base / stdin_256k | 59,584 / 60,049 | 0.79 / 0.78 | 31 / 29 | 13 / 15 |
+
+FACT: with 1 MiB request bodies the 256 KiB stdin served 21% (`/hello`) and
+15% (`/large`) more requests with non-overlapping ranges, and Hamster's CPU per
+request fell 17% and 11%. `strace -c -f` on the server over 500 POSTs of 1 MiB
+at C4: `write` calls 9,485 to 2,972 and `futex` 1,930 to 433. FACT: the
+response-only cell and the small-request cells moved within their ranges
+(the 12-byte echo median is 4% lower, with overlapping ranges). FACT: 1 MiB
+pipes added about 5% on the POST cells over 256 KiB. INFERENCE: not worth
+four times the kernel memory per pipe; at 1 MiB, two pipes per worker for 64
+workers is 128 MiB, past the default `pipe-user-pages-soft` of 64 MiB, after
+which the kernel refuses the larger size. The client side still reads a 1 MiB
+body in about 17 `recvfrom` calls; not changed here. Prefork workers use a
+Unix socket and were not measured.

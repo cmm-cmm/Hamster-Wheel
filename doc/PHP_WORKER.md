@@ -248,11 +248,18 @@ could stay counted as live indefinitely
 
 ### Pipe size (Linux)
 
-On Linux the worker's stdout pipe is grown to 256 KiB with `F_SETPIPE_SZ` after
-spawn. The default 64 KiB pipe made PHP block several times while writing an
-80 KiB page; the larger pipe halves that write. It is best effort: if the
-kernel refuses (for example over `/proc/sys/fs/pipe-max-size`), the default pipe
-is kept and nothing else changes.
+On Linux the worker's stdout and stdin pipes are grown to 256 KiB with
+`F_SETPIPE_SZ` after spawn. The default 64 KiB pipe made PHP block several
+times while writing an 80 KiB page; the larger pipe halves that write. In the
+other direction, a 1 MiB request body went to the worker in about 19 writes,
+each waiting for PHP to drain the pipe; with 256 KiB it takes about 6, and a
+POST of 1 MiB served 21% more requests with 17% less server CPU
+(doc/BENCHMARKS.md, 2026-12-14). A 1 MiB pipe gained about 5% more at four
+times the kernel memory, which 64 workers would take past the default
+per-user limit, so both pipes stay at 256 KiB. It is best effort: if the
+kernel refuses (for example over `/proc/sys/fs/pipe-max-size` or
+`pipe-user-pages-soft`), the default pipe is kept and nothing else changes.
+The prefork path talks over a Unix socket and is not affected.
 
 ## Pool Configuration
 
