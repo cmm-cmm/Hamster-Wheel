@@ -118,3 +118,16 @@ From the roadmap, unchanged: Hamster Manager, automatic HTTPS, HTTP/3,
 caching, advanced load balancing, more framework adapters, adaptive worker
 sizing, HamsterLink, Morph. WebSocket proxying exists, but it is not part of
 the contract.
+
+## Candidates after 1.0, for the owner
+
+Found while reading RoadRunner's source, all outside the 0.9 feature freeze
+(`doc/research/ROADRUNNER_COMPARISON_20261214.md`, section 5):
+
+- streaming worker responses of unknown length (SSE, token streaming), with
+  a cancel frame when the client goes away;
+- the PROXY protocol v1/v2 on listeners, for client addresses behind a TCP
+  load balancer;
+- adaptive worker counts driven by queue depth or wait time, not by a
+  request timing out;
+- per-worker memory in metrics, now that `max_worker_memory` recycles on it.
