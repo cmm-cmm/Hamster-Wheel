@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "hamster-wheel"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "brotli",
  "bytes",

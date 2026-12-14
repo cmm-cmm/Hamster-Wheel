@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to **Hamster Wheel** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.9.1] - 2026-12-14
+
+First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 `.deb` & `.tar.gz`, Docker Hub `cmmcmm/hamster-wheel` & GHCR `ghcr.io/cmm-cmm/hamster-wheel`).
+
+### Added
+- **Default HTTP/2 over TLS**: `server.tls.http2` now defaults to `true` on TLS listeners (opt-out with `http2 = false`).
+- **WebSocket tunnel limit**: `proxy.websocket_max_connections` (default `256` per location) bounds concurrent upgraded WebSocket tunnels and returns `503 Service Unavailable` when exhausted.
+- **Unix startup permission checks**: warns at startup when running as `root` or when a TLS private key / config file has world-readable permissions.
+- **Dedicated deployment guides**: [Windows](doc/GUIDE_WINDOWS.md), [Linux](doc/GUIDE_LINUX.md), [Docker](doc/GUIDE_DOCKER.md), and [cross-platform overview](doc/INSTALL_WINDOWS_LINUX_DOCKER.md), bundled directly inside release packages.
+- **Automated release & packaging**: self-contained Windows x86_64 `+crt-static` ZIP builder (`packaging/build-windows-zip.ps1`), reproducible Debian 12 `.deb` / `.tar.gz` packagers, GitHub Actions CI + Linux PHP-FPM/worker matrix, and automated GitHub Release + GHCR container publishing workflow (`.github/workflows/release.yml`).
+- **Windows soak driver**: `benchmarks/soak_windows.py` exercising static, TLS/HTTP/2, PHP worker, FastCGI, reverse proxy fault injection, and live named-pipe reloads.
+- **GitHub community files**: `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `SUPPORT.md`, issue forms, PR template, and Dependabot configuration.
+
+### Changed
+- **Zero-copy POST body buffering**: pre-allocates and accumulates request bodies in `Vec<u8>` instead of repeated slice concatenation, cutting large-POST CPU cost by ~40%.
+- **KonexForge maintainer metadata**: unified `KonexForge <contact@konexforge.com>` and `https://konexforge.com` across `Cargo.toml`, Windows version resources, `.deb` control metadata, and Docker OCI image labels.
+- **Windows-hosted Linux/Docker packaging**: enforced LF line endings for shell scripts and packaging manifests via `.gitattributes` and CRLF hardening in `packaging/docker/Dockerfile`.
+
+### Fixed
+- Enabled `tests/server_log.rs` on Windows via `[server.control]` named-pipe reloads and logged control-pipe reload outcomes to `[server.log]`.
+- Fixed Windows CRLF handling in config reference self-check (`the_reference_lists_every_key`) and TLS session resumption handling in `tests/tls_reload_process.rs`.
+- Expanded fuzzing invariants for redirects, location headers, and off-host relative redirect protection.
+
+## [0.9.0] - 2026-12-13 (Pre-release qualification on `dev`)
+
+### Added
+- **TLS 1.2 / 1.3 & HTTP/2**: `tokio-rustls` + `aws-lc-rs`, SNI, session resumption, mutual TLS (mTLS), OCSP stapling, transactional certificate reload (`SIGHUP` / named pipe), and cleartext-to-HTTPS redirect.
+- **Static serving & compression**: opened-handle filesystem containment on Windows and Linux, conditional requests (`ETag`, `Last-Modified`, `304`), single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
+- **Persistent PHP worker pools**: typed binary stdio protocol, bounded admission, automatic slot/generation replacement, streamed responses, Linux `prefork`, and Laravel Octane / Symfony / PSR-15 adapters.
+- **FastCGI v1**: TCP (`php-cgi`) and Unix domain socket (PHP-FPM) support with `FCGI_KEEP_CONN` and opened-handle script/static containment.
+- **Reverse proxy**: streaming request/response bodies, connection pooling, multi-upstream connect failover, active health checks, and opt-in WebSocket upgrade tunneling.
+- **Operations & observability**: `--validate` dry-run, transactional live config reload (`SIGUSR1` on Unix, `--control` named pipe on Windows), JSON access/lifecycle log and leveled server log with built-in size rotation, `X-Request-Id`, and separate admin listener (`/health`, `/ready`, `/metrics`).
+- **Release qualification**: MIT license + `THIRD_PARTY_LICENSES.md`, security review (`doc/SECURITY_REVIEW_0_9.md`), six 20-minute `cargo-fuzz` targets, three 60-minute Linux soaks, reproducible Debian/tarball packaging, and FrankenPHP comparison benchmarks.
+
+## [0.1.0] - [0.3.1] - Early Prototypes
+
+- Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
+
+[0.9.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.3.1...v0.9.1
+[0.9.0]: https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1

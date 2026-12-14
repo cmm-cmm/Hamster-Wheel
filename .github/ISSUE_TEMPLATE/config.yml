@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/cmm-cmm/Hamster-Wheel/security/advisories/new
+    about: Report a security issue privately (do not open a public issue).
+  - name: Documentation & Deployment Guides
+    url: https://github.com/cmm-cmm/Hamster-Wheel/tree/main/doc
+    about: Browse configuration reference, Windows/Linux/Docker guides, and architecture docs.
+  - name: KonexForge Website
+    url: https://konexforge.com
+    about: Project homepage and commercial inquiries.

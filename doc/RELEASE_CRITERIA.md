@@ -71,9 +71,11 @@ them:
    `Homepage: https://konexforge.com`, matching OCI image labels in
    `packaging/docker/Dockerfile`, `Cargo.toml` metadata, and Windows
    `CompanyName = "KonexForge"` in `build.rs`.
-3. **The version `main` receives.** Decided on 2026-12-12: 0.9.0, to match
-   the work it contains. `Cargo.toml` says `version = "0.9.0"`, so the binary,
-   the tarball, the `.deb` and the Windows resource carry it.
+3. **The version `main` receives.** Decided on 2026-12-12 (0.9.0) and bumped on
+   2026-12-14 to **0.9.1** for the first public multi-platform release on `main`
+   (including the performance, security, Windows soak, packaging and community
+   documentation updates). `Cargo.toml` says `version = "0.9.1"`, so the binary,
+   the tarball, the `.deb`, the Windows ZIP, and the Windows resource carry it.
 4. **Whether HTTP/2 stays opt-in** (`server.tls.http2`), and the roadmap's
    gate 6: is 1.0 edge-capable (HTTP/2 is then a 1.0 requirement) or
    origin-only behind another TLS terminator. Decided on 2026-12-14: 1.0 is
@@ -100,15 +102,10 @@ them:
 | B. Packages | met: Linux tarball and `.deb` built twice with identical SHA-256 (`doc/LINUX_PACKAGING.md`), Windows self-contained `+crt-static` ZIP packager (`packaging/build-windows-zip.ps1`) verified on 2026-12-14, and `.github/workflows/release.yml` ready for Windows, Linux and Docker on `v*` tags |
 | B. Security review | met across Linux, HTTP/2, 2026-12-13 features, TLS options/WebSocket, and the 2026-12-14 hardening pass (`websocket_max_connections`, Unix root/world-readable startup warnings, expanded fuzz invariants, PHP 8.5.13, `cargo audit --deny warnings` clean) (`doc/SECURITY_REVIEW_0_9.md`) |
 | B. Benchmarks | met on 2026-12-14: on `62dc824` against FrankenPHP 1.14.1 every cell is above 1.5x except classic PHP `json` at 4 processes and 16 connections, 1.36x (`doc/BENCHMARKS.md`), which the owner accepted on 2026-12-14 as a known structural characteristic of the FastCGI design |
-| C. Owner decisions | license (MIT), version (0.9.0), runtime compression, maintainer (`KonexForge <contact@konexforge.com>`), HTTP/2 default (`true`, 1.0 edge-capable) and classic PHP `json` C16 (`1.36x`) all decided; merging `dev` into `main` and publishing wait for the owner's separate go-ahead |
+| C. Owner decisions | license (MIT), version (`0.9.1` public release on `main`), runtime compression, maintainer (`KonexForge <contact@konexforge.com>`), HTTP/2 default (`true`, 1.0 edge-capable), classic PHP `json` C16 (`1.36x`), merge `dev` -> `main`, and official `v0.9.1` release + GHCR publication all approved on 2026-12-14 |
 
-All engineering gates (A), evidence items (B) and pre-merge owner decisions
-(C1–C5) are now met. Only two separate owner steps remain when ready:
-
-1. **Merge approval:** open and merge the PR from `dev` into `main` once the
-   owner finishes final evaluation.
-2. **Publishing** (C6 — tag, GitHub release, packages, container image, signing):
-   a separate decision after the merge.
+All engineering gates (A), evidence items (B), and owner decisions (C1–C6) are
+met for the `v0.9.1` merge to `main` and public release.
 
 Everything else is in place, including the third-party license list
 (`THIRD_PARTY_LICENSES.md`) in every package.

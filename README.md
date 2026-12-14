@@ -1,55 +1,175 @@
 # Hamster Wheel
 
-Hamster Wheel (`hamster-wheel`, v0.9.0) is a single-binary HTTP web and application server by [KonexForge](https://konexforge.com), written in Rust (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`, edition 2024).
+[![CI](https://github.com/cmm-cmm/Hamster-Wheel/actions/workflows/ci.yml/badge.svg)](https://github.com/cmm-cmm/Hamster-Wheel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/cmm-cmm/Hamster-Wheel)](https://github.com/cmm-cmm/Hamster-Wheel/releases)
+[![Docker Hub](https://img.shields.io/docker/v/cmmcmm/hamster-wheel?label=Docker%20Hub&logo=docker)](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Docker-informational)](doc/INSTALL_WINDOWS_LINUX_DOCKER.md)
 
-## Capabilities
+**Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)**.
 
-- **HTTP/1.1 and HTTP/2 over TLS** (HTTP/2 enabled by default with TLS; TLS 1.2 / 1.3, SNI, session resumption, mutual TLS client certificates, OCSP stapling, transactional certificate reload, cleartext-to-HTTPS redirect).
-- **Virtual hosts and deterministic prefix routing** with per-location response headers, redirects, and host-wide `deny_paths` / `deny_names` rules.
-- **Static file serving** with opened-handle filesystem containment on Windows and Linux, conditional requests (`ETag` / `Last-Modified` / `304`), single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
-- **Persistent PHP worker pools** over a typed binary stdio protocol with automatic slot/generation replacement, bounded admission, at-most-once execution, large streamed responses, optional Linux `prefork`, and adapters for Laravel Octane, Symfony, and PSR-15.
-- **FastCGI v1** over TCP (`php-cgi`) and Unix domain sockets (PHP-FPM) with kept connections (`FCGI_KEEP_CONN`) and opened-handle script/static resolution.
-- **Reverse proxy** with streaming bodies, connection pooling, multiple upstreams with connect failover, active health checks, and opt-in WebSocket upgrade tunneling.
-- **Operations & observability**: `--validate` dry-run check, transactional configuration reload (`SIGUSR1` on Unix, named-pipe `--control` on Windows), structured JSON access/lifecycle log and leveled server log with built-in size rotation, request IDs (`X-Request-Id`), and a separate admin listener (`/health`, `/ready`, `/metrics`).
+> **Fast. Simple. Adaptive. Observable. Measured.**
 
-## Quickstart
+Hamster Wheel treats static files, reverse proxying, FastCGI, and **persistent PHP worker pools** as first-class capabilities in one compiled binary — designed to run cleanly on **Windows**, **Linux**, and **Docker** with zero external runtime dependencies.
 
-Build from source (requires stable Rust with edition 2024 support, plus MSVC + Windows SDK on Windows or `gcc`/`clang` on Linux):
+```text
+                    ┌──────────────────────────────┐
+  HTTP/1.1 & HTTP/2 │        Hamster Wheel         │  Admin (/health, /ready, /metrics)
+  TLS 1.2 / 1.3  ──▶│  Immutable Compiled Router   │──▶ JSON Access Log & Leveled Log
+  mTLS / OCSP       └──────────────┬───────────────┘
+                                   │
+        ┌──────────────────────────┼──────────────────────────┐
+        ▼                          ▼                          ▼
+  Static Files               PHP Backends               Reverse Proxy
+  • Opened-handle root       • Persistent Worker Pool   • Streaming bodies & pool
+    containment (Win/Linux)    (binary stdio, prefork)  • Multi-upstream failover
+  • ETag / 304 / 206 Range   • Laravel Octane / Symfony • Active health checks
+  • zstd / br / gzip         • FastCGI v1 (php-cgi/FPM) • Bounded WebSocket tunnels
+```
+
+---
+
+## Key Capabilities
+
+- **Edge-ready TLS & HTTP/2**: TLS 1.2 / 1.3 via `rustls` + `aws-lc-rs`, **HTTP/2 enabled by default on TLS listeners** (opt-out via `http2 = false`), SNI, session resumption, mutual TLS (mTLS), OCSP stapling, transactional certificate reload, and cleartext-to-HTTPS redirect.
+- **Deterministic Routing & Virtual Hosts**: Compiled once at startup/reload into an immutable `RuntimeConfig` with per-location headers, redirects, and host-wide `deny_paths` / `deny_names` rules.
+- **Contained Static File Serving**: Opened-handle filesystem containment on Windows and Linux (preventing path traversal and symlink escapes), conditional requests (`ETag` / `Last-Modified` / `304`), single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
+- **Persistent PHP Worker Pools**: Typed binary stdio protocol with bounded admission, at-most-once execution, automatic crash/TTL/request-limit slot replacement, streamed responses, optional Linux `prefork`, and adapters for **Laravel Octane**, **Symfony**, and **PSR-15**.
+- **FastCGI v1 Compatibility**: Connects to operator-managed `php-cgi` (TCP) or **PHP-FPM** (Unix domain sockets / TCP) with `FCGI_KEEP_CONN` reuse and opened-handle script/static containment.
+- **Reverse Proxy & WebSockets**: Streaming bodies, upstream keep-alive pooling, connect failover across multiple upstreams, active health checks, and opt-in WebSocket tunneling with bounded `websocket_max_connections`.
+- **Production Operations**: `--validate` dry-run checks, zero-downtime transactional reloads (`SIGUSR1`/`SIGHUP` on Unix, `--control` named pipe on Windows), structured JSON access/lifecycle logs + leveled server logs with built-in size rotation, `X-Request-Id`, and a separate admin listener (`/health`, `/ready`, `/metrics`).
+
+---
+
+## Installation
+
+Pre-built release packages (with `SHA256SUMS` and GitHub Build Provenance Attestations) are published on the [GitHub Releases](https://github.com/cmm-cmm/Hamster-Wheel/releases) page.
+
+### Windows (`x86_64`, self-contained `+crt-static`)
+
+Download `hamster-wheel-<version>-windows-x86_64.zip` from Releases (no VC++ Redistributable required), verify its SHA-256 checksum, extract, and run:
+
+```powershell
+.\hamster-wheel.exe --config .\hamster.toml --validate
+.\hamster-wheel.exe --config .\hamster.toml
+```
+
+Detailed setup (PHP 8.5.12+ NTS worker, FastCGI, TLS, WinSW Service, named-pipe reload): **[Windows Guide (VI)](doc/GUIDE_WINDOWS.md)** · **[Windows Operations (EN)](doc/WINDOWS_OPERATIONS.md)**.
+
+### Linux (`x86_64` Debian 12+ / Ubuntu 22.04+, `libc6 >= 2.34`)
+
+**Debian / Ubuntu `.deb` package (includes `systemd` unit & `hamster-wheel` system user):**
 
 ```sh
+sudo dpkg -i hamster-wheel_<version>-1_amd64.deb
+sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+sudo systemctl enable --now hamster-wheel
+```
+
+**Relocatable `.tar.gz` archive:**
+
+```sh
+tar -xzf hamster-wheel-<version>-linux-x86_64.tar.gz
+cd hamster-wheel-<version>-linux-x86_64
+./bin/hamster-wheel --config hamster.toml --validate
+./bin/hamster-wheel --config hamster.toml
+```
+
+Detailed setup (systemd hardening, `prefork`, PHP-FPM Unix socket, `SIGUSR1`/`SIGHUP`): **[Linux Guide (VI)](doc/GUIDE_LINUX.md)** · **[Linux Packaging (EN)](doc/LINUX_PACKAGING.md)**.
+
+### Docker (`linux/amd64`, non-root `uid 10001`)
+
+Pull from **[Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel)** (or GitHub Container Registry `ghcr.io/cmm-cmm/hamster-wheel:latest`):
+
+```sh
+docker pull cmmcmm/hamster-wheel:latest
+docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:latest
+```
+
+Detailed setup (TLS mounts, multi-stage PHP Worker image, Compose + PHP-FPM sidecar, live signal reloads): **[Docker Guide (VI)](doc/GUIDE_DOCKER.md)**.
+
+### Build from Source
+
+Requires stable Rust with **edition 2024** support (MSVC + Windows SDK on Windows, or `gcc`/`clang` on Linux):
+
+```sh
+git clone https://github.com/cmm-cmm/Hamster-Wheel.git
+cd Hamster-Wheel
 cargo build --release --locked
-```
-
-Validate a configuration and start the server:
-
-```sh
 ./target/release/hamster-wheel --config hamster.toml --validate
-./target/release/hamster-wheel --config hamster.toml
+./target/release/hamster-wheel
 ```
 
-Without `--config`, `hamster-wheel` serves `./public` on `127.0.0.1:8080`. The checked-in [hamster.toml](hamster.toml) expects a local PHP 8.5 NTS runtime at `php/8.5/php.exe` (use **PHP 8.5.12 or later**; `8.5.12-1+` on Windows).
+Without `--config`, `hamster-wheel` serves `./public` on `127.0.0.1:8080`. The checked-in [hamster.toml](hamster.toml) expects a local **PHP 8.5.12+ NTS** runtime (`8.5.12-1+` on Windows) at `php/8.5/php.exe`. See [doc/BUILDING.md](doc/BUILDING.md) for full build and packaging steps.
 
-See [doc/BUILDING.md](doc/BUILDING.md) for Windows, Linux, `.deb`/tarball packaging, and Docker build instructions.
+---
+
+## Minimal Configuration Example
+
+```toml
+[server]
+bind = "0.0.0.0:8080"
+
+[server.admin]
+bind = "127.0.0.1:9090"
+
+[[hosts]]
+names = ["*"]
+
+[[hosts.locations]]
+prefix = "/"
+handler = "static"
+root = "./public"
+index = "index.html"
+compress = ["zstd", "br", "gzip"]
+```
+
+For HTTPS/HTTP/2, persistent PHP workers, FastCGI (PHP-FPM), and reverse proxy options, see the complete annotated reference in [doc/hamster.reference.toml](doc/hamster.reference.toml).
+
+---
+
+## Measured Performance & Reliability
+
+All numbers below are from release builds with reproducible scripts in `benchmarks/` — see [doc/BENCHMARKS.md](doc/BENCHMARKS.md), [doc/FRANKENPHP_LINUX_COMPARISON.md](doc/FRANKENPHP_LINUX_COMPARISON.md), and [doc/SOAK.md](doc/SOAK.md) for machine specs, medians, and methodology:
+
+- **HTTPS Static (22 B) vs FrankenPHP 1.14.1 on Linux (4 vCPU, same host, TLS + HTTP/2):**
+  - HTTP/2 (`4 conn × 8 streams`): **77,453 RPS** (`p99 0.92 ms`) vs 24,944 RPS (`3.1×`)
+  - HTTP/1.1 (`C32`): **91,936 RPS** vs 62,086 RPS (`1.48×`)
+- **Persistent PHP Worker (`hello`, 4 workers, HTTP/2 `4 × 8`):** **38,392 RPS** vs 19,889 RPS (`1.93×`), with per-process worker isolation so a single worker crash only resets its slot.
+- **Soak & Fuzzing Verification:**
+  - Three 60-minute Linux soaks (**207M**, **61M**, and **59.6M** requests, zero failed requests, flat RSS/FD after warm-up).
+  - Windows full-stack soak with live reloads and upstream kills (**45.08M** requests over 43 minutes, zero non-proxy errors, zero handle/memory leaks).
+  - Six `cargo-fuzz` targets run 20 minutes each with zero open findings in server code, and clean `cargo audit --deny warnings`.
+
+---
 
 ## Documentation
 
 | Topic | Document |
 | --- | --- |
-| Hướng dẫn chi tiết theo từng môi trường (VI) | [Windows](doc/GUIDE_WINDOWS.md), [Linux](doc/GUIDE_LINUX.md), [Docker](doc/GUIDE_DOCKER.md), [Tổng quan 3 nền tảng](doc/INSTALL_WINDOWS_LINUX_DOCKER.md) |
-| Building from source (Windows, Linux, Docker) | [doc/BUILDING.md](doc/BUILDING.md) |
-| Production deployment walk-through | [doc/DEPLOYMENT.md](doc/DEPLOYMENT.md) |
-| Complete reference configuration (every key) | [doc/hamster.reference.toml](doc/hamster.reference.toml) |
-| Configuration rules & reload semantics | [doc/CONFIGURATION.md](doc/CONFIGURATION.md), [doc/CONFIG_RELOAD_0_8.md](doc/CONFIG_RELOAD_0_8.md) |
-| Persistent PHP workers & Laravel adapter | [doc/PHP_WORKER.md](doc/PHP_WORKER.md), [doc/LARAVEL_WORKER_0_4.md](doc/LARAVEL_WORKER_0_4.md) |
+| **Deployment Guides (Vietnamese)** | [Windows](doc/GUIDE_WINDOWS.md) · [Linux](doc/GUIDE_LINUX.md) · [Docker](doc/GUIDE_DOCKER.md) · [Cross-Platform Overview](doc/INSTALL_WINDOWS_LINUX_DOCKER.md) |
+| Building from Source & Packaging | [doc/BUILDING.md](doc/BUILDING.md) · [doc/LINUX_PACKAGING.md](doc/LINUX_PACKAGING.md) · [doc/WINDOWS_OPERATIONS.md](doc/WINDOWS_OPERATIONS.md) |
+| Production Deployment Walk-Through | [doc/DEPLOYMENT.md](doc/DEPLOYMENT.md) · [doc/PACKAGING_UPGRADE_ROLLBACK.md](doc/PACKAGING_UPGRADE_ROLLBACK.md) |
+| Complete Configuration Reference | [doc/hamster.reference.toml](doc/hamster.reference.toml) · [doc/CONFIGURATION.md](doc/CONFIGURATION.md) · [doc/CONFIG_RELOAD_0_8.md](doc/CONFIG_RELOAD_0_8.md) |
+| Persistent PHP Workers & Laravel | [doc/PHP_WORKER.md](doc/PHP_WORKER.md) · [doc/LARAVEL_WORKER_0_4.md](doc/LARAVEL_WORKER_0_4.md) · [doc/WORKER_LIFECYCLE_0_3.md](doc/WORKER_LIFECYCLE_0_3.md) |
 | FastCGI (`php-cgi` / PHP-FPM) | [doc/FASTCGI_V1.md](doc/FASTCGI_V1.md) |
-| Reverse proxy & WebSocket | [doc/REVERSE_PROXY_V1.md](doc/REVERSE_PROXY_V1.md) |
-| TLS, mTLS, OCSP & HTTP/2 | [doc/TLS_V1.md](doc/TLS_V1.md), [doc/TLS_OPTIONS.md](doc/TLS_OPTIONS.md), [doc/HTTP2.md](doc/HTTP2.md) |
-| Compression & static containment | [doc/COMPRESSION.md](doc/COMPRESSION.md), [doc/STATIC_CONTAINMENT.md](doc/STATIC_CONTAINMENT.md) |
-| Logging, request IDs & admin metrics | [doc/ACCESS_LOG_0_8.md](doc/ACCESS_LOG_0_8.md), [doc/SERVER_LOG.md](doc/SERVER_LOG.md), [doc/OBSERVABILITY_0_8.md](doc/OBSERVABILITY_0_8.md) |
-| Windows & Linux operations / packaging | [doc/WINDOWS_OPERATIONS.md](doc/WINDOWS_OPERATIONS.md), [doc/LINUX_PACKAGING.md](doc/LINUX_PACKAGING.md) |
-| Security review, fuzzing, soak & benchmarks | [doc/SECURITY_REVIEW_0_9.md](doc/SECURITY_REVIEW_0_9.md), [doc/FUZZING.md](doc/FUZZING.md), [doc/SOAK.md](doc/SOAK.md), [doc/BENCHMARKS.md](doc/BENCHMARKS.md) |
-| Release criteria (`dev` -> `main`) | [doc/RELEASE_CRITERIA.md](doc/RELEASE_CRITERIA.md) |
+| Reverse Proxy & WebSocket | [doc/REVERSE_PROXY_V1.md](doc/REVERSE_PROXY_V1.md) |
+| TLS, mTLS, OCSP & HTTP/2 | [doc/TLS_V1.md](doc/TLS_V1.md) · [doc/TLS_OPTIONS.md](doc/TLS_OPTIONS.md) · [doc/HTTP2.md](doc/HTTP2.md) |
+| Compression & Static Containment | [doc/COMPRESSION.md](doc/COMPRESSION.md) · [doc/STATIC_CONTAINMENT.md](doc/STATIC_CONTAINMENT.md) |
+| Logging, Request IDs & Metrics | [doc/ACCESS_LOG_0_8.md](doc/ACCESS_LOG_0_8.md) · [doc/SERVER_LOG.md](doc/SERVER_LOG.md) · [doc/OBSERVABILITY_0_8.md](doc/OBSERVABILITY_0_8.md) |
+| Security, Fuzzing, Soak & Benchmarks | [doc/SECURITY_REVIEW_0_9.md](doc/SECURITY_REVIEW_0_9.md) · [doc/FUZZING.md](doc/FUZZING.md) · [doc/SOAK.md](doc/SOAK.md) · [doc/BENCHMARKS.md](doc/BENCHMARKS.md) |
+| Changelog & Release Criteria | [CHANGELOG.md](CHANGELOG.md) · [doc/RELEASE_CRITERIA.md](doc/RELEASE_CRITERIA.md) |
+
+---
+
+## Community, Security & Contributing
+
+- **Contributing:** Read [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, coding standards, and verification gates.
+- **Security:** Please report vulnerabilities privately per [SECURITY.md](SECURITY.md) (do not open public issues).
+- **Support:** See [SUPPORT.md](SUPPORT.md) or open a structured [Bug Report](https://github.com/cmm-cmm/Hamster-Wheel/issues/new?template=bug_report.yml) / [Feature Request](https://github.com/cmm-cmm/Hamster-Wheel/issues/new?template=feature_request.yml).
+- **Code of Conduct:** Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-Hamster Wheel is licensed under the [MIT License](LICENSE). Third-party Rust crate licenses linked into the binary are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Hamster Wheel is licensed under the **[MIT License](LICENSE)** by **[KonexForge](https://konexforge.com)**. Third-party Rust crate licenses linked into the binary are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

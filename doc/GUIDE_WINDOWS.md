@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel trên Windows
 
-Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v0.9.0** (`hamster-wheel-0.9.0-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
+Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v0.9.1** (`hamster-wheel-0.9.1-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
 
 ---
 
@@ -10,10 +10,10 @@ Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster W
 - **Runtime C++:** **Không bắt buộc.** Binary phát hành trong ZIP được biên dịch với `+crt-static`, tự chạy độc lập mà không cần cài Microsoft Visual C++ Redistributable.
 - **PHP (chỉ cần khi chạy PHP):** Bản **PHP 8.5.13+ NTS x64 (VS17)** từ `windows.php.net` (tối thiểu `8.5.12-1` để tránh 2 lỗ hổng RCE Core; tuyệt đối không dùng bản Thread Safe / TS cho `php_worker`).
 
-Cấu trúc bên trong `hamster-wheel-0.9.0-windows-x86_64.zip`:
+Cấu trúc bên trong `hamster-wheel-0.9.1-windows-x86_64.zip`:
 
 ```text
-hamster-wheel-0.9.0-windows-x86_64/
+hamster-wheel-0.9.1-windows-x86_64/
   hamster-wheel.exe          Binary chính (đã nhúng icon & thông tin KonexForge)
   hamster.toml               Cấu hình mẫu khởi đầu (Static :8080 + Admin :9090)
   public/index.html          Trang tĩnh mẫu
@@ -31,16 +31,16 @@ hamster-wheel-0.9.0-windows-x86_64/
 ### Bước 1: Kiểm tra SHA-256
 
 ```powershell
-$actual = (Get-FileHash .\hamster-wheel-0.9.0-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
-$expected = (Get-Content .\hamster-wheel-0.9.0-windows-x86_64.zip.sha256).Split()[0].ToLower()
+$actual = (Get-FileHash .\hamster-wheel-0.9.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+$expected = (Get-Content .\hamster-wheel-0.9.1-windows-x86_64.zip.sha256).Split()[0].ToLower()
 if ($actual -ne $expected) { throw "SHA-256 mismatch!" } else { "SHA-256 OK: $actual" }
 ```
 
 ### Bước 2: Giải nén vào thư mục triển khai
 
 ```powershell
-Expand-Archive .\hamster-wheel-0.9.0-windows-x86_64.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-0.9.0-windows-x86_64 C:\hamster
+Expand-Archive .\hamster-wheel-0.9.1-windows-x86_64.zip -DestinationPath C:\
+Rename-Item C:\hamster-wheel-0.9.1-windows-x86_64 C:\hamster
 cd C:\hamster
 ```
 

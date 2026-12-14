@@ -1,0 +1,40 @@
+name: Feature Request
+description: Propose a new capability, configuration option, or platform enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the real-world workload or operational problem you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Sketch the desired behavior, configuration syntax, or operational interface.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Workarounds or alternative designs you have considered.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subsystem
+      options:
+        - HTTP Core / TLS / HTTP/2
+        - Static Files & Compression
+        - Persistent PHP Worker Pool
+        - FastCGI (php-cgi / PHP-FPM)
+        - Reverse Proxy & WebSocket
+        - Operations / Reload / Logging / Metrics
+        - Packaging / Windows / Linux / Docker
+        - Documentation
