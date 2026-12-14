@@ -4227,24 +4227,14 @@ fn build_worker_request(
     bytes: Vec<u8>,
 ) -> WorkerRequest {
     let transport = connection.transport();
-    let uri = parts.uri.to_string();
-    let path = parts.uri.path();
-    let query = parts.uri.query().unwrap_or_default();
-    let headers = parts
-        .headers
-        .iter()
-        .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect();
     WorkerRequest {
         http_version,
         scheme: connection.scheme(),
         peer_addr: transport.peer_addr(),
         local_addr: transport.local_addr(),
-        method: parts.method.as_str().as_bytes().to_vec(),
-        uri: uri.into_bytes(),
-        path: path.as_bytes().to_vec(),
-        query: query.as_bytes().to_vec(),
-        headers,
+        method: parts.method,
+        target: parts.uri,
+        headers: parts.headers,
         body: bytes,
     }
 }
@@ -4363,19 +4353,17 @@ mod tests {
         } else {
             format!("{path}?{query}")
         };
+        let mut headers = hyper::HeaderMap::new();
+        headers.append("x-repeat", HeaderValue::from_static("one"));
+        headers.append("x-repeat", HeaderValue::from_static("two"));
         WorkerRequest {
             http_version: WorkerHttpVersion::Http11,
             scheme: crate::transport::Scheme::Http,
             peer_addr: "127.0.0.2:43210".parse().unwrap(),
             local_addr: "127.0.0.1:8080".parse().unwrap(),
-            method: method.as_bytes().to_vec(),
-            uri: uri.into_bytes(),
-            path: path.as_bytes().to_vec(),
-            query: query.as_bytes().to_vec(),
-            headers: vec![
-                (b"x-repeat".to_vec(), b"one".to_vec()),
-                (b"x-repeat".to_vec(), b"two".to_vec()),
-            ],
+            method: method.parse().unwrap(),
+            target: uri.parse().unwrap(),
+            headers,
             body,
         }
     }
@@ -4827,7 +4815,7 @@ mod tests {
             }))
             .expect("the live mailbox must accept the job");
         let WorkerCommand::Job(delivered) = live_rx.recv().await.expect("job must be delivered");
-        assert_eq!(delivered.request.path, b"/".to_vec());
+        assert_eq!(delivered.request.target.path(), "/");
         assert!(
             live_rx.try_recv().is_err(),
             "the job must not be delivered more than once"

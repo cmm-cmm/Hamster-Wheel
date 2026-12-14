@@ -10,7 +10,10 @@ binaries alternate A B B A A B per cell, and one line is printed per binary.
 
   benchmarks/linux_http.py [--runs N] [--oha PATH] [--bin PATH ...] [GROUP ...]
 
-GROUP is static, simple, php, fcgi or all (the default). Every result is one
+GROUP is static, simple, php, php_browser, fcgi or all (the default).
+php_browser repeats two php cells with the thirteen request headers a desktop
+browser sends for a page (about 800 bytes), where the 22-byte cells send oha's
+four. Every result is one
 JSON line on stdout. Build release first; `cargo install oha` provides the
 client. Port 8080 (and 9101 for FastCGI) must be free.
 """
@@ -50,6 +53,22 @@ def configs(directory, prefork=False):
 
 
 # name, config, path, requests, concurrency, expected status, method, body
+BROWSER_HEADERS = (
+    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language: en-US,en;q=0.9,vi;q=0.8",
+    "Cache-Control: max-age=0",
+    "Cookie: XSRF-TOKEN=eyJpdiI6IkJ6Y2xTd0xXRkR1d1dB; laravel_session=eyJpdiI6ImN1WkZ5Y3hBTUN0",
+    "Priority: u=0, i",
+    "Sec-Ch-Ua: \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+    "Sec-Ch-Ua-Mobile: ?0",
+    "Sec-Ch-Ua-Platform: \"Linux\"",
+    "Sec-Fetch-Dest: document",
+    "Sec-Fetch-Mode: navigate",
+    "Sec-Fetch-Site: none",
+    "Upgrade-Insecure-Requests: 1",
+    "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+)
+
 PLAN = {
     "static": [("static 22 B C1", "static", "/", 50000, 1, 200),
                ("static 22 B C32", "static", "/", 200000, 32, 200)],
@@ -60,6 +79,10 @@ PLAN = {
             ("php_echo 12 B W1 C1", "php_w1", "/echo", 20000, 1, 201, "POST", "hello world!"),
             ("php_hello W4 C4", "php_w4", "/hello", 50000, 4, 200),
             ("php_hello W4 C32", "php_w4", "/hello", 50000, 32, 200)],
+    "php_browser": [("php_hello browser W1 C1", "php_w1", "/hello", 20000, 1, 200, "GET", None,
+                     BROWSER_HEADERS),
+                    ("php_hello browser W4 C32", "php_w4", "/hello", 50000, 32, 200, "GET", None,
+                     BROWSER_HEADERS)],
     "fcgi": [("fcgi_hello K4 C1", "fcgi", "/bench.php", 5000, 1, 200),
              ("fcgi_hello K4 C4", "fcgi", "/bench.php", 10000, 4, 200),
              ("fcgi_json K4 C16", "fcgi", "/bench.php?workload=json", 10000, 16, 200)],
@@ -141,7 +164,8 @@ def load(oha, path, requests, concurrency, method, body, headers=()):
     return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
 
 
-def measure(args, binary, config, path, requests, concurrency, expected, method, body, fastcgi):
+def measure(args, binary, config, path, requests, concurrency, expected, method, body, fastcgi,
+            headers=()):
     cgi = None
     if fastcgi:
         environment = dict(os.environ, PHP_FCGI_CHILDREN="4", PHP_FCGI_MAX_REQUESTS="0")
@@ -153,11 +177,12 @@ def measure(args, binary, config, path, requests, concurrency, expected, method,
                               stderr=subprocess.DEVNULL)
     try:
         wait_for_port(8080)
-        load(args.oha, path, 200 if fastcgi else 1000, min(concurrency, 8), method, body)
+        load(args.oha, path, 200 if fastcgi else 1000, min(concurrency, 8), method, body,
+             headers)
         time.sleep(0.3)
         before = cpu_ticks(server.pid)
         cgi_before = cpu_ticks(cgi.pid) if cgi else {}
-        result = load(args.oha, path, requests, concurrency, method, body)
+        result = load(args.oha, path, requests, concurrency, method, body, headers)
         after = cpu_ticks(server.pid)
         cgi_after = cpu_ticks(cgi.pid) if cgi else {}
         hamster = (after.get(server.pid, 0) - before.get(server.pid, 0)) / TICK
@@ -197,12 +222,13 @@ def main():
         for group in groups:
             for name, config, path, requests, concurrency, expected, *rest in PLAN[group]:
                 method, body = (rest[0], rest[1]) if rest else ("GET", None)
+                headers = rest[2] if len(rest) > 2 else ()
                 rows = {b: [] for b in bins}
                 for index in range(args.runs * len(bins)):
                     binary = bins[(index + index // len(bins)) % len(bins)]
                     rows[binary].append(measure(args, binary, paths[config], path, requests,
                                                 concurrency, expected, method, body,
-                                                group == "fcgi"))
+                                                group == "fcgi", headers))
                 for binary in bins:
                     runs = rows[binary]
                     median = sorted(runs, key=lambda r: r["rps"])[len(runs) // 2]

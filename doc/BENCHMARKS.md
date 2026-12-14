@@ -4060,3 +4060,46 @@ the existing payload cells on this binary, within the ranges of the stdin
 pipe entry above. INFERENCE: the gain grows with file size and with the
 cost of reading the file in PHP; for files of a few KiB it is small, and a
 static location remains cheaper still where no application check is needed.
+
+## PHP worker request headers encoded in place (Linux, 2026-12-14)
+
+Raw: [`linux_request_headers_ab_20261214.jsonl`](../benchmarks/results/linux_request_headers_ab_20261214.jsonl).
+Same host and client as the entries above (4 vCPU Xeon, oha 1.17.0, PHP
+8.3.6 NTS CLI), release builds. Base is `dev-linux` at `753953d`;
+`borrowed_headers` moves the request's method, target and `HeaderMap` into
+the worker request and encodes them into the frame in place, instead of
+copying each header name and value into its own `Vec` first.
+`linux_http.py --runs 5 php php_browser`, binaries interleaved A B B A A B,
+medians. `php_browser` is new in this change: the same `/hello` with the
+thirteen headers (about 800 bytes) a desktop browser sends for a page.
+Every response as expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p99 ms | Hamster µs | PHP µs |
+|---|---|---|---:|---:|---:|
+| php_hello W1 C1 | base | 12,328 / **12,855** / 13,117 | 0.123 | 38.5 | 20.5 |
+| | borrowed_headers | 12,447 / **12,997** / 13,375 | 0.122 | 35.5 | 20.5 |
+| php_json W1 C1 | base | 11,996 / **12,191** / 12,427 | 0.135 | 38.5 | 21.5 |
+| | borrowed_headers | 12,020 / **12,316** / 12,905 | 0.138 | 38.0 | 21.0 |
+| php_echo 12 B W1 C1 | base | 10,356 / **10,854** / 11,028 | 0.138 | 61.5 | 23.5 |
+| | borrowed_headers | 10,328 / **10,705** / 11,129 | 0.138 | 61.5 | 23.5 |
+| php_hello W4 C4 | base | 33,877 / **36,605** / 37,771 | 0.222 | 37.0 | 17.6 |
+| | borrowed_headers | 37,073 / **38,267** / 39,294 | 0.206 | 34.8 | 16.6 |
+| php_hello W4 C32 | base | 61,844 / **62,345** / 62,781 | 0.894 | 28.4 | 14.0 |
+| | borrowed_headers | 59,376 / **63,381** / 67,292 | 0.781 | 26.8 | 14.0 |
+| php_hello browser W1 C1 | base | 10,716 / **11,194** / 11,756 | 0.136 | 40.0 | 25.5 |
+| | borrowed_headers | 10,723 / **11,793** / 11,957 | 0.133 | 39.0 | 24.0 |
+| php_hello browser W4 C32 | base | 49,600 / **50,461** / 51,876 | 1.034 | 35.2 | 17.6 |
+| | borrowed_headers | 50,420 / **55,005** / 56,067 | 1.090 | 31.2 | 17.0 |
+
+FACT: with browser headers at four workers and 32 connections the median
+rose 9% and Hamster CPU per request fell 11% (35.2 to 31.2 µs); the ranges
+touch (base max 51,876, candidate min 50,420). FACT: the oha-header cells
+moved between -1.4% and +4.5% with overlapping ranges. FACT: callgrind on
+the base at W4 C8 counted 25 allocations per `/hello` request with oha's four
+headers, 8 of them the per-header copies, and about 36,000 instructions per
+request in the server's user space. FACT: `strace -c` over 30,000 requests
+counted one each of `recvfrom`, `write` (pipe), `read` (pipe), `writev`
+(socket) and `wait4` per request, and 0.43 `futex`. INFERENCE: the
+remaining per-request system calls are the minimum for one pipe round trip
+plus the `wait4` that proves a worker had not exited before its request was
+written, which the never-retry rule depends on; it was kept.
