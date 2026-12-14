@@ -227,6 +227,10 @@ def main():
     parser.add_argument("--bin", action="append", dest="bins")
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--php", default=f"{REPO}/php/8.5/php")
+    # A binary that predates a cell's feature cannot start its configuration
+    # (unknown keys are refused), so an A/B against it skips that cell.
+    parser.add_argument("--skip", action="append", default=[],
+                        help="skip cells whose name contains this text")
     args = parser.parse_args()
     bins = [os.path.abspath(b) for b in (args.bins or [f"{REPO}/target/release/hamster-wheel"])]
     groups = list(PLAN) if "all" in args.groups else args.groups
@@ -235,6 +239,8 @@ def main():
         root, body, configs = prepare(directory, os.path.abspath(args.php))
         for group in groups:
             for cell in PLAN[group]:
+                if any(text in cell[0] for text in args.skip):
+                    continue
                 rows = {b: [] for b in bins}
                 for index in range(args.runs * len(bins)):
                     binary = bins[(index + index // len(bins)) % len(bins)]
