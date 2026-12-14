@@ -223,6 +223,10 @@ mod protocol {
         let serving = generations.current().generation();
         match generations.reload().await {
             Ok(published) => {
+                log_info!(
+                    "Configuration reload published generation {} (was {serving})",
+                    published.generation()
+                );
                 lifecycle!(
                     crate::access_log::event::RELOAD_PUBLISHED,
                     "generation" = published.generation(),
@@ -235,6 +239,9 @@ mod protocol {
                 ))
             }
             Err(error) => {
+                log_error!(
+                    "Configuration reload refused; generation {serving} still serving: {error}"
+                );
                 lifecycle!(
                     crate::access_log::event::RELOAD_REFUSED,
                     "reason" = error.to_string(),

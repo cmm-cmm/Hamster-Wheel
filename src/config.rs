@@ -3303,7 +3303,7 @@ mod tests {
         let mut keys = std::collections::BTreeSet::new();
         collect(&value, "", &mut keys);
 
-        let source = include_str!("config.rs");
+        let source = include_str!("config.rs").replace("\r\n", "\n");
         let mut missing = Vec::new();
         let mut structs = 0;
         for (name, prefix) in TABLES {

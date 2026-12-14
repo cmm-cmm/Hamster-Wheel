@@ -1,10 +1,12 @@
-#![cfg(unix)]
 //! `[server.log]` and `[server.request_id]` in a real server process.
 //!
 //! What an operator deploys with: the server's own lines in a file, at a
 //! level, as JSON; one identifier per request in the response, the access
 //! record and the request an upstream receives; and a reload that may change
 //! the level but not where or how the log is written.
+
+#[cfg(windows)]
+mod common;
 
 use std::{
     fs,
@@ -20,10 +22,17 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-struct Scratch(PathBuf);
+struct Scratch {
+    directory: PathBuf,
+    #[cfg(windows)]
+    control_name: String,
+}
 
 impl Scratch {
     fn new(tag: &str) -> Self {
+        #[cfg(windows)]
+        common::end_children_with_this_process();
+
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -33,30 +42,42 @@ impl Scratch {
             .join(format!("{tag}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(directory.join("public")).unwrap();
         fs::write(directory.join("public/index.html"), "index").unwrap();
-        Self(directory)
+        Self {
+            directory,
+            #[cfg(windows)]
+            control_name: format!(
+                "srvlog-{tag}-{}-{}",
+                std::process::id(),
+                stamp % 1_000_000_000
+            ),
+        }
     }
 
     fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.directory.join(name)
+    }
+
+    fn config(&self, log: &str, request_id: &str, locations: &str) -> String {
+        #[cfg(windows)]
+        let control_section = format!("[server.control]\nname = \"{}\"\n\n", self.control_name);
+        #[cfg(not(windows))]
+        let control_section = "";
+        format!(
+            "[server]\nlisten = \"127.0.0.1:0\"\n\n{control_section}[server.log]\n{log}\n\n\
+             [server.request_id]\n{request_id}\n\n\
+             [server.access_log]\npath = \"access.jsonl\"\n\n\
+             [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n{locations}\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"static\"\nroot = \"public\"\n"
+        )
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
-}
-
-fn config(log: &str, request_id: &str, locations: &str) -> String {
-    format!(
-        "[server]\nlisten = \"127.0.0.1:0\"\n\n[server.log]\n{log}\n\n\
-         [server.request_id]\n{request_id}\n\n\
-         [server.access_log]\npath = \"access.jsonl\"\n\n\
-         [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n{locations}\
-         [[hosts.locations]]\npath = \"/\"\nhandler = \"static\"\nroot = \"public\"\n"
-    )
 }
 
 /// Starts the binary and reads its listening address from the server log
@@ -91,6 +112,7 @@ async fn start(config: &Path, log: &Path) -> (Child, String) {
     (child, address)
 }
 
+#[cfg(unix)]
 fn signal(child: &Child, name: &str) {
     let pid = child.id().expect("the server is running");
     let status = std::process::Command::new("kill")
@@ -101,11 +123,43 @@ fn signal(child: &Child, name: &str) {
     assert!(status.success(), "kill -{name} {pid}");
 }
 
-async fn stop(mut child: Child) {
-    signal(&child, "TERM");
+async fn trigger_reload(child: &Child, scratch: &Scratch) {
+    #[cfg(unix)]
+    {
+        let _ = scratch;
+        signal(child, "USR1");
+    }
+    #[cfg(windows)]
+    {
+        let _ = child;
+        let _ = hamster_wheel::control::request(
+            &scratch.control_name,
+            hamster_wheel::control::Command::Reload,
+        )
+        .await
+        .expect("control reload should reach the server");
+    }
+}
+
+async fn stop(mut child: Child, scratch: &Scratch) {
+    #[cfg(unix)]
+    {
+        let _ = scratch;
+        signal(&child, "TERM");
+    }
+    #[cfg(windows)]
+    {
+        let answer = hamster_wheel::control::request(
+            &scratch.control_name,
+            hamster_wheel::control::Command::Stop,
+        )
+        .await
+        .expect("control stop should reach the server");
+        assert!(answer.starts_with("OK\n"), "{answer}");
+    }
     let status = timeout(Duration::from_secs(15), child.wait())
         .await
-        .expect("SIGTERM should end the process")
+        .expect("graceful stop should end the process")
         .unwrap();
     assert!(status.success(), "{status}");
 }
@@ -157,7 +211,7 @@ async fn json_lines_at_a_level_that_a_reload_may_change() {
     let path = scratch.file("hamster.toml");
     let log = scratch.file("server.log");
     let settings = |level: &str| {
-        config(
+        scratch.config(
             &format!("level = \"{level}\"\nformat = \"json\"\npath = \"server.log\""),
             "",
             "",
@@ -183,7 +237,7 @@ async fn json_lines_at_a_level_that_a_reload_may_change() {
 
     // Down to warn: the reload's own info line is no longer written.
     fs::write(&path, settings("warn")).unwrap();
-    signal(&child, "USR1");
+    trigger_reload(&child, &scratch).await;
     sleep(Duration::from_millis(500)).await;
     assert!(
         request(
@@ -203,21 +257,21 @@ async fn json_lines_at_a_level_that_a_reload_may_change() {
 
     // Back to info: this reload's line is written.
     fs::write(&path, settings("info")).unwrap();
-    signal(&child, "USR1");
+    trigger_reload(&child, &scratch).await;
     let after = wait_for(&log, "reload published generation 3").await;
     assert!(!after.iter().any(|line| line.contains("generation 2 (was")));
 
     // The format is what a log shipper parses: a reload may not change it.
     fs::write(
         &path,
-        config(
+        scratch.config(
             "level = \"info\"\nformat = \"text\"\npath = \"server.log\"",
             "",
             "",
         ),
     )
     .unwrap();
-    signal(&child, "USR1");
+    trigger_reload(&child, &scratch).await;
     let refused = wait_for(&log, "reload refused").await;
     assert!(
         refused
@@ -226,7 +280,7 @@ async fn json_lines_at_a_level_that_a_reload_may_change() {
                 && line.contains("server.log (other than level) changed")),
         "{refused:#?}"
     );
-    stop(child).await;
+    stop(child, &scratch).await;
 }
 
 /// Answers one proxied request with the request head it received.
@@ -276,7 +330,11 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     );
     let path = scratch.file("hamster.toml");
     let log = scratch.file("server.log");
-    fs::write(&path, config("path = \"server.log\"", "", &locations)).unwrap();
+    fs::write(
+        &path,
+        scratch.config("path = \"server.log\"", "", &locations),
+    )
+    .unwrap();
     let (child, address) = start(&path, &log).await;
 
     // A client's own value is replaced by default.
@@ -312,14 +370,14 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     // Trusted, a well-formed client value is kept and passed on.
     fs::write(
         &path,
-        config(
+        scratch.config(
             "path = \"server.log\"",
             "trust_incoming = true\nresponse_header = false",
             &locations,
         ),
     )
     .unwrap();
-    signal(&child, "USR1");
+    trigger_reload(&child, &scratch).await;
     wait_for(&log, "reload published").await;
     let answer = request(
         &address,
@@ -330,7 +388,7 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     let body = answer.split("\r\n\r\n").nth(1).unwrap();
     assert_eq!(header(body, "x-request-id"), Some("lb-7f3a"), "{body}");
 
-    stop(child).await;
+    stop(child, &scratch).await;
     upstream_task.abort();
 }
 
@@ -341,7 +399,7 @@ async fn text_lines_are_stamped_and_rotate_at_their_bound() {
     let log = scratch.file("server.log");
     fs::write(
         &path,
-        config(
+        scratch.config(
             "level = \"debug\"\npath = \"server.log\"\nrotate_bytes = 4096\nkeep = 2",
             "",
             "",
@@ -363,7 +421,7 @@ async fn text_lines_are_stamped_and_rotate_at_their_bound() {
     // Each reload writes a line; enough of them cross the bound twice.
     timeout(Duration::from_secs(30), async {
         while !scratch.file("server.log.2").exists() {
-            signal(&child, "USR1");
+            trigger_reload(&child, &scratch).await;
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -379,5 +437,5 @@ async fn text_lines_are_stamped_and_rotate_at_their_bound() {
         .await
         .ends_with("index")
     );
-    stop(child).await;
+    stop(child, &scratch).await;
 }

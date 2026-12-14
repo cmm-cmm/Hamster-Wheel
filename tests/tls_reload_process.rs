@@ -254,13 +254,17 @@ async fn ctrl_break_reloads_a_real_server_process_and_rolls_back_on_error() {
 
     let mut roots = RootCertStore::empty();
     roots.add(issuer.der().clone()).unwrap();
-    let client = ClientConfig::builder_with_provider(Arc::new(
+    let mut client = ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
+    // Session resumption is enabled by default and deliberately survives
+    // ordinary certificate reloads, so a resumed handshake reports the cached
+    // certificate from before the reload instead of asking for the new one.
+    client.resumption = rustls::client::Resumption::disabled();
     let connector = TlsConnector::from(Arc::new(client));
     let mut old_connection = connect(&connector, address).await;
     assert_eq!(
@@ -395,13 +399,17 @@ async fn ctrl_break_reloads_after_stdout_is_closed() {
 
     let mut roots = RootCertStore::empty();
     roots.add(issuer.der().clone()).unwrap();
-    let client = ClientConfig::builder_with_provider(Arc::new(
+    let mut client = ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
+    // Session resumption is enabled by default and deliberately survives
+    // ordinary certificate reloads, so a resumed handshake reports the cached
+    // certificate from before the reload instead of asking for the new one.
+    client.resumption = rustls::client::Resumption::disabled();
     let connector = TlsConnector::from(Arc::new(client));
 
     std::fs::copy(&new.cert, &old.cert).unwrap();

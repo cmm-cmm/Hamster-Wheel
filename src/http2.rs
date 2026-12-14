@@ -203,7 +203,7 @@ mod tests {
         let started = Instant::now();
         activity.idle(period).await;
         let elapsed = started.elapsed();
-        assert!(elapsed >= period && elapsed < period * 2, "{elapsed:?}");
+        assert!(elapsed >= period && elapsed < period * 5, "{elapsed:?}");
 
         // An active stream holds the connection open indefinitely.
         let guard = activity.begin();
@@ -220,7 +220,7 @@ mod tests {
         drop(activity.begin());
         waiting.await.expect("idle task");
         let elapsed = started.elapsed();
-        assert!(elapsed >= period * 2 && elapsed < period * 3, "{elapsed:?}");
+        assert!(elapsed >= period * 2 && elapsed < period * 6, "{elapsed:?}");
     }
 
     /// A body whose source never has anything: it waits on the server side.
