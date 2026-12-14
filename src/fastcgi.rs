@@ -1163,6 +1163,7 @@ async fn serve_target(
                     length,
                     modified,
                     encoding: None,
+                    inline: false,
                 },
             )
         }

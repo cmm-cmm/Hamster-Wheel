@@ -26,10 +26,11 @@ use crate::{
 };
 
 const INDEX_FILE: &str = "index.html";
-/// A GET for a file of at most this many bytes reads it in the blocking task
-/// that opened and validated it, instead of streaming it through a later read
-/// on the blocking pool. One request then costs one blocking-pool round trip,
-/// and the memory it holds is bounded by this size.
+/// A GET for a file of at most this many bytes reads it in the step that
+/// opened and validated it, instead of streaming it through later reads. One
+/// request then costs at most one blocking-pool round trip, and the memory it
+/// holds is bounded by this size. A larger file streams, in reads on the
+/// thread [`StaticIo`] chose.
 const SMALL_FILE: u64 = 64 * 1_024;
 
 /// Where a static request opens, validates and (for a small GET) reads its
@@ -186,6 +187,9 @@ pub(crate) struct ResolvedFile {
     /// Set when the content is a precompressed sidecar; `path` is then still
     /// the file the request named, which decides the media type.
     pub(crate) encoding: Option<Encoding>,
+    /// Set when the location's [`StaticIo`] runs inline: an opened handle is
+    /// then streamed by reads on the connection's thread as well.
+    pub(crate) inline: bool,
 }
 
 /// A precompressed sidecar found next to the requested file, not yet served:
@@ -310,9 +314,7 @@ fn representation_response(
             } else {
                 match file.content {
                     FileContent::Read(bytes) => ResponseBody::buffered(bytes),
-                    FileContent::Open(handle) => {
-                        ResponseBody::file(tokio::fs::File::from_std(handle), file.length)
-                    }
+                    FileContent::Open(handle) => streamed(handle, file.length, file.inline),
                 }
             };
             let mut response = file_response(&file.path, body, file.length);
@@ -343,7 +345,7 @@ fn representation_response(
             if let Err(error) = handle.seek(SeekFrom::Start(first)) {
                 return error_response(FileError::Io(error));
             }
-            ResponseBody::file(tokio::fs::File::from_std(handle), length)
+            streamed(handle, length, file.inline)
         }
     };
     let mut response = file_response(&file.path, body, length);
@@ -355,6 +357,15 @@ fn representation_response(
     insert_validators(&mut response, &validators);
     insert_encoding(&mut response, file.encoding);
     response
+}
+
+/// The body that streams an opened handle, on the thread [`StaticIo`] chose.
+fn streamed(handle: std::fs::File, length: u64, inline: bool) -> ResponseBody {
+    if inline {
+        ResponseBody::file_inline(handle, length)
+    } else {
+        ResponseBody::file(tokio::fs::File::from_std(handle), length)
+    }
 }
 
 fn insert_encoding(response: &mut Response<ResponseBody>, encoding: Option<Encoding>) {
@@ -410,7 +421,13 @@ async fn resolve_file(
 ) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let relative = relative_request_path(uri_path)?;
     if inline {
-        return open_and_read(document_root, relative, read_small, candidates);
+        let (mut file, mut sidecar) =
+            open_and_read(document_root, relative, read_small, candidates)?;
+        file.inline = true;
+        if let Some(sidecar) = sidecar.as_mut() {
+            sidecar.file.inline = true;
+        }
+        return Ok((file, sidecar));
     }
     let document_root = document_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -502,6 +519,7 @@ fn loaded(
             length,
             modified,
             encoding,
+            inline: false,
         });
     }
     Ok(ResolvedFile {
@@ -510,6 +528,7 @@ fn loaded(
         length,
         modified,
         encoding,
+        inline: false,
     })
 }
 

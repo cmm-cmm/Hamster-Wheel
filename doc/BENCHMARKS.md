@@ -3896,3 +3896,70 @@ clean Windows machines.
 FACT: `+crt-static` is statistically indistinguishable from the dynamic CRT
 build across all three cells, so the Windows release ZIP uses `+crt-static`
 to ship a self-contained executable.
+
+## Large, cold and 1 MiB bodies; large files read inline (Linux, 2026-12-14)
+
+Raw: [`linux_io_ab_20261214.jsonl`](../benchmarks/results/linux_io_ab_20261214.jsonl).
+Host: cloud container, 4 vCPU, Linux 6.18, ext4 on a virtio disk, rustc
+1.97.0, oha 1.17.0 on the same host, PHP 8.3.6 NTS CLI for the worker cells.
+`benchmarks/linux_io.py --runs 3 --bin base --bin candidate`: A B B A A B per
+cell, fresh server per run, median of three. Base is `dev` at `85910fc`;
+candidate streams a file larger than 64 KiB with reads on the connection
+thread when the location's `static_io` runs inline (`auto` on this ext4 root),
+instead of one blocking-pool hand-off, a 128 KiB zero fill and a copy out of
+Tokio's file buffer per 128 KiB. Every response 200, no transport errors.
+CPU is Hamster's own, per request.
+
+| Cell | Base RPS min / **median** / max | Candidate RPS min / **median** / max | p99 ms B / C | CPU µs B / C | RSS MiB B / C |
+|---|---|---|---|---|---|
+| static 64 KiB C1 | 18,277 / **18,468** / 19,096 | 18,698 / **18,950** / 19,095 | 0.09 / 0.08 | 31 / 32 | 8.3 / 8.2 |
+| static 64 KiB C32 | 91,213 / **92,527** / 94,053 | 93,434 / **93,623** / 93,919 | 1.22 / 1.15 | 25 / 25 | 9.6 / 9.1 |
+| static 65 KiB C1 | 11,535 / **11,789** / 12,021 | 17,734 / **18,518** / 19,325 | 0.13 / 0.08 | 81 / 31 | 8.4 / 8.2 |
+| static 65 KiB C32 | 38,083 / **38,149** / 38,561 | 86,248 / **88,910** / 92,190 | 1.75 / 1.13 | 72 / 24 | 13.6 / 9.4 |
+| static 1 MiB C1 | 1,454 / **1,667** / 1,713 | 2,471 / **2,477** / 2,533 | 0.95 / 0.61 | 594 / 380 | 8.9 / 8.6 |
+| static 1 MiB C32 | 4,672 / **4,757** / 4,774 | 8,610 / **8,998** / 9,001 | 11.71 / 8.78 | 581 / 264 | 19.0 / 9.6 |
+
+FACT: below 64 KiB nothing changed (the file is read whole when it is
+opened). Above it, the base paid one blocking-pool round trip per 128 KiB:
+a 65 KiB file cost 2.9x the CPU of a 64 KiB one and served 2.4x fewer
+requests at C32. The candidate removes that step: 65 KiB now costs what
+64 KiB does, and 1 MiB serves 1.5x (C1) and 1.9x (C32) the requests with
+36% (C1) and 55% (C32) less CPU. FACT: memory stays bounded by the HTTP/1 write buffer, not the
+file: 64 connections each asking for a 256 MiB file and reading nothing held
+the server at 16 MiB RSS inline and 28 MiB on the blocking pool (6 MiB idle).
+
+**Cold files.** 65,536 files of 16 KiB, each evicted with
+`posix_fadvise(DONTNEED)` before the run and each requested once in a shuffled
+order; "mixed" adds a second client on a cached 22-byte file at C4 for as
+long as the cold load lasts. These files take the small-file path, so base and
+candidate are the same code here; the interesting axis is `static_io`.
+
+| Cell (base / candidate medians) | RPS | p99 ms | CPU µs | Cached client RPS, p99 ms, max ms |
+|---|---|---|---|---|
+| cold 16 KiB C16, inline | 56,168 / 56,254 | 0.61 / 0.60 | 37 / 36 | |
+| cold 16 KiB C16, blocking_pool | 48,239 / 47,945 | 0.89 / 0.92 | 52 / 52 | |
+| hot 16 KiB C16, inline | 99,025 / 98,580 | 0.51 / 0.57 | 24 / 25 | |
+| hot 16 KiB C16, blocking_pool | 58,677 / 57,333 | 0.74 / 0.75 | 42 / 43 | |
+| cached 22 B C4 alone | 62,264 / 62,118 | 0.14 / 0.14 | 24 / 24 | |
+| mixed, inline | 50,796 / 50,542 | 0.65 / 0.64 | 43 / 43 | 29,059 / 28,780; 0.53 / 0.53; 4.2 / 5.0 |
+| mixed, blocking_pool | 39,077 / 38,185 | 1.03 / 1.08 | 66 / 68 | 18,287 / 18,430; 0.80 / 0.84; 4.2 / 5.6 |
+
+FACT: the eviction worked (a cold read cost 12 µs more CPU and 57% of the
+throughput of a cached one), and on this disk inline stayed ahead of the
+blocking pool cold as well, including for the cached client beside the cold
+load. LIMIT: a cold read here is a virtio request answered from the host's
+cache, tens of microseconds. A spinning disk or a throttled volume was not
+measured; that is the case `blocking_pool` exists for.
+
+**PHP worker, 1 MiB bodies (control, four workers, C16).** POST to `/hello`
+(request body only) 2,208 / 2,266 RPS, Hamster 603 / 587 µs, PHP 620 / 587
+µs; GET `/big?bytes=1048576` (response only) 2,875 / 2,824 RPS, Hamster 593 /
+617 µs, PHP 397 / 400 µs; POST to `/large` (both) 1,363 / 1,336 RPS, Hamster
+1,067 / 1,103 µs, PHP 850 / 877 µs. Unchanged, as expected. `strace -c -f`
+on the server over 500 requests at C4 (FACT): a 1 MiB request body went to
+the worker in about 19 `write` calls of about 55 KiB, each waiting for PHP to
+drain a 64 KiB pipe, with 1,930 `futex` calls; a 1 MiB response came back in
+about 6 `read` calls and left in one `writev` of 323 µs. INFERENCE: the
+request direction is bound by the pipe's 64 KiB capacity and the wake-ups it
+forces; `F_SETPIPE_SZ` on the worker's stdin is the next experiment, not done
+here.
