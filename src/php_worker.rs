@@ -1592,6 +1592,12 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
     }
     command.env(MAX_RESPONSE_SIZE_ENV, config.max_response_size.to_string());
+    // systemd's notification variables describe Hamster, not its workers
+    // (`crate::sd_notify`). Removed after the configured `env`, so a pool
+    // cannot hand them back to PHP either.
+    for name in crate::sd_notify::ENVIRONMENT {
+        command.env_remove(name);
+    }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     // Linux has no Job Object. Without this a worker in the middle of a
@@ -4299,6 +4305,23 @@ mod tests {
             executable: root.join(PHP_RELATIVE_PATH),
             script: root.join("fixtures/php-worker").join(script),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn workers_never_inherit_the_systemd_notification_socket() {
+        let mut config = worker_config("worker.php");
+        // Even a pool that names the variables cannot pass them on.
+        config
+            .env
+            .insert("NOTIFY_SOCKET".to_owned(), "/run/systemd/notify".to_owned());
+        let command = worker_command(&config);
+        let envs: Vec<_> = command.as_std().get_envs().collect();
+        for name in crate::sd_notify::ENVIRONMENT {
+            assert!(
+                envs.contains(&(std::ffi::OsStr::new(name), None)),
+                "{name} must be removed from the worker environment"
+            );
         }
     }
 

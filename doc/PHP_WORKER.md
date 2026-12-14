@@ -391,6 +391,11 @@ what application it serves without the server needing to know what kind of
 application that is, which is what keeps framework-specific logic out of Rust
 entirely; see `doc/LARAVEL_WORKER_0_4.md`.
 
+systemd's notification variables (`NOTIFY_SOCKET`, `WATCHDOG_USEC`,
+`WATCHDOG_PID`) describe Hamster, not its workers, and are removed from every
+worker's environment after `php.env` is applied (`doc/LINUX_PACKAGING.md`,
+"systemd notifications").
+
 Because standard output is the frame stream, a worker script owns the whole of
 it. PHP's own diagnostics must be redirected to standard error before anything
 is loaded: PHP 8.5 emits deprecation notices for ordinary application code, and

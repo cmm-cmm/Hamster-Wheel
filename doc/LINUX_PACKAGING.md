@@ -118,7 +118,8 @@ and it was not tried.
 
 | Setting | Why |
 |---|---|
-| `Type=exec` | Hamster does not speak `sd_notify`; `exec` reports a binary that cannot start as a failed start |
+| `Type=notify`, `NotifyAccess=main` | Hamster sends `READY=1` once every listener is bound and every PHP worker pool has started (`src/sd_notify.rs`), so `systemctl start` returns when the server serves and a pool that cannot boot fails the start. Only the main process may notify; workers never see `NOTIFY_SOCKET` |
+| `#WatchdogSec=30` (commented) | when enabled, Hamster pings at half the interval and systemd restarts a server whose runtime stopped scheduling work |
 | `User=hamster-wheel` | the server and its PHP workers run unprivileged |
 | `ExecStartPre=... --validate` | a configuration that does not compile fails the start, with its error in the journal |
 | `ExecReload=/bin/kill -USR1 $MAINPID` | `systemctl reload` publishes an edited configuration (`doc/CONFIG_RELOAD_0_8.md`) |
@@ -282,6 +283,52 @@ used the `.deb` built from this tree.
     from the `mirror.gcr.io` mirror. This host's network goes through an
     intercepting proxy, so the build stage ran from a copy of the context with
     the proxy's CA added; that copy is not in the repository.
+
+## systemd notifications (14/12/2026)
+
+Hamster speaks `sd_notify` on Linux; the idea came from RoadRunner's
+`internal/sdnotify` (`doc/research/ROADRUNNER_COMPARISON_20261214.md`).
+
+| Message | When |
+|---|---|
+| `READY=1`, `MAINPID`, `STATUS=Serving configuration generation N` | every listener bound, every worker pool started, the admin listener answering |
+| `RELOADING=1`, `MONOTONIC_USEC` | a SIGUSR1 configuration reload starts |
+| `READY=1`, `STATUS` | the reload is over, published or refused; `STATUS` says which generation serves |
+| `STOPPING=1` | the graceful drain starts |
+| `WATCHDOG=1` | every `WATCHDOG_USEC / 2` when systemd sets `WATCHDOG_USEC` for this process |
+
+`NOTIFY_SOCKET` may be a path or an abstract name (`@name`). Without it,
+and on every other platform, nothing is sent. A failed send is logged once
+and never stops the server. `NOTIFY_SOCKET`, `WATCHDOG_USEC` and
+`WATCHDOG_PID` are removed from every PHP worker's environment, even when
+a pool's `env` names them.
+
+The unit keeps `ExecReload=/bin/kill -USR1 $MAINPID` and `Type=notify`
+rather than `Type=notify-reload`, which needs systemd 253 and Debian 12 has
+252. On systemd 253 or later, a drop-in with `Type=notify-reload` and
+`ReloadSignal=SIGUSR1` (and no `ExecReload`) makes `systemctl reload` wait
+until the reload is over; Hamster already sends what that mode needs. That
+combination was not run.
+
+Verified in the same kind of container as below (`ubuntu:24.04`, systemd
+255, PHP 8.3.6 CLI), with the `.deb` built from this tree and a two-worker
+pool whose script sleeps 3 s before READY. The `Type=exec` rows used the
+previous unit through a drop-in:
+
+| Check | `Type=exec` (before) | `Type=notify` (now) |
+|---|---|---|
+| `systemctl start` with the 3 s pool | returned 0 after 0.06 s; `/php/hello` right after: no answer | returned 0 after 3.07 s; `/php/hello` right after: 200 |
+| `systemctl start` with a pool whose script exits 3 at boot | returned 0 | returned 1, `Result=exit-code`, the worker's stderr in the journal |
+| `StatusText` after start, after `systemctl reload` | empty | `Serving configuration generation 1`, then `2` |
+| `NOTIFY_SOCKET` in the workers' `/proc/PID/environ` | | absent from both |
+| `WatchdogSec=2` drop-in, 5 s running | | active, `NRestarts=0` |
+| main process frozen with SIGSTOP | | `Watchdog timeout (limit 2s)!`, restarted (`NRestarts=1`), new workers served 200 |
+
+`tests/sd_notify.rs` plays systemd's part in `cargo test`: it binds the
+socket (a path and an abstract name), starts the binary and checks
+`READY=1` with `MAINPID`, a watchdog ping, `RELOADING=1` with
+`MONOTONIC_USEC` and `READY=1` for generation 2 on SIGUSR1, `STOPPING=1` on
+SIGTERM and a clean exit. With the `READY=1` call removed, it fails.
 
 ## Not verified
 

@@ -26,7 +26,7 @@ that bar, plus the open items here.
 | Minimal reliable reverse proxy | met | `doc/REVERSE_PROXY_V1.md` |
 | Transactional reload and graceful drain | met | `doc/CONFIG_RELOAD_0_8.md` |
 | Structured logs, metrics, health, readiness, CLI | met | `doc/ACCESS_LOG_0_8.md`, `doc/OBSERVABILITY_0_8.md`, `doc/SERVER_LOG.md` |
-| Windows Service and Linux systemd | met on Ubuntu 24.04 in a systemd container and on Windows | `doc/WINDOWS_OPERATIONS.md`, `doc/LINUX_PACKAGING.md`; a real Linux host and other distributions are NOT VERIFIED |
+| Windows Service and Linux systemd | met on Ubuntu 24.04 in a systemd container and on Windows; since 14/12/2026 the unit is `Type=notify`, so a start waits for the worker pools and fails when one cannot boot | `doc/WINDOWS_OPERATIONS.md`, `doc/LINUX_PACKAGING.md`; a real Linux host and other distributions are NOT VERIFIED |
 | Documented compatibility and upgrade policy | **open**: today the policy is "no compatibility promised; one build for everything" | `doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Compatibility"; closing it is gate 8 below |
 
 ## Open before 1.0
