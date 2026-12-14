@@ -4004,3 +4004,32 @@ workers is 128 MiB, past the default `pipe-user-pages-soft` of 64 MiB, after
 which the kernel refuses the larger size. The client side still reads a 1 MiB
 body in about 17 `recvfrom` calls; not changed here. Prefork workers use a
 Unix socket and were not measured.
+
+## PHP worker recycle plan, memory and idle keys OFF (Linux, 2026-12-14)
+
+Raw: [`linux_recycle_ab_20261214.jsonl`](../benchmarks/results/linux_recycle_ab_20261214.jsonl).
+Same host and client as the two entries above (4 vCPU Xeon, oha 1.17.0, PHP
+8.3.6 NTS CLI), release builds. Base is `dev` at `d06836b`; `cand` replaces
+the per-generation recycle check with `RecyclePlan` (adds
+`max_worker_memory` and `max_idle_time`, both OFF here, as in the benchmark
+configs). `linux_http.py --runs 3 php`, binaries interleaved A B B A A B,
+medians. Every response as expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | Hamster µs | PHP µs |
+|---|---|---|---:|---:|
+| php_hello W1 C1 | base | 12,965 / **13,006** / 13,064 | 36.0 | 20.5 |
+| | cand | 12,682 / **12,769** / 13,136 | 37.0 | 20.5 |
+| php_json W1 C1 | base | 12,159 / **12,674** / 13,013 | 37.5 | 21.0 |
+| | cand | 12,525 / **12,577** / 13,269 | 37.5 | 20.5 |
+| php_echo 12 B W1 C1 | base | 10,802 / **11,216** / 11,550 | 61.0 | 21.5 |
+| | cand | 11,082 / **11,114** / 11,125 | 62.0 | 21.5 |
+| php_hello W4 C4 | base | 36,766 / **38,567** / 40,412 | 35.2 | 16.4 |
+| | cand | 37,926 / **39,061** / 39,475 | 35.0 | 16.2 |
+| php_hello W4 C32 | base | 59,451 / **62,718** / 65,426 | 27.4 | 13.6 |
+| | cand | 60,235 / **60,847** / 65,132 | 28.0 | 14.4 |
+
+FACT: every cell's ranges overlap; medians moved between -3.0% and +1.3%
+with no consistent direction, and Hamster CPU per request is within 1 µs.
+INFERENCE: no measurable cost with the new keys OFF. With
+`max_worker_memory` on, the added work is one `/proc/<pid>/status` read per
+worker at most once a second, not per request; it was not benchmarked.

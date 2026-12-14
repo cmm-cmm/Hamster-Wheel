@@ -296,6 +296,10 @@ const MAX_THREADS: usize = 1024;
 /// response that fits in one, and at most 4 GiB.
 const MIN_PHP_MAX_RESPONSE_SIZE: u64 = crate::php_protocol::MAX_FRAME_LEN as u64;
 const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// A PHP CLI worker at rest is already tens of MiB; below this a limit would
+/// replace every worker after every request.
+const MIN_WORKER_MEMORY: u64 = 16 * 1024 * 1024;
+const MAX_WORKER_MEMORY: u64 = 1024 * 1024 * 1024 * 1024;
 
 const fn default_tls_http2() -> bool {
     true
@@ -420,6 +424,12 @@ struct RawPhpWorker {
     startup_timeout: Option<u64>,
     max_requests: Option<u64>,
     max_worker_age: Option<u64>,
+    /// Resident memory, in bytes, past which a worker is replaced after the
+    /// request that took it there. Linux and Windows only.
+    max_worker_memory: Option<u64>,
+    /// Seconds a worker that has served a request may stay idle before it is
+    /// replaced.
+    max_idle_time: Option<u64>,
     /// Extra environment for the worker process. The server never interprets
     /// these; they let a worker script be told where its application lives
     /// without the server needing to know what kind of application it is.
@@ -1201,6 +1211,8 @@ enum ValidatedHandler {
         startup_timeout: Duration,
         max_requests: Option<u64>,
         max_worker_age: Option<Duration>,
+        max_worker_memory: Option<u64>,
+        max_idle_time: Option<Duration>,
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
@@ -1669,6 +1681,23 @@ pub(crate) fn validate_raw(
                             "{context}.php.max_worker_age must be at least 1 second when configured"
                         )));
                     }
+                    if let Some(bytes) = php.max_worker_memory {
+                        if !cfg!(any(target_os = "linux", windows)) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory is supported only on Linux and Windows"
+                            )));
+                        }
+                        if !(MIN_WORKER_MEMORY..=MAX_WORKER_MEMORY).contains(&bytes) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory must be between {MIN_WORKER_MEMORY} and {MAX_WORKER_MEMORY} bytes"
+                            )));
+                        }
+                    }
+                    if php.max_idle_time == Some(0) {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.max_idle_time must be at least 1 second when configured"
+                        )));
+                    }
                     for name in php.env.keys() {
                         if name.is_empty() {
                             return Err(ConfigError::Validation(format!(
@@ -1763,6 +1792,8 @@ pub(crate) fn validate_raw(
                         startup_timeout,
                         max_requests: php.max_requests,
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
+                        max_worker_memory: php.max_worker_memory,
+                        max_idle_time: php.max_idle_time.map(Duration::from_secs),
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
@@ -2546,6 +2577,8 @@ pub(crate) fn compile_validated_from(
                     startup_timeout,
                     max_requests,
                     max_worker_age,
+                    max_worker_memory,
+                    max_idle_time,
                     env,
                     respond_before_cleanup,
                     max_response_size,
@@ -2572,7 +2605,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2604,6 +2637,8 @@ pub(crate) fn compile_validated_from(
                             startup_timeout,
                             max_requests,
                             max_worker_age,
+                            max_worker_memory,
+                            max_idle_time,
                             body_budget: Arc::clone(&body_budget),
                         })),
                     };

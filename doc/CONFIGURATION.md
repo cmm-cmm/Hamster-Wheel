@@ -158,6 +158,10 @@ startup_timeout = 30
 # Optional lifecycle policies; omitted means OFF.
 max_requests = 10000
 max_worker_age = 3600
+# Recycle a worker whose resident memory passes this many bytes (Linux and
+# Windows), or that has been idle this many seconds after serving.
+max_worker_memory = 268435456
+max_idle_time = 900
 # Send the response before the worker's per-request cleanup. OFF by default;
 # needs a worker script that supports it. See doc/PHP_WORKER.md.
 respond_before_cleanup = false
@@ -896,7 +900,16 @@ requires `root`; a PHP worker location requires `php.executable` and
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at
-least 1. Both default OFF. `respond_before_cleanup` is a boolean, default
+least 1. Both default OFF. `max_worker_memory` is an optional resident-memory
+ceiling in bytes, 16 MiB to 1 TiB, accepted on Linux and Windows only (it is
+read from `/proc/<pid>/status` `VmRSS` or the process working set, and no
+other platform has a reader, so it is refused there rather than never firing).
+It is checked after a request, at most once a second; a worker above it
+finishes that request and is replaced. `max_idle_time` is an optional number of
+seconds, at least 1: a worker that has served and then received nothing for
+that long is replaced; one that has never served is not. Both default OFF and
+share the one-at-a-time recycle slot with `max_requests` and `max_worker_age`
+(`doc/PHP_WORKER.md`, "Recycling"). `respond_before_cleanup` is a boolean, default
 false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
 meanwhile may already be written to its pipe, and gets `502` if that cleanup

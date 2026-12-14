@@ -4909,3 +4909,138 @@ async fn the_configured_body_limit_sets_where_413_starts() {
     );
     server.stop().await;
 }
+
+fn worker_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php")
+}
+
+async fn max_worker_memory_recycles_after_growth(options: &str) {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("max_worker_memory = 67108864\n{options}"),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_worker_memory(), Some(64 * 1024 * 1024));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker under the limit keeps serving in the same generation.
+    for _ in 0..3 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    // Retaining 96 MiB in a global puts resident memory past 64 MiB; the
+    // response still completes, and the generation is replaced after it.
+    let retained = server
+        .request(&close_request("/retain?bytes=100663296"))
+        .await;
+    assert!(retained.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(
+        recycled.workers[0].spawn_reason,
+        WorkerSpawnReason::MaxMemory
+    );
+    assert_eq!(recycled.workers[0].consecutive_failures, 0);
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_forked_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("prefork = true\n").await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_recycles_only_a_worker_that_served_and_went_quiet() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 1\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_idle_time(), Some(Duration::from_secs(1)));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker that has never served is not replaced for idling: a fresh
+    // generation would only be as cold as the one it replaces.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(recycled.workers[0].spawn_reason, WorkerSpawnReason::MaxIdle);
+
+    // Its replacement has served nothing, so it stays.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial + 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_keeps_a_busy_worker() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 2\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A request every 300 ms for three seconds: the worker is never idle for
+    // two, so it is never replaced although it outlives the idle limit.
+    for _ in 0..10 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+    server.stop().await;
+}

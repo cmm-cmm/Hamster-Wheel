@@ -129,6 +129,8 @@ const COOLDOWN_BASE: Duration = Duration::from_secs(30);
 /// operator restart after a transient host problem.
 const COOLDOWN_MAX: Duration = Duration::from_secs(300);
 const RECYCLE_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// Least time between two readings of one worker's resident memory.
+const MEMORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a pool must have no live worker before that is worth reporting.
 ///
 /// A pool briefly drops to zero live workers during any ordinary replacement,
@@ -257,6 +259,14 @@ pub struct PhpWorkerPoolConfig {
     pub startup_timeout: Duration,
     pub max_requests: Option<u64>,
     pub max_worker_age: Option<Duration>,
+    /// Resident memory, in bytes, past which a generation is replaced once the
+    /// request that took it there has finished. Soft: a request is never cut
+    /// short for it. Linux and Windows; `config` rejects it elsewhere.
+    pub max_worker_memory: Option<u64>,
+    /// How long a generation that has served a request may stay idle before
+    /// it is replaced. PHP rarely returns memory to the system, so a worker
+    /// that once served a heavy request keeps it until replaced.
+    pub max_idle_time: Option<Duration>,
     /// The process-wide request-body ceiling. Every PHP pool compiled from one
     /// configuration shares one budget, because the resource being bounded is
     /// process memory, not a pool.
@@ -281,6 +291,21 @@ pub enum WorkerSpawnReason {
     Respawn,
     MaxRequests,
     MaxAge,
+    /// The previous generation passed `max_worker_memory`.
+    MaxMemory,
+    /// The previous generation stayed idle for `max_idle_time`.
+    MaxIdle,
+}
+
+impl WorkerSpawnReason {
+    /// A planned recycle, which holds the pool's one recycle permit until the
+    /// replacement is ready, as opposed to a first start or a respawn.
+    pub fn is_planned(self) -> bool {
+        matches!(
+            self,
+            Self::MaxRequests | Self::MaxAge | Self::MaxMemory | Self::MaxIdle
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1826,6 +1851,8 @@ impl PhpWorkerPool {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         };
         let slots = (0..workers)
@@ -1886,6 +1913,14 @@ impl PhpWorkerPool {
 
     pub fn max_worker_age(&self) -> Option<Duration> {
         self.shared.config.max_worker_age
+    }
+
+    pub fn max_worker_memory(&self) -> Option<u64> {
+        self.shared.config.max_worker_memory
+    }
+
+    pub fn max_idle_time(&self) -> Option<Duration> {
+        self.shared.config.max_idle_time
     }
 
     pub fn max_response_size(&self) -> usize {
@@ -2680,10 +2715,7 @@ async fn run_worker_generation(
             .expect("started PHP generation must have a PID");
         shared.mark_ready(slot, generation, pid, spawn_reason, spawned_at);
     }
-    if matches!(
-        spawn_reason,
-        WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-    ) {
+    if spawn_reason.is_planned() {
         shared.release_recycle(slot);
     }
     let cleaning = Arc::new(AtomicBool::new(false));
@@ -2703,10 +2735,7 @@ async fn run_worker_generation(
         };
     }
 
-    let mut next_recycle_check = shared
-        .config
-        .max_worker_age
-        .map(|maximum| (spawned_at + maximum, WorkerSpawnReason::MaxAge));
+    let mut plan = RecyclePlan::new(&shared.config, spawned_at, worker.pid());
     // A job taken while the previous request cleaned up, and its request if
     // that was already written to PHP.
     let mut carried: Option<(PhpJob, Option<SentRequest>)> = None;
@@ -2714,6 +2743,7 @@ async fn run_worker_generation(
         let (job, sent) = if let Some(carried) = carried.take() {
             carried
         } else {
+            let wake = plan.next_wake();
             let command = tokio::select! {
                 command = worker_rx.recv() => command,
                 // An idle worker that dies is found now, not on the job sent
@@ -2732,12 +2762,12 @@ async fn run_worker_generation(
                     }
                 }
                 _ = async {
-                    match next_recycle_check {
-                        Some((deadline, _)) => tokio::time::sleep_until(deadline.into()).await,
+                    match wake {
+                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
                         None => pending::<()>().await,
                     }
                 } => {
-                    let Some((_, reason)) = next_recycle_check else {
+                    let Some(reason) = plan.due(Instant::now()) else {
                         continue;
                     };
                     if shared.try_acquire_recycle(slot) {
@@ -2753,7 +2783,7 @@ async fn run_worker_generation(
                         ).await;
                         return GenerationExit { slot, generation, idle_tx, outcome };
                     }
-                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
+                    plan.postpone(reason, Instant::now());
                     continue;
                 }
             };
@@ -2798,7 +2828,7 @@ async fn run_worker_generation(
                 {
                     return cleanup_failed(slot, generation, idle_tx, &shared, &error);
                 }
-                let recycle_reason = recycle_due(&shared, request_count, spawned_at);
+                let recycle_reason = plan.after_request(request_count, Instant::now());
                 if let Some(pending) = begun.pending_cleanup {
                     // The client has its response and PHP is cleaning
                     // up. Offer this generation for the next job now,
@@ -2913,7 +2943,7 @@ async fn run_worker_generation(
                             outcome,
                         };
                     }
-                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
+                    plan.postpone(reason, Instant::now());
                 }
                 shared.mark_ready_after_job(slot, generation);
                 if shared.publish_idle(&idle_tx, idle()).is_err() {
@@ -2961,27 +2991,269 @@ fn job_error(error: &PhpWorkerError, message: String) -> PoolJobError {
     }
 }
 
-/// Whether a generation that has just served `request_count` requests is due
-/// for a planned recycle.
-fn recycle_due(
-    shared: &PoolShared,
-    request_count: u64,
-    spawned_at: Instant,
-) -> Option<WorkerSpawnReason> {
-    if shared
-        .config
-        .max_requests
-        .is_some_and(|maximum| request_count >= maximum)
-    {
-        Some(WorkerSpawnReason::MaxRequests)
-    } else if shared
-        .config
-        .max_worker_age
-        .is_some_and(|maximum| spawned_at.elapsed() >= maximum)
-    {
-        Some(WorkerSpawnReason::MaxAge)
-    } else {
+/// When a generation is next due for a planned recycle, and why.
+///
+/// Four limits feed it: `max_requests` and `max_worker_memory` are decided
+/// after a request, `max_worker_age` and `max_idle_time` by a timer while the
+/// generation is idle. Resident memory is read at most once per
+/// [`MEMORY_CHECK_INTERVAL`]: a request that finishes sooner than that after
+/// the last reading arms a timer for the next one instead, so the read stays
+/// off the hot path and a worker that grew and then went quiet is still found.
+///
+/// Only one slot of a pool recycles at a time. A generation that is due but
+/// finds the permit taken is [`postpone`](Self::postpone)d and asks again
+/// after [`RECYCLE_RETRY_DELAY`].
+struct RecyclePlan {
+    max_requests: Option<u64>,
+    /// `spawned_at + max_worker_age`.
+    age_deadline: Option<Instant>,
+    /// Cleared once an age recycle is postponed: the retry carries it.
+    age_timer: bool,
+    max_idle: Option<Duration>,
+    /// End of the last request; `None` before the first, so a worker that
+    /// never served is not replaced for idling, and while an idle recycle
+    /// waits for the permit.
+    last_served: Option<Instant>,
+    max_memory: Option<u64>,
+    pid: Option<u32>,
+    memory_read_at: Option<Instant>,
+    /// A reading skipped because the last was too recent, to be taken then.
+    memory_due_at: Option<Instant>,
+    retry: Option<(Instant, WorkerSpawnReason)>,
+}
+
+impl RecyclePlan {
+    fn new(config: &PhpWorkerPoolConfig, spawned_at: Instant, pid: Option<u32>) -> Self {
+        Self {
+            max_requests: config.max_requests,
+            age_deadline: config.max_worker_age.map(|maximum| spawned_at + maximum),
+            age_timer: true,
+            max_idle: config.max_idle_time,
+            last_served: None,
+            max_memory: config.max_worker_memory,
+            pid,
+            memory_read_at: None,
+            memory_due_at: None,
+            retry: None,
+        }
+    }
+
+    fn idle_deadline(&self) -> Option<Instant> {
+        Some(self.last_served? + self.max_idle?)
+    }
+
+    /// The earliest instant the idle generation must wake to look again.
+    fn next_wake(&self) -> Option<Instant> {
+        [
+            self.retry.map(|(at, _)| at),
+            self.memory_due_at,
+            self.age_deadline.filter(|_| self.age_timer),
+            self.idle_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Whether a generation that has just served `request_count` requests is
+    /// due for a planned recycle.
+    fn after_request(&mut self, request_count: u64, now: Instant) -> Option<WorkerSpawnReason> {
+        self.last_served = Some(now);
+        if self
+            .max_requests
+            .is_some_and(|maximum| request_count >= maximum)
+        {
+            return Some(WorkerSpawnReason::MaxRequests);
+        }
+        if self.age_deadline.is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxAge);
+        }
+        if self.memory_exceeded(now) {
+            return Some(WorkerSpawnReason::MaxMemory);
+        }
+        // An idle recycle waiting for the permit no longer applies: the
+        // generation was busy again, and its idle time starts over.
+        if matches!(self.retry, Some((_, WorkerSpawnReason::MaxIdle))) {
+            self.retry = None;
+        }
         None
+    }
+
+    /// The reason an idle generation woken by [`next_wake`](Self::next_wake)
+    /// is due, if any.
+    fn due(&mut self, now: Instant) -> Option<WorkerSpawnReason> {
+        if let Some((at, reason)) = self.retry
+            && now >= at
+        {
+            self.retry = None;
+            return Some(reason);
+        }
+        if self.memory_due_at.is_some_and(|at| now >= at) && self.memory_exceeded(now) {
+            return Some(WorkerSpawnReason::MaxMemory);
+        }
+        if self.age_timer && self.age_deadline.is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxAge);
+        }
+        if self.idle_deadline().is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxIdle);
+        }
+        None
+    }
+
+    /// Another slot holds the recycle permit: ask again shortly, and stop the
+    /// timer that fired from firing again meanwhile.
+    fn postpone(&mut self, reason: WorkerSpawnReason, now: Instant) {
+        self.retry = Some((now + RECYCLE_RETRY_DELAY, reason));
+        match reason {
+            WorkerSpawnReason::MaxAge => self.age_timer = false,
+            WorkerSpawnReason::MaxIdle => self.last_served = None,
+            _ => {}
+        }
+    }
+
+    /// Reads resident memory unless it was read less than
+    /// [`MEMORY_CHECK_INTERVAL`] ago, in which case the next reading is armed.
+    fn memory_exceeded(&mut self, now: Instant) -> bool {
+        let Some(maximum) = self.max_memory else {
+            return false;
+        };
+        if let Some(read_at) = self.memory_read_at
+            && now < read_at + MEMORY_CHECK_INTERVAL
+        {
+            self.memory_due_at = Some(read_at + MEMORY_CHECK_INTERVAL);
+            return false;
+        }
+        self.memory_read_at = Some(now);
+        self.memory_due_at = None;
+        self.pid
+            .and_then(resident_memory::bytes)
+            .is_some_and(|bytes| bytes > maximum)
+    }
+}
+
+#[cfg(test)]
+mod recycle_plan_tests {
+    use super::*;
+
+    fn new_plan(
+        max_requests: Option<u64>,
+        max_worker_age: Option<Duration>,
+        max_worker_memory: Option<u64>,
+        max_idle_time: Option<Duration>,
+        spawned_at: Instant,
+    ) -> RecyclePlan {
+        RecyclePlan {
+            max_requests,
+            age_deadline: max_worker_age.map(|maximum| spawned_at + maximum),
+            age_timer: true,
+            max_idle: max_idle_time,
+            last_served: None,
+            max_memory: max_worker_memory,
+            // This test process stands in for a worker: its own resident
+            // memory is always far above one byte.
+            pid: Some(std::process::id()),
+            memory_read_at: None,
+            memory_due_at: None,
+            retry: None,
+        }
+    }
+
+    #[test]
+    fn idle_time_counts_only_after_a_served_request() {
+        let start = Instant::now();
+        let idle = Duration::from_secs(5);
+        let mut plan = new_plan(None, None, None, Some(idle), start);
+        assert_eq!(
+            plan.next_wake(),
+            None,
+            "a never-used worker is not idle-recycled"
+        );
+        assert_eq!(plan.after_request(1, start), None);
+        assert_eq!(plan.next_wake(), Some(start + idle));
+        assert_eq!(plan.due(start + idle - Duration::from_millis(1)), None);
+        assert_eq!(plan.due(start + idle), Some(WorkerSpawnReason::MaxIdle));
+    }
+
+    #[test]
+    fn a_postponed_idle_recycle_is_dropped_once_the_worker_serves_again() {
+        let start = Instant::now();
+        let idle = Duration::from_secs(5);
+        let mut plan = new_plan(None, None, None, Some(idle), start);
+        plan.after_request(1, start);
+        let due = start + idle;
+        assert_eq!(plan.due(due), Some(WorkerSpawnReason::MaxIdle));
+        plan.postpone(WorkerSpawnReason::MaxIdle, due);
+        assert_eq!(plan.next_wake(), Some(due + RECYCLE_RETRY_DELAY));
+        let served = due + Duration::from_millis(10);
+        assert_eq!(plan.after_request(2, served), None);
+        assert_eq!(plan.next_wake(), Some(served + idle));
+    }
+
+    #[test]
+    fn memory_is_read_at_most_once_per_interval_and_a_skipped_reading_is_armed() {
+        let start = Instant::now();
+        let mut plan = new_plan(None, None, Some(1), None, start);
+        assert_eq!(
+            plan.after_request(1, start),
+            Some(WorkerSpawnReason::MaxMemory)
+        );
+        // Too soon for another reading: none is taken, the next is armed.
+        let soon = start + Duration::from_millis(10);
+        assert_eq!(plan.after_request(2, soon), None);
+        assert_eq!(plan.next_wake(), Some(start + MEMORY_CHECK_INTERVAL));
+        assert_eq!(plan.due(soon), None);
+        assert_eq!(
+            plan.due(start + MEMORY_CHECK_INTERVAL),
+            Some(WorkerSpawnReason::MaxMemory)
+        );
+    }
+
+    #[test]
+    fn memory_under_the_limit_does_not_recycle() {
+        let start = Instant::now();
+        let mut plan = new_plan(None, None, Some(u64::MAX), None, start);
+        assert_eq!(plan.after_request(1, start), None);
+        assert_eq!(plan.next_wake(), None);
+    }
+
+    #[test]
+    fn requests_then_age_then_memory_decide_after_a_request() {
+        let start = Instant::now();
+        let age = Duration::from_secs(60);
+        let mut plan = new_plan(Some(2), Some(age), Some(1), None, start);
+        assert_eq!(
+            plan.after_request(2, start),
+            Some(WorkerSpawnReason::MaxRequests)
+        );
+        let mut plan = new_plan(None, Some(age), Some(1), None, start);
+        assert_eq!(
+            plan.after_request(1, start + age),
+            Some(WorkerSpawnReason::MaxAge)
+        );
+    }
+
+    #[test]
+    fn a_postponed_age_recycle_retries_instead_of_refiring() {
+        let start = Instant::now();
+        let age = Duration::from_secs(1);
+        let mut plan = new_plan(None, Some(age), None, None, start);
+        let due = start + age;
+        assert_eq!(plan.due(due), Some(WorkerSpawnReason::MaxAge));
+        plan.postpone(WorkerSpawnReason::MaxAge, due);
+        assert_eq!(plan.next_wake(), Some(due + RECYCLE_RETRY_DELAY));
+        assert_eq!(plan.due(due + Duration::from_millis(1)), None);
+        assert_eq!(
+            plan.due(due + RECYCLE_RETRY_DELAY),
+            Some(WorkerSpawnReason::MaxAge)
+        );
+    }
+
+    #[test]
+    fn planned_reasons_hold_the_recycle_permit() {
+        assert!(WorkerSpawnReason::MaxMemory.is_planned());
+        assert!(WorkerSpawnReason::MaxIdle.is_planned());
+        assert!(!WorkerSpawnReason::Respawn.is_planned());
+        assert!(!WorkerSpawnReason::Initial.is_planned());
     }
 }
 
@@ -3329,12 +3601,7 @@ fn handle_serving_exit(
     match &exit.outcome {
         GenerationOutcome::ExecutionTimeout(reason) => {
             shared.record_exit(&exit, reason.clone());
-            if was_recycling
-                || matches!(
-                    prior_reason,
-                    WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-                )
-            {
+            if was_recycling || prior_reason.is_planned() {
                 shared.release_recycle(exit.slot);
             }
             let timeouts = shared.record_execution_timeout(exit.slot);
@@ -3360,12 +3627,7 @@ fn handle_serving_exit(
         }
         GenerationOutcome::Failed(reason) | GenerationOutcome::BootstrapFailed(reason) => {
             shared.record_exit(&exit, reason.clone());
-            if was_recycling
-                || matches!(
-                    prior_reason,
-                    WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-                )
-            {
+            if was_recycling || prior_reason.is_planned() {
                 shared.release_recycle(exit.slot);
             }
             let failures = shared.increment_failure(exit.slot);
@@ -3439,12 +3701,7 @@ fn handle_shutdown_exit(
             snapshot.state == WorkerLifecycleState::Recycling,
         )
     };
-    if was_recycling
-        || matches!(
-            prior_reason,
-            WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-        )
-    {
+    if was_recycling || prior_reason.is_planned() {
         shared.release_recycle(exit.slot);
     }
     let reason = match &exit.outcome {
@@ -4087,6 +4344,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }))
     }
@@ -4260,6 +4519,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
@@ -4336,6 +4597,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         });
         let shared = &pool.shared;
@@ -4394,6 +4657,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(8);
@@ -5221,6 +5486,105 @@ mod parent_death {
             return Err(io::Error::from_raw_os_error(ESRCH));
         }
         Ok(())
+    }
+}
+
+/// Resident memory of a worker process, for `max_worker_memory`.
+///
+/// Linux reads `VmRSS` from `/proc/<pid>/status`; Windows asks for the
+/// process's working set. Both count pages a forked worker still shares with
+/// its prefork parent, so a prefork pool's limit should sit above what one
+/// worker shows right after it is forked. `None` when the process is gone or
+/// the platform has no reading, which never triggers a recycle.
+mod resident_memory {
+    #[cfg(target_os = "linux")]
+    pub(super) fn bytes(pid: u32) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        parse_vm_rss(&status)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_vm_rss(status: &str) -> Option<u64> {
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+        let kib: u64 = line["VmRSS:".len()..]
+            .trim()
+            .strip_suffix("kB")?
+            .trim()
+            .parse()
+            .ok()?;
+        kib.checked_mul(1024)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn bytes(pid: u32) -> Option<u64> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
+            fn K32GetProcessMemoryInfo(
+                process: RawHandle,
+                counters: *mut ProcessMemoryCounters,
+                size: u32,
+            ) -> i32;
+        }
+
+        // SAFETY: plain call with integer arguments; a null result is failure.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is a handle this call just opened and owns; dropping
+        // the `OwnedHandle` closes it.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let size = u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).ok()?;
+        let mut counters = ProcessMemoryCounters {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: `counters` is writable and `size` is its exact size.
+        let ok = unsafe { K32GetProcessMemoryInfo(process.as_raw_handle(), &mut counters, size) };
+        (ok != 0).then_some(counters.working_set_size as u64)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub(super) fn bytes(_pid: u32) -> Option<u64> {
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_vm_rss_in_bytes() {
+            let status = "Name:\tphp\nVmPeak:\t  200 kB\nVmRSS:\t   31744 kB\nRssAnon:\t 1 kB\n";
+            assert_eq!(super::parse_vm_rss(status), Some(31_744 * 1024));
+            assert_eq!(super::parse_vm_rss("Name:\tphp\n"), None);
+            assert_eq!(super::parse_vm_rss("VmRSS:\t12 MB\n"), None);
+        }
+
+        #[cfg(any(target_os = "linux", windows))]
+        #[test]
+        fn reads_this_process() {
+            let bytes = super::bytes(std::process::id()).expect("own resident memory");
+            assert!(bytes > 1024 * 1024, "{bytes}");
+        }
     }
 }
 

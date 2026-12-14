@@ -79,6 +79,34 @@ could arm its own age deadline, and stall `max_worker_age` at generation three.
 `dispatcher_drains_idle_capabilities_without_a_pending_job` are the regression
 tests.
 
+### Memory and idle recycling (0.9.x)
+
+Two more planned policies, both OFF by default, follow the same path: they
+recycle only at a transaction boundary, take the same one-at-a-time permit,
+and are reported as `WorkerSpawnReason::MaxMemory` and `MaxIdle` without
+counting as failures.
+
+`max_worker_memory` (bytes) replaces a worker whose resident memory is above
+the limit. It is read from `/proc/<pid>/status` `VmRSS` on Linux and from the
+process working set (`K32GetProcessMemoryInfo`) on Windows, after a request
+and at most once a second; a request that finishes within a second of the
+last reading arms one more reading for when that second is up, so growth in a
+burst is still seen once the worker goes quiet. The request that pushed the
+worker over the limit completes normally; this is a soft ceiling for slow
+leaks, not a guard against one request allocating too much, which is PHP's
+`memory_limit`. Resident memory counts pages a forked worker still shares
+with its prefork parent, so with `prefork = true` set the limit above what the
+booted parent already holds.
+
+`max_idle_time` (seconds) replaces a worker that served at least one request
+and has then had none for that long. A worker that has never served is left
+alone: its replacement would boot to the same state, so recycling it would
+spend a bootstrap for nothing. An idle recycle waiting for the permit is
+dropped if the worker serves again meanwhile. The point is to release what a
+quiet application holds (connections, caches, a grown heap) after a burst.
+The idea, and the choice of resident memory as the measure, come from
+RoadRunner's supervisor (`doc/research/ROADRUNNER_COMPARISON_20261214.md`).
+
 ### Known 0.3.0 recycling limitation
 
 `max_requests` is a soft threshold, not a cap. Voluntary recycling holds a

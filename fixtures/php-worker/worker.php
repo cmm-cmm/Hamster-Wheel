@@ -127,6 +127,13 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/retain':
+            // ?bytes=N: keeps N more bytes for the life of this worker, the
+            // way a leaking application grows, for max_worker_memory tests.
+            parse_str($request['query'], $query);
+            $GLOBALS['hamster_retained'][] = str_repeat('r', (int) ($query['bytes'] ?? 0));
+            $response['body'] = (string) memory_get_usage();
+            break;
         case '/big':
         case '/big-then-exit':
         case '/early-big':
