@@ -1,6 +1,10 @@
 # Hướng dẫn Cài đặt & Vận hành Hamster Wheel (Windows, Linux, Docker)
 
-Tài liệu này hướng dẫn cài đặt, cấu hình, vận hành và nâng cấp **Hamster Wheel v0.9.0** (sản phẩm của [KonexForge](https://konexforge.com)) từ các gói phân phối chính thức cho **Windows**, **Linux** (`.deb` / `.tar.gz`) và **Docker**.
+Tài liệu này là tổng quan nhanh cho cả 3 nền tảng của **Hamster Wheel v0.9.0** (sản phẩm của [KonexForge](https://konexforge.com)). Hướng dẫn chuyên sâu từng bước cho từng môi trường nằm ở 3 tài liệu riêng:
+
+- **Windows (ZIP `+crt-static`, PHP 8.5 NTS, FastCGI, WinSW Service, `--control`):** [`GUIDE_WINDOWS.md`](GUIDE_WINDOWS.md)
+- **Linux (`.deb`, `.tar.gz`, systemd hardening, PHP `prefork`, PHP-FPM Unix socket, signals):** [`GUIDE_LINUX.md`](GUIDE_LINUX.md)
+- **Docker (OCI image non-root `uid 10001`, Docker Compose, TLS, ghép `php:8.5-cli` / `php-fpm`):** [`GUIDE_DOCKER.md`](GUIDE_DOCKER.md)
 
 Để xem toàn bộ khóa cấu hình được hỗ trợ, xem [`hamster.reference.toml`](hamster.reference.toml). Để biên dịch từ mã nguồn, xem [`BUILDING.md`](BUILDING.md).
 

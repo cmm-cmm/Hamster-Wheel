@@ -35,7 +35,7 @@ See [doc/BUILDING.md](doc/BUILDING.md) for Windows, Linux, `.deb`/tarball packag
 
 | Topic | Document |
 | --- | --- |
-| Installing & running packages (Windows, Linux, Docker — VI) | [doc/INSTALL_WINDOWS_LINUX_DOCKER.md](doc/INSTALL_WINDOWS_LINUX_DOCKER.md) |
+| Hướng dẫn chi tiết theo từng môi trường (VI) | [Windows](doc/GUIDE_WINDOWS.md), [Linux](doc/GUIDE_LINUX.md), [Docker](doc/GUIDE_DOCKER.md), [Tổng quan 3 nền tảng](doc/INSTALL_WINDOWS_LINUX_DOCKER.md) |
 | Building from source (Windows, Linux, Docker) | [doc/BUILDING.md](doc/BUILDING.md) |
 | Production deployment walk-through | [doc/DEPLOYMENT.md](doc/DEPLOYMENT.md) |
 | Complete reference configuration (every key) | [doc/hamster.reference.toml](doc/hamster.reference.toml) |
