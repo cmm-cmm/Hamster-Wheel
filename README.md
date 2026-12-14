@@ -139,16 +139,25 @@ For HTTPS/HTTP/2, persistent PHP workers, FastCGI (PHP-FPM), and reverse proxy o
 
 ## Measured Performance & Reliability
 
-All numbers below are from release builds with reproducible scripts in `benchmarks/` — see [doc/BENCHMARKS.md](doc/BENCHMARKS.md), [doc/FRANKENPHP_LINUX_COMPARISON.md](doc/FRANKENPHP_LINUX_COMPARISON.md), and [doc/SOAK.md](doc/SOAK.md) for machine specs, medians, and methodology:
+All numbers below are medians from interleaved **release-build** runs on the same Linux host (4 vCPU, shared TLS certificate) comparing **Hamster Wheel** against **FrankenPHP 1.14.1** — see [doc/BENCHMARKS.md](doc/BENCHMARKS.md), [doc/FRANKENPHP_LINUX_COMPARISON.md](doc/FRANKENPHP_LINUX_COMPARISON.md), and [doc/SOAK.md](doc/SOAK.md) for machine specs, raw JSONL logs, and reproduction scripts:
 
-- **HTTPS Static (22 B) vs FrankenPHP 1.14.1 on Linux (4 vCPU, same host, TLS + HTTP/2):**
-  - HTTP/2 (`4 conn × 8 streams`): **77,453 RPS** (`p99 0.92 ms`) vs 24,944 RPS (`3.1×`)
-  - HTTP/1.1 (`C32`): **91,936 RPS** vs 62,086 RPS (`1.48×`)
-- **Persistent PHP Worker (`hello`, 4 workers, HTTP/2 `4 × 8`):** **38,392 RPS** vs 19,889 RPS (`1.93×`), with per-process worker isolation so a single worker crash only resets its slot.
-- **Soak & Fuzzing Verification:**
-  - Three 60-minute Linux soaks (**207M**, **61M**, and **59.6M** requests, zero failed requests, flat RSS/FD after warm-up).
-  - Windows full-stack soak with live reloads and upstream kills (**45.08M** requests over 43 minutes, zero non-proxy errors, zero handle/memory leaks).
-  - Six `cargo-fuzz` targets run 20 minutes each with zero open findings in server code, and clean `cargo audit --deny warnings`.
+| Workload (Linux 4 vCPU, same host) | Protocol & Concurrency | Hamster Wheel | FrankenPHP 1.14.1 | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| **HTTPS Static (22 B)** | HTTP/2 (`4 conn × 8 streams`) | **77,453 RPS** (`p99 0.92 ms`) | 24,944 RPS (`p99 4.59 ms`) | **3.10×** |
+| **HTTPS Static (22 B)** | HTTP/2 (`1 conn × 32 streams`) | **45,863 RPS** | 18,116 RPS | **2.53×** |
+| **HTTPS Static (22 B)** | HTTP/1.1 (`C32`) | **91,936 RPS** | 62,086 RPS | **1.48×** |
+| **HTTP Static (`ETag` + `Ranges`)** | HTTP/1.1 (`C32`) | **120,019 RPS** (`p99 0.90 ms`) | 63,586 RPS (`p99 4.72 ms`) | **1.89×** |
+| **Persistent PHP Worker (`hello`, 4 workers)** | HTTP/2 (`4 conn × 8 streams`) | **38,392 RPS** | 19,889 RPS | **1.93×** |
+| **Real Laravel 12 App** (`/login`, welcome) | Persistent Workers | Parity (`±10%`), **9–18% less CPU/req** | Baseline (in-process) | Per-process isolation |
+
+### Soak, Fuzzing & Security Qualification
+
+| Verification Gate | Result | Evidence |
+| --- | --- | --- |
+| **Linux Soak (3 × 60 min)** | **207M**, **61M**, and **59.6M** requests · 0 failed · flat RSS & FDs | [doc/SOAK.md](doc/SOAK.md) |
+| **Windows Full-Stack Soak (43 min)** | **45.08M** requests · 14 upstream kills · 8 live reloads · 0 leaks | [doc/SOAK.md](doc/SOAK.md) |
+| **Fuzzing (`cargo-fuzz`)** | 6 parser/protocol/containment targets · 20m each · 0 open server findings | [doc/FUZZING.md](doc/FUZZING.md) |
+| **Supply Chain & Advisories** | `cargo audit --deny warnings` clean (138 crates) · SLSA Provenance · `SHA256SUMS` | [doc/SECURITY_REVIEW_0_9.md](doc/SECURITY_REVIEW_0_9.md) |
 
 ---
 
