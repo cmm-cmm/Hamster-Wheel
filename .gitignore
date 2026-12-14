@@ -20,3 +20,6 @@ __pycache__/
 /ssl/
 /.review-artifacts/
 /review-php-ini/
+/.wrangler/
+/.cloudflare/
+/site/.cloudflare/
