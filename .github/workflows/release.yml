@@ -189,6 +189,7 @@ jobs:
             PRERELEASE="--prerelease"
           fi
           gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Hamster Wheel $TAG" \
             --generate-notes \
             $PRERELEASE
