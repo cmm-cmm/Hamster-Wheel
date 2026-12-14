@@ -59,16 +59,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install PHP CLI and CGI
+      - name: Install PHP CLI, CGI, and FPM
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends php-cli php-cgi procps
+          sudo apt-get install -y --no-install-recommends php-cli php-cgi php-fpm procps
           mkdir -p php/8.5
           ln -sf "$(command -v php)" php/8.5/php
           ln -sf "$(command -v php-cgi)" php/8.5/php-cgi
+          FPM_BIN="$(ls /usr/sbin/php-fpm* | head -n 1)"
+          echo "HAMSTER_PHP_FPM=$FPM_BIN" >> "$GITHUB_ENV"
           php/8.5/php -v
+          "$FPM_BIN" -v
 
-      - name: Run ignored PHP unit, signal, and worker fixture suites
+      - name: Run ignored PHP unit, signal, worker, CGI, and FPM suites
         run: |
           cargo test --locked --lib -- --ignored
           cargo test --locked --test unix_signals -- --ignored
