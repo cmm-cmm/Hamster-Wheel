@@ -76,7 +76,21 @@ impl ResponseBody {
     pub(crate) fn file(mut file: File, length: u64) -> Self {
         file.set_max_buf_size(STATIC_FILE_CHUNK_SIZE);
         Self::File(FileBody {
-            file,
+            source: FileSource::BlockingPool(file),
+            remaining: length,
+            buffer: Vec::new(),
+            finished: length == 0,
+        })
+    }
+
+    /// A file body read on the connection's own runtime thread, for a
+    /// location whose [`StaticIo`](crate::static_files::StaticIo) runs inline.
+    /// Each frame is one read of at most [`STATIC_FILE_CHUNK_SIZE`] into a
+    /// fresh buffer: no blocking-pool hand-off, no zero fill and no copy out
+    /// of Tokio's own file buffer.
+    pub(crate) fn file_inline(file: std::fs::File, length: u64) -> Self {
+        Self::File(FileBody {
+            source: FileSource::Inline(file),
             remaining: length,
             buffer: Vec::new(),
             finished: length == 0,
@@ -138,13 +152,21 @@ impl Body for ResponseBody {
 
 #[derive(Debug)]
 pub(crate) struct FileBody {
-    file: File,
+    source: FileSource,
     remaining: u64,
     /// Storage for the read currently being polled. It must survive a Pending
     /// result even though Tokio's file implementation performs the OS read on
     /// its blocking pool on Windows.
     buffer: Vec<u8>,
     finished: bool,
+}
+
+#[derive(Debug)]
+enum FileSource {
+    /// Read through Tokio's file, which runs each read on the blocking pool.
+    BlockingPool(File),
+    /// Read in `poll_frame` itself, on the thread polling the body.
+    Inline(std::fs::File),
 }
 
 impl FileBody {
@@ -170,11 +192,38 @@ impl Body for FileBody {
 
         let read_length = usize::try_from(self.remaining.min(STATIC_FILE_CHUNK_SIZE as u64))
             .expect("a chunk length always fits usize");
+
+        if let FileSource::Inline(file) = &mut self.source {
+            use std::io::Read;
+            let mut buffer = Vec::with_capacity(read_length);
+            // `read_to_end` fills spare capacity without initialising it
+            // first and retries interrupted reads; `take` stops it at the
+            // chunk, so a file that grew is still cut at its length.
+            let read = file.take(read_length as u64).read_to_end(&mut buffer);
+            return match read {
+                Err(error) => self.fail(error),
+                Ok(0) => {
+                    let missing = self.remaining;
+                    self.fail(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!("static file ended with {missing} response bytes remaining"),
+                    ))
+                }
+                Ok(read) => {
+                    self.remaining -= read as u64;
+                    self.finished = self.remaining == 0;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))))
+                }
+            };
+        }
         self.buffer.resize(read_length, 0);
 
         let mut buffer = std::mem::take(&mut self.buffer);
         let mut read_buffer = ReadBuf::new(&mut buffer);
-        match Pin::new(&mut self.file).poll_read(cx, &mut read_buffer) {
+        let FileSource::BlockingPool(file) = &mut self.source else {
+            unreachable!("inline reads returned above");
+        };
+        match Pin::new(file).poll_read(cx, &mut read_buffer) {
             Poll::Pending => {
                 self.buffer = buffer;
                 Poll::Pending
@@ -383,6 +432,57 @@ mod tests {
             .expect("error frame")
             .expect_err("short file must not become a valid short response");
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn inline_file_body_streams_the_same_bounded_frames() {
+        let expected: Vec<u8> = (0..STATIC_FILE_CHUNK_SIZE * 2 + 17)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let fixture = TempFile::with_bytes(&expected).await;
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, expected.len() as u64);
+        let mut actual = Vec::new();
+        let mut frame_lengths = Vec::new();
+
+        assert_eq!(body.size_hint().exact(), Some(expected.len() as u64));
+        while let Some(frame) = body.frame().await {
+            let data = frame
+                .expect("file read should succeed")
+                .into_data()
+                .expect("file bodies only contain data");
+            frame_lengths.push(data.len());
+            actual.extend_from_slice(&data);
+        }
+
+        assert_eq!(actual, expected);
+        assert_eq!(
+            frame_lengths,
+            [STATIC_FILE_CHUNK_SIZE, STATIC_FILE_CHUNK_SIZE, 17]
+        );
+        assert!(body.is_end_stream());
+    }
+
+    #[tokio::test]
+    async fn inline_file_body_fails_on_early_eof_and_cuts_a_grown_file() {
+        let fixture = TempFile::with_bytes(b"short").await;
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, 10);
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"short"));
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+
+        // A file longer than the length it was validated at is served only
+        // up to that length.
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, 3);
+        let only = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(only, Bytes::from_static(b"sho"));
         assert!(body.is_end_stream());
         assert!(body.frame().await.is_none());
     }

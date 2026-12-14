@@ -907,7 +907,10 @@ impl PhpWorker {
             .take()
             .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned()))?;
         #[cfg(target_os = "linux")]
-        pipe_capacity::grow(&stdout);
+        {
+            pipe_capacity::grow(&stdout);
+            pipe_capacity::grow(&stdin);
+        }
         let stderr = child
             .stderr
             .take()
@@ -5226,7 +5229,10 @@ mod parent_death {
 /// part, and each round costs two wake-ups. An 81 KB Laravel page spent
 /// about 100 µs in that write at one connection, more than the rest of the
 /// encoding together. The worker's stdout is raised to
-/// [`pipe_capacity::BYTES`] so most pages leave PHP in one `write`.
+/// [`pipe_capacity::BYTES`] so most pages leave PHP in one `write`. Its stdin
+/// gets the same size for the other direction: a 1 MiB request body took
+/// about 19 writes into the default pipe, each waiting for PHP to drain it,
+/// and about 6 into this one (doc/BENCHMARKS.md, 2026-12-14).
 ///
 /// Best effort: an unprivileged user past `/proc/sys/fs/pipe-user-pages-soft`
 /// gets `EPERM`, and the pipe keeps its default size. The size is kept small

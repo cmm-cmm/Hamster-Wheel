@@ -360,6 +360,10 @@ Required for an edge-capable 1.0:
   The remaining C32 gap was the blocking-pool handoff itself. Closed 12/12 by
   `static_io` (inline file work on local Linux filesystems): C1 20,764 and C32
   111,167 RPS against FrankenPHP's 12,120 and 58,874 (doc/BENCHMARKS.md).
+  On 14/12/2026 files above 64 KiB began streaming inline too (65 KiB C32
+  38,149 to 88,910 RPS, 1 MiB C32 4,757 to 8,998). The I/O review that found
+  it, and the order of the remaining I/O work within 0.9.x and after 1.0, is
+  `doc/research/IO_ARCHITECTURE_REVIEW_20261214.md`.
 
 An origin-only 1.0 may defer TLS and HTTP/2 only if the owner explicitly makes
 an external TLS terminator/load balancer part of the supported deployment

@@ -67,7 +67,11 @@ configuration generation: inline on Linux when the root sits on a local
 filesystem Hamster recognises from `/proc/self/mountinfo` (ext2/3/4, xfs,
 btrfs, tmpfs, ramfs, overlay, zfs, f2fs, squashfs, erofs, bcachefs), and the
 blocking pool on any other filesystem (NFS, SMB/CIFS, FUSE, 9p, Ceph, ...) and
-on every other platform. Larger files always stream from the blocking pool.
+on every other platform. A larger file streams in reads of at most 128 KiB
+on the same thread the location chose: inline, each read runs on the
+connection's thread as the client takes the previous one, which at 1 MiB
+measured 1.9x the throughput of one blocking-pool hand-off per read
+(doc/BENCHMARKS.md, 2026-12-14).
 Choose `blocking_pool` for a local disk that can be slow to answer (a spun-down
 or failing drive) and `inline` only for a root you know is local. `static_io`
 on another handler is an error. On Linux, `auto` measured 1.7x the throughput
