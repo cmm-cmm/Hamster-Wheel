@@ -2055,6 +2055,20 @@ fn rejects_inconsistent_health_checks() {
     let two = "upstreams = [\"http://127.0.0.1:3000\", \"http://127.0.0.1:3001\"]";
     for (proxy, expected) in [
         (
+            "upstream = \"http://127.0.0.1:3000\"\nwebsocket_max_connections = 8".to_owned(),
+            "websocket_max_connections is set but websocket is not enabled",
+        ),
+        (
+            "upstream = \"http://127.0.0.1:3000\"\nwebsocket = true\nwebsocket_max_connections = 0"
+                .to_owned(),
+            "websocket_max_connections must be between 1 and server.max_connections",
+        ),
+        (
+            "upstream = \"http://127.0.0.1:3000\"\nwebsocket = true\nwebsocket_max_connections = 2000"
+                .to_owned(),
+            "websocket_max_connections must be between 1 and server.max_connections",
+        ),
+        (
             "upstream = \"http://127.0.0.1:3000\"\nhealth_check = { path = \"/health\" }"
                 .to_owned(),
             "health_check is set but there is only one upstream",

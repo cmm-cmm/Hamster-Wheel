@@ -114,6 +114,8 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(settings) = config.request_id() {
         log_info!("Request identifiers: {}", settings.description());
     }
+    #[cfg(unix)]
+    warn_unsafe_runtime_permissions(&config);
 
     // Started before any worker or listener: a log target that cannot be
     // written is a startup failure, not something an operator discovers under
@@ -2686,5 +2688,58 @@ mod http2_error_tests {
             .await
             .expect_err("a GOAWAY with PROTOCOL_ERROR fails the connection");
         assert!(!should_report_connection_error(&error), "{error:?}");
+    }
+
+    #[test]
+    fn world_readable_mode_bit_matches_unix_other_read() {
+        assert!(!super::is_world_readable_mode(0o600));
+        assert!(!super::is_world_readable_mode(0o640));
+        assert!(super::is_world_readable_mode(0o644));
+        assert!(super::is_world_readable_mode(0o604));
+        assert!(super::is_world_readable_mode(0o100644));
+    }
+}
+
+/// Whether a Unix file mode grants read permission to "other" users (`o+r`).
+#[cfg(any(unix, test))]
+const fn is_world_readable_mode(mode: u32) -> bool {
+    mode & 0o004 != 0
+}
+
+/// Advisory startup checks for operator mistakes on Unix: running as root, or
+/// leaving a TLS private key or a configuration carrying `php.env` readable by
+/// other local users. Never fails startup and never prints secret values.
+#[cfg(unix)]
+fn warn_unsafe_runtime_permissions(config: &RuntimeConfig) {
+    use std::os::unix::fs::PermissionsExt;
+
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: `geteuid` takes no pointers and cannot fail.
+    if unsafe { geteuid() } == 0 {
+        log_warn!("Running as root; prefer an unprivileged service user with CAP_NET_BIND_SERVICE");
+    }
+    let check = |kind: &str, path: &std::path::Path| {
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mode = metadata.permissions().mode();
+            if is_world_readable_mode(mode) {
+                log_warn!(
+                    "{kind} {} is world-readable (mode {:04o}); restrict permissions (e.g. 0640 or 0600)",
+                    path.display(),
+                    mode & 0o777
+                );
+            }
+        }
+    };
+    if let Some(tls) = config.tls() {
+        for key in tls.key_paths() {
+            check("TLS private key", key);
+        }
+    }
+    if config.has_php_env()
+        && let Some(path) = config.config_file_path()
+    {
+        check("Configuration file with php.env", path);
     }
 }

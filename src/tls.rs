@@ -467,6 +467,11 @@ impl TlsListener {
         self.http2
     }
 
+    #[cfg(unix)]
+    pub(crate) fn key_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.source.iter().map(|entry| entry.key.as_path())
+    }
+
     pub fn certificates(&self) -> Arc<[CertificateReport]> {
         Arc::clone(&self.snapshot().reports)
     }

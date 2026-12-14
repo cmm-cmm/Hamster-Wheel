@@ -459,6 +459,7 @@ pub struct UpstreamGroup {
     members: Box<[Arc<Upstream>]>,
     next: AtomicUsize,
     fail_timeout: Duration,
+    websocket_permits: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl fmt::Debug for UpstreamGroup {
@@ -477,6 +478,20 @@ impl UpstreamGroup {
     /// When `members` is empty or longer than [`MAX_UPSTREAMS`]; validation
     /// refuses both.
     pub fn new(members: Vec<Arc<Upstream>>, fail_timeout: Duration) -> Arc<Self> {
+        Self::with_websocket_limit(members, fail_timeout, None)
+    }
+
+    /// Like [`Self::new`], with an optional cap on concurrent WebSocket tunnels
+    /// held open through this location.
+    ///
+    /// # Panics
+    ///
+    /// When `members` is empty or longer than [`MAX_UPSTREAMS`].
+    pub fn with_websocket_limit(
+        members: Vec<Arc<Upstream>>,
+        fail_timeout: Duration,
+        websocket_max_connections: Option<usize>,
+    ) -> Arc<Self> {
         assert!(
             (1..=MAX_UPSTREAMS).contains(&members.len()),
             "a proxy location has 1 to {MAX_UPSTREAMS} upstreams"
@@ -485,6 +500,8 @@ impl UpstreamGroup {
             members: members.into(),
             next: AtomicUsize::new(0),
             fail_timeout,
+            websocket_permits: websocket_max_connections
+                .map(|limit| Arc::new(tokio::sync::Semaphore::new(limit))),
         })
     }
 
@@ -1103,6 +1120,20 @@ async fn serve_websocket<'a>(
     connection: ConnectionInfo,
     slot: TunnelSlot,
 ) -> HandlerResponse {
+    // Enforce the location's WebSocket cap before dialing an upstream so a
+    // surge of idle tunnels cannot starve ordinary HTTP connections.
+    let permit = match &group.websocket_permits {
+        Some(semaphore) => match Arc::clone(semaphore).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return simple_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "WebSocket Tunnel Limit Reached",
+                );
+            }
+        },
+        None => None,
+    };
     let downstream = hyper::upgrade::on(&mut request);
     let mut lease = Lease::new(upstream);
     lease.poolable = false;
@@ -1177,8 +1208,10 @@ async fn serve_websocket<'a>(
     let idle = upstream.config.websocket_idle_timeout;
     slot.install(Box::pin(async move {
         // Held for the tunnel's whole life: it keeps the exchange counted as
-        // active, and its connection's driver must not be aborted before it
-        // has handed over the upstream socket.
+        // active, holds any configured WebSocket concurrency slot, and ensures
+        // its connection's driver is not aborted before it hands over the
+        // upstream socket.
+        let _permit = permit;
         let _lease = lease;
         let (Ok(downstream), Ok(upstream_socket)) = tokio::join!(downstream, upstream_socket)
         else {

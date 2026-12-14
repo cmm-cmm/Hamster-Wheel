@@ -1860,6 +1860,11 @@ impl PhpWorkerPool {
         &self.shared.config.label
     }
 
+    #[cfg(unix)]
+    pub(crate) fn has_env(&self) -> bool {
+        !self.shared.config.worker.env.is_empty()
+    }
+
     pub fn queue_capacity(&self) -> usize {
         self.shared.config.queue_capacity
     }
@@ -3894,9 +3899,12 @@ async fn read_http_body(
     limit: usize,
     reservation: &mut BodyReservation,
 ) -> Result<Vec<u8>, HttpRequestError> {
-    // Bounded by the declared length, so a false declaration cannot make the
-    // server allocate ahead of what it has actually been charged for.
-    let mut bytes = Vec::with_capacity(declared.min(BODY_GROWTH_FLOOR));
+    // Do not pre-allocate `declared` before the first bytes arrive, so a client
+    // that declares a large Content-Length and sends nothing (or a trickle)
+    // stays within `BODY_GROWTH_FLOOR`. Once real data passes that floor, jump
+    // straight to `declared` (already admitted by `reservation`) rather than
+    // doubling repeatedly through 16 KiB, 32 KiB, ..., 1 MiB.
+    let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| HttpRequestError::Body)?;
         let Ok(data) = frame.into_data() else {
@@ -3907,14 +3915,8 @@ async fn read_http_body(
             return Err(HttpRequestError::TooLarge);
         }
         if needed > bytes.capacity() {
-            // Mirror Vec's own doubling, floored so a trickle of tiny frames
-            // does not consult the budget on every frame, and capped at the
-            // per-request limit. `needed` is already inside that cap.
-            let mut target = bytes.capacity().saturating_mul(2).max(BODY_GROWTH_FLOOR);
-            if target > limit {
-                target = limit;
-            }
-            let target = target.max(needed);
+            let target =
+                next_body_capacity(bytes.capacity(), bytes.is_empty(), needed, declared, limit);
             // Reserve, then allocate. The other order would let the process
             // hold memory the counter has not admitted yet.
             if !reservation.grow_to(target) {
@@ -3925,6 +3927,37 @@ async fn read_http_body(
         bytes.extend_from_slice(&data);
     }
     Ok(bytes)
+}
+
+/// Chooses the next buffer capacity for a request body.
+///
+/// A client that declares a large `Content-Length` and sends only a trickle
+/// stays within [`BODY_GROWTH_FLOOR`]. Once real bytes pass that floor, the
+/// buffer jumps straight to `declared` (already admitted by the reservation)
+/// instead of doubling repeatedly through 16 KiB, 32 KiB, ..., 1 MiB.
+fn next_body_capacity(
+    current_capacity: usize,
+    is_empty: bool,
+    needed: usize,
+    declared: usize,
+    limit: usize,
+) -> usize {
+    if declared >= needed && needed > BODY_GROWTH_FLOOR {
+        return declared;
+    }
+    if is_empty && declared == needed {
+        return declared;
+    }
+    // Mirror Vec's own doubling, floored so a trickle of tiny frames does not
+    // consult the budget on every frame, and capped at the per-request limit.
+    let mut target = current_capacity.saturating_mul(2).max(BODY_GROWTH_FLOOR);
+    if target > limit {
+        target = limit;
+    }
+    if declared > 0 && declared < target && declared >= needed {
+        target = declared;
+    }
+    target.max(needed)
 }
 
 fn build_worker_request(
@@ -5098,6 +5131,44 @@ mod tests {
         assert_eq!(final_request_sum, (REQUESTS + 8) as u64);
         pool.shutdown().await.unwrap();
         assert!(pool.pids().is_empty());
+    }
+
+    #[test]
+    fn declared_large_body_jumps_past_floor_without_preallocating_for_trickles() {
+        let limit = 1024 * 1024;
+        // Trickle client declaring 1 MiB and sending 1 byte stays at 8 KiB.
+        assert_eq!(
+            next_body_capacity(0, true, 1, limit, limit),
+            BODY_GROWTH_FLOOR
+        );
+        // Once real data passes 8 KiB, jump straight to the declared 1 MiB.
+        assert_eq!(
+            next_body_capacity(
+                BODY_GROWTH_FLOOR,
+                false,
+                BODY_GROWTH_FLOOR + 1,
+                limit,
+                limit
+            ),
+            limit
+        );
+        // A single 64 KiB first frame jumps straight to 1 MiB in one allocation.
+        assert_eq!(next_body_capacity(0, true, 64 * 1024, limit, limit), limit);
+        // A small single-frame body allocates its exact declared size.
+        assert_eq!(next_body_capacity(0, true, 200, 200, limit), 200);
+        // Chunked (declared == 0) doubles from 8 KiB up to the limit.
+        assert_eq!(
+            next_body_capacity(0, true, 100, 0, limit),
+            BODY_GROWTH_FLOOR
+        );
+        assert_eq!(
+            next_body_capacity(BODY_GROWTH_FLOOR, false, BODY_GROWTH_FLOOR + 1, 0, limit),
+            BODY_GROWTH_FLOOR * 2
+        );
+        assert_eq!(
+            next_body_capacity(768 * 1024, false, 800 * 1024, 0, limit),
+            limit
+        );
     }
 
     fn json_field(body: &str, field: &str) -> u64 {

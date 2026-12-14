@@ -235,10 +235,13 @@ rate is lower because each input is read twice and inputs are larger.
 - The socket wrappers (`WriteProgressTimeout`, lingering close) and the
   reverse proxy's response path. The PHP worker's frame reader is covered
   by `worker_stream` since 2026-12-13.
-- The server log, request identifiers, redirects and location headers, which
-  were added after the 2026-12-13 runs; their parsing is configuration, and
-  what reaches them from a request (the routed host, the request target, a
-  trusted identifier) is covered by unit and integration tests.
+- The server log, request identifiers, redirects and location headers:
+  `request_id` (`trust_incoming = true`), a relative `redirect` location
+  (`/old` -> `/`, `keep_path = true`, with an assertion rejecting any off-host
+  `Location: //` or `/\`) and per-location `headers` were added to `src/fuzz.rs`
+  on 2026-12-14 (`fuzz::tests::harness_exercises_redirects_headers_and_request_ids`);
+  a fresh 20-minute libFuzzer pass on Linux has not yet been re-run after that
+  fixture expansion.
 - Configuration parsing (`toml`), which only the operator controls.
 - Anything slower than one connection per execution: concurrency between
   connections, reloads under load. The soak test (`doc/SOAK.md`) covers

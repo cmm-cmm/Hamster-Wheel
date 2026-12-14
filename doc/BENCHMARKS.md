@@ -3840,3 +3840,59 @@ measured the same as TCP (three interleaved pairs: 49-56 µs against 50-61 µs).
 was taken at `-c 16` while the 216.4 M one was at `-c 4`. Measured again at
 `-c 4`, the same load as before, the total after the change is 135.5 M, a
 37% reduction, which matches the 80.3 M of `memset` removed.
+
+
+## Windows 0.9.0 baseline, POST body growth fix, and `+crt-static` A/B (2026-12-14)
+
+**Conditions.** Windows (`x86_64-pc-windows-msvc`), Intel Core i5-12400 (6 cores
+/ 12 threads), 32 GiB RAM, `rustc 1.98.1`, official **PHP 8.5.13 NTS x64**
+(`php.exe` and `php-cgi.exe`), client `oha 1.17.0` (`-w`, 6 s timed runs after
+warm-up of 100–2,000 requests), release builds, loopback. Base binary: `dev` at
+`da85f44` (with `server.tls.http2 = true` by default).
+
+### Windows 0.9.0 baseline (`da85f44`, median of 3 runs, 0 errors)
+
+| Cell | Median RPS | Min – Max RPS | p50 (ms) | p99 (ms) | Host CPU (µs/req) | Private RAM (MiB) |
+|---|---:|---|---:|---:|---:|---:|
+| Static 22 B, HTTP/1.1 C1 | 5,404.6 | 5,400.5 – 5,558.1 | 0.172 | 0.342 | 155.56 | 2.14 |
+| Static 22 B, HTTP/1.1 C32 | 11,245.6 | 11,158.3 – 11,271.6 | 2.799 | 3.649 | 263.57 | 7.24 |
+| Static 22 B, TLS + HTTP/2 C1 | 4,422.5 | 4,279.4 – 4,671.8 | 0.210 | 0.405 | 175.38 | 2.32 |
+| Static 22 B, TLS + HTTP/2 C32 | 10,482.2 | 9,678.9 – 10,767.4 | 2.999 | 3.748 | 299.05 | 7.61 |
+| PHP worker Hello, W4 C1 | 7,220.6 | 6,980.9 – 7,422.1 | 0.124 | 0.267 | 119.14 | 2.83 |
+| PHP worker Hello, W4 C32 | 37,142.0 | 36,204.8 – 38,280.6 | 0.784 | 1.779 | 126.92 | 5.58 |
+| PHP worker POST 1 MiB digest, W4 C16 | 1,201.0 | 1,061.9 – 1,266.5 | 12.485 | 28.662 | 4,139.76 | 8.84 |
+| FastCGI (`php-cgi` x4) Hello C1 | 6,310.6 | 6,240.8 – 6,345.3 | 0.138 | 0.307 | 65.82 | 2.42 |
+| FastCGI (`php-cgi` x4) JSON C16 | 22,304.3 | 22,204.8 – 22,324.7 | 0.705 | 0.947 | 96.48 | 6.92 |
+
+### A/B 1: `read_http_body` single-growth past `BODY_GROWTH_FLOOR` (5 interleaved pairs)
+
+**What changed.** On a POST with a declared `Content-Length`, `http_request`
+already reserved `declared` bytes against `BodyBudget`, yet `read_http_body`
+started at 8 KiB and doubled seven times (8 -> 16 -> ... -> 1,024 KiB) for a
+1 MiB body. `next_body_capacity` still caps zero/trickle clients at 8 KiB, but
+once real bytes pass 8 KiB it jumps straight to `declared` in one allocation.
+
+| Cell | Base (`da85f44`) med RPS (spread) | Candidate med RPS (spread) | Ratio | Host CPU (µs/req) | Errors |
+|---|---:|---:|---:|---:|---:|
+| PHP worker POST 1 MiB, W4 C16 | 1,490.3 (1,452.4 – 1,521.8) | **1,821.8** (1,633.7 – 1,877.1) | **1.222×** | 3,826.6 -> **2,281.0 (−40.4%)** | 0 / 0 |
+| PHP worker Hello, W4 C32 | 49,080.8 (45,218.1 – 49,914.1) | 48,841.7 (43,567.8 – 50,075.1) | 0.995× | 120.6 -> 123.6 (+2.5%) | 0 / 0 |
+
+FACT: non-overlapping spread on POST 1 MiB (base max 1,521.8 vs candidate min
+1,633.7 RPS) with 40.4% lower host CPU per request and no measurable change on
+body-free requests.
+
+### A/B 2: Windows `+crt-static` vs dynamic CRT (5 interleaved pairs)
+
+Binary size: `10,260,480` B (dynamic) vs `10,456,064` B (`+crt-static`),
+**+195.6 KiB (+1.9%)**, removing the `VCRUNTIME140.dll` runtime requirement on
+clean Windows machines.
+
+| Cell | Dynamic CRT med RPS (spread) | `+crt-static` med RPS (spread) | Ratio | Host CPU delta | Errors |
+|---|---:|---:|---:|---:|---:|
+| Static 22 B, C32 | 11,106.6 (10,041.1 – 11,458.6) | 11,250.1 (11,078.6 – 11,356.5) | 1.013× | −0.8% | 0 / 0 |
+| PHP worker Hello, W4 C32 | 49,460.4 (47,027.4 – 50,124.6) | 50,018.6 (49,225.8 – 50,187.3) | 1.011× | −0.0% | 0 / 0 |
+| PHP worker POST 1 MiB, W4 C16 | 1,909.1 (1,847.6 – 1,924.1) | 1,907.8 (1,872.3 – 1,914.6) | 0.999× | +0.4% | 0 / 0 |
+
+FACT: `+crt-static` is statistically indistinguishable from the dynamic CRT
+build across all three cells, so the Windows release ZIP uses `+crt-static`
+to ship a self-contained executable.

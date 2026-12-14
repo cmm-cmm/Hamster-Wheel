@@ -263,6 +263,19 @@ fn check_containment(output: &[u8]) {
             String::from_utf8_lossy(secret)
         );
     }
+    // A relative redirect must never produce an off-host `Location: //` or `/\`.
+    let text = String::from_utf8_lossy(output);
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("location")
+        {
+            let target = value.trim();
+            assert!(
+                !target.starts_with("//") && !target.starts_with("/\\"),
+                "off-host relative redirect emitted: {target:?}"
+            );
+        }
+    }
 }
 
 /// How long one connection may take, in paused time: the clock only moves
@@ -378,10 +391,22 @@ path = "/api"
 handler = "not_found"
 
 [[hosts.locations]]
+path = "/old"
+handler = "redirect"
+
+[hosts.locations.redirect]
+to = "/"
+status = 308
+keep_path = true
+
+[[hosts.locations]]
 path = "/text"
 handler = "static"
 root = "compressed"
 compress = ["zstd", "br", "gzip"]
+
+[hosts.locations.headers]
+X-Content-Type-Options = "nosniff"
 
 [[hosts.locations]]
 path = "/"
@@ -568,5 +593,32 @@ mod tests {
             0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00,
         ];
         http2_connection(input);
+    }
+
+    #[test]
+    fn harness_exercises_redirects_headers_and_request_ids() {
+        let redirected = http1(
+            "GET /old//evil.example/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: trace-9\r\n\r\n",
+        );
+        assert!(redirected.starts_with("HTTP/1.1 308"), "{redirected}");
+        assert!(
+            redirected.contains("location: /old//evil.example/x\r\n"),
+            "{redirected}"
+        );
+        assert!(
+            redirected.contains("x-request-id: trace-9\r\n"),
+            "{redirected}"
+        );
+        check_containment(redirected.as_bytes());
+
+        let headed = http1(
+            "GET /text/page.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",
+        );
+        assert!(headed.starts_with("HTTP/1.1 200 OK"), "{headed}");
+        assert!(
+            headed.contains("x-content-type-options: nosniff\r\n"),
+            "{headed}"
+        );
+        assert!(headed.contains("x-request-id: "), "{headed}");
     }
 }

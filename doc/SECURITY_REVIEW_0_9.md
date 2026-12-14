@@ -584,6 +584,34 @@ through the proxy (PR #31). None of them was on `main` or in a release.
   who exposes WebSocket to untrusted clients should lower the idle timeout
   or raise `max_connections`. Shutdown closes tunnels at once.
 
+## Hardening pass (2026-12-14)
+
+Three standing items from the sections above were closed:
+
+1. **WebSocket tunnel cap below `server.max_connections`.** Each proxy location
+   with `websocket = true` now accepts `websocket_max_connections`
+   (`1..=server.max_connections`), enforced by a per-location semaphore acquired
+   before dialing the upstream and held for the tunnel's lifetime; excess
+   upgrades answer `503 Service Unavailable` without starving ordinary HTTP
+   connections. Test:
+   `proxy::tests::websocket_max_connections_refuses_excess_tunnels_and_releases_on_close`.
+2. **Advisory startup checks on Unix for root and world-readable secrets.** At
+   startup on Unix, `server::run` logs a warning if `geteuid() == 0`, if any
+   configured TLS private key has the world-readable bit (`o+r`), or if the
+   configuration file carries `php.env` and is world-readable. Startup is not
+   refused and secret values are never printed. Test:
+   `server::http2_error_tests::world_readable_mode_bit_matches_unix_other_read`.
+3. **Expanded fuzz fixture invariants.** `src/fuzz.rs` now includes a relative
+   `redirect` location (`/old` -> `/`, `keep_path = true`) and per-location
+   response headers beside `[server.request_id]` (`trust_incoming = true`), and
+   asserts that no response ever emits an off-host relative `Location: //` or
+   `Location: /\`. Test: `fuzz::tests::harness_exercises_redirects_headers_and_request_ids`.
+4. **Windows 0.9.0 verification and PHP runtime.** Verified on Windows MSVC
+   (`rustc 1.98.1`) with official **PHP 8.5.13 NTS x64** (above the 8.5.12-1
+   security floor), `cargo audit --deny warnings` clean (138 crates, 1,641
+   advisories), HTTP/2 enabled by default with TLS, and the tracked third-party
+   binary `ssl/legacy.dll` removed from the repository.
+
 ## What this review did not do
 
 - No race harness, no penetration test and no third-party review. Fuzzing
@@ -594,5 +622,4 @@ through the proxy (PR #31). None of them was on `main` or in a release.
 - On Linux: no SELinux or AppArmor profile, no seccomp filter beyond what
   the unit sets, and no review of distributions other than Ubuntu 24.04.
 - No check of client certificate revocation (no CRL, no OCSP for client
-  certificates), and no limit on WebSocket tunnels below
-  `server.max_connections`.
+  certificates).

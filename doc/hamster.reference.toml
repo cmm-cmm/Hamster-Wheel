@@ -167,6 +167,7 @@ max_idle = 64                 # idle connections kept, 0-4096; 0: no reuse
 preserve_host = true          # forward the client's Host
 websocket = false             # relay WebSocket upgrades (Reverb, Socket.IO, Next.js HMR)
 websocket_idle_timeout = 3600 # seconds, 1-86400, with no byte either way; needs websocket = true
+websocket_max_connections = 256 # concurrent tunnels for this location, 1-server.max_connections; needs websocket = true
 
 # Several upstreams for one location: taken in turn; a request whose
 # connection is refused or times out moves to the next one, and that upstream

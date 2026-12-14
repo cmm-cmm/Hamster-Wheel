@@ -394,6 +394,7 @@ struct RawProxy {
     preserve_host: Option<bool>,
     websocket: Option<bool>,
     websocket_idle_timeout: Option<u64>,
+    websocket_max_connections: Option<usize>,
     health_check: Option<RawHealthCheck>,
 }
 
@@ -662,6 +663,19 @@ impl RuntimeConfig {
     /// The administrative listener's settings, when one was configured.
     pub fn admin(&self) -> Option<crate::admin::Settings> {
         self.admin
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn config_file_path(&self) -> Option<&Path> {
+        match &self.source {
+            ConfigSelection::File(path) => Some(path.as_path()),
+            ConfigSelection::BuiltIn => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn has_php_env(&self) -> bool {
+        self.php_pools.iter().any(|pool| pool.has_env())
     }
 
     /// Which compilation of the configuration is serving.
@@ -1205,6 +1219,7 @@ enum ValidatedHandler {
         preserve_host: bool,
         websocket: bool,
         websocket_idle_timeout: Duration,
+        websocket_max_connections: Option<usize>,
         health: Option<HealthCheck>,
     },
     FastCgi {
@@ -1771,7 +1786,7 @@ pub(crate) fn validate_raw(
                             "{context}.proxy is required for handler \"proxy\""
                         ))
                     })?;
-                    validate_proxy(proxy, &context)?
+                    validate_proxy(proxy, &context, http_limits.max_connections)?
                 }
                 "fastcgi" => {
                     if location.php.is_some() {
@@ -2151,7 +2166,11 @@ fn parse_upstream(upstream: &str, field: &str) -> Result<(String, u16, String), 
     Ok((host.to_owned(), port, authority.as_str().to_owned()))
 }
 
-fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, ConfigError> {
+fn validate_proxy(
+    proxy: RawProxy,
+    context: &str,
+    max_connections: usize,
+) -> Result<ValidatedHandler, ConfigError> {
     let (endpoints, fail_timeout) = match (&proxy.upstream, &proxy.upstreams) {
         (Some(upstream), None) => {
             if proxy.fail_timeout.is_some() {
@@ -2261,6 +2280,22 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
             )));
         }
     };
+    let websocket_max_connections = match proxy.websocket_max_connections {
+        None => None,
+        Some(limit) => {
+            if !websocket {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.proxy.websocket_max_connections is set but websocket is not enabled"
+                )));
+            }
+            if limit == 0 || limit > max_connections {
+                return Err(ConfigError::Validation(format!(
+                    "{context}.proxy.websocket_max_connections must be between 1 and server.max_connections ({max_connections})"
+                )));
+            }
+            Some(limit)
+        }
+    };
     let health = match proxy.health_check {
         None => None,
         Some(_) if proxy.upstreams.is_none() => {
@@ -2282,6 +2317,7 @@ fn validate_proxy(proxy: RawProxy, context: &str) -> Result<ValidatedHandler, Co
         preserve_host: proxy.preserve_host.unwrap_or(true),
         websocket,
         websocket_idle_timeout,
+        websocket_max_connections,
     })
 }
 
@@ -2585,6 +2621,7 @@ pub(crate) fn compile_validated_from(
                     preserve_host,
                     websocket,
                     websocket_idle_timeout,
+                    websocket_max_connections,
                     health,
                 } => {
                     let several = endpoints.len() > 1;
@@ -2617,7 +2654,7 @@ pub(crate) fn compile_validated_from(
                             location_label.clone()
                         };
                         let fingerprint = format!(
-                            "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}|{health:?}"
+                            "{address}|{authority:?}|{connect_timeout:?}|{response_header_timeout:?}|{progress_timeout:?}|{idle_timeout:?}|{max_idle}|{preserve_host}|{websocket}|{websocket_idle_timeout:?}|{websocket_max_connections:?}|{health:?}"
                         );
                         identity
                             .upstreams
@@ -2649,7 +2686,11 @@ pub(crate) fn compile_validated_from(
                         upstreams.push(Arc::clone(&upstream));
                         members.push(upstream);
                     }
-                    Handler::proxy_group(UpstreamGroup::new(members, fail_timeout))
+                    Handler::proxy_group(UpstreamGroup::with_websocket_limit(
+                        members,
+                        fail_timeout,
+                        websocket_max_connections,
+                    ))
                 }
             };
             let handler = match location.compression {

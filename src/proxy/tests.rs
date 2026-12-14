@@ -2610,3 +2610,57 @@ fn a_health_status_line_passes_only_for_2xx_and_3xx() {
     assert!(status_of(b"HTTP/1.1 2000 OK").is_err());
     assert!(status_of(b"HTTP/2 200").is_err());
 }
+
+#[tokio::test]
+async fn websocket_max_connections_refuses_excess_tunnels_and_releases_on_close() {
+    let listener = upstream_listener(None).await;
+    let upstream = websocket_upstream(listener.local_addr().unwrap(), Duration::from_secs(60));
+    let group = UpstreamGroup::with_websocket_limit(
+        vec![Arc::clone(&upstream)],
+        Duration::from_secs(30),
+        Some(1),
+    );
+    let proxy = Proxy::start_group(group).await;
+
+    // First WebSocket upgrade takes the single allowed tunnel slot.
+    let (mut first_client, mut first_origin) = open_tunnel(&proxy, &listener).await;
+    first_client.write_all(b"hello").await.unwrap();
+    expect_bytes(&mut first_origin, &mut Vec::new(), b"hello").await;
+
+    // Second concurrent WebSocket upgrade is refused with 503 before dialing upstream.
+    let mut second_client = client(proxy.address).await;
+    second_client
+        .write_all(WEBSOCKET_OPENING.as_bytes())
+        .await
+        .unwrap();
+    let mut second_buf = Vec::new();
+    let head = read_head(&mut second_client, &mut second_buf)
+        .await
+        .expect("503 response head");
+    assert_eq!(status(&head), 503, "{head}");
+    drop(second_client);
+
+    // Closing the first tunnel frees the slot so a subsequent upgrade succeeds.
+    drop(first_client);
+    drop(first_origin);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (mut next_client, mut next_origin) =
+            match timeout(Duration::from_millis(200), open_tunnel(&proxy, &listener)).await {
+                Ok(pair) => pair,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(_) => panic!("WebSocket slot was not released after first tunnel closed"),
+            };
+        next_client.write_all(b"again").await.unwrap();
+        expect_bytes(&mut next_origin, &mut Vec::new(), b"again").await;
+        drop(next_client);
+        drop(next_origin);
+        break;
+    }
+
+    assert_eq!(upstream.snapshot().websocket_upgrades, 2);
+    proxy.stop().await;
+}
