@@ -6,7 +6,9 @@ to the document that holds the detail. Packaging itself (what the `.deb`,
 tarball and image contain, and what was verified) is in
 `doc/LINUX_PACKAGING.md`; Windows services are in `doc/WINDOWS_OPERATIONS.md`.
 Building any of these from source, on Windows, Linux or Docker, is in
-`doc/BUILDING.md`.
+`doc/BUILDING.md`. For a Vietnamese installation and operations guide covering
+the packaged Windows ZIP, Linux `.deb`/`.tar.gz`, and Docker image, see
+`doc/INSTALL_WINDOWS_LINUX_DOCKER.md`.
 
 ## 1. Install
 

@@ -18,12 +18,12 @@ COPY . .
 # THIRD_PARTY_LICENSES.md must describe this Cargo.lock (see
 # packaging/third-party-licenses.py).
 RUN test "$(tr -d '\r' <Cargo.lock | sha256sum | cut -d' ' -f1)" = \
-         "$(sed -n 's/^Cargo.lock sha256 (line endings normalised): //p' THIRD_PARTY_LICENSES.md)" \
+         "$(tr -d '\r' <THIRD_PARTY_LICENSES.md | sed -n 's/^Cargo.lock sha256 (line endings normalised): //p')" \
     || { echo "THIRD_PARTY_LICENSES.md is out of date with Cargo.lock" >&2; exit 1; }
 RUN cargo build --release --locked \
     && install -D -m 0755 target/release/hamster-wheel /out/usr/bin/hamster-wheel \
     && mkdir -p /out/usr/share/hamster-wheel/php-worker \
-    && for file in $(grep -v '^#' packaging/php-worker-files.txt | grep -v '^$'); do \
+    && for file in $(tr -d '\r' <packaging/php-worker-files.txt | grep -v '^#' | grep -v '^$'); do \
            install -m 0644 "fixtures/php-worker/$file" /out/usr/share/hamster-wheel/php-worker/; \
        done \
     && install -D -m 0644 packaging/linux/public/index.html /out/usr/share/hamster-wheel/public/index.html \

@@ -139,6 +139,7 @@ root = "public"
     }
 
     foreach ($doc in @(
+        'INSTALL_WINDOWS_LINUX_DOCKER.md',
         'BUILDING.md',
         'DEPLOYMENT.md',
         'WINDOWS_OPERATIONS.md',

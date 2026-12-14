@@ -5,7 +5,7 @@
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 package_version() {
-    sed -n 's/^version = "\(.*\)"$/\1/p' "$repo_root/Cargo.toml" | head -n 1
+    tr -d '\r' <"$repo_root/Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1
 }
 
 source_date_epoch() {
@@ -17,7 +17,7 @@ source_date_epoch() {
 }
 
 php_worker_files() {
-    grep -v '^#' "$repo_root/packaging/php-worker-files.txt" | grep -v '^$'
+    tr -d '\r' <"$repo_root/packaging/php-worker-files.txt" | grep -v '^#' | grep -v '^$'
 }
 
 # Every `require __DIR__ . '/x.php'` in a shipped file must be shipped too,
@@ -46,8 +46,8 @@ check_php_worker_closure() {
 # packaging a list for other crates than the binary links would be wrong.
 check_third_party_licenses() {
     local recorded current
-    recorded=$(sed -n 's/^Cargo.lock sha256 (line endings normalised): //p' \
-        "$repo_root/THIRD_PARTY_LICENSES.md")
+    recorded=$(tr -d '\r' <"$repo_root/THIRD_PARTY_LICENSES.md" \
+        | sed -n 's/^Cargo.lock sha256 (line endings normalised): //p')
     current=$(tr -d '\r' <"$repo_root/Cargo.lock" | sha256sum | cut -d' ' -f1)
     [[ -n "$recorded" && "$recorded" == "$current" ]] || {
         echo "packaging: THIRD_PARTY_LICENSES.md is out of date with Cargo.lock;" \
@@ -66,7 +66,7 @@ stage_common() {
     for file in $(php_worker_files); do
         install -m 0644 "$repo_root/fixtures/php-worker/$file" "$dest_php/$file"
     done
-    for file in LINUX_PACKAGING.md CONFIGURATION.md CONFIG_RELOAD_0_8.md PHP_WORKER.md \
+    for file in INSTALL_WINDOWS_LINUX_DOCKER.md LINUX_PACKAGING.md CONFIGURATION.md CONFIG_RELOAD_0_8.md PHP_WORKER.md \
         PHP_APPLICATION_COMPATIBILITY.md LARAVEL_WORKER_0_4.md TLS_V1.md HTTP2.md \
         OBSERVABILITY_0_8.md ACCESS_LOG_0_8.md PACKAGING_UPGRADE_ROLLBACK.md \
         SERVER_LOG.md DEPLOYMENT.md COMPRESSION.md FASTCGI_V1.md BUILDING.md hamster.reference.toml; do
@@ -74,7 +74,11 @@ stage_common() {
     done
     install -m 0644 "$repo_root/LICENSE" "$dest_doc/LICENSE"
     install -m 0644 "$repo_root/THIRD_PARTY_LICENSES.md" "$dest_doc/THIRD_PARTY_LICENSES.md"
-    git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
+    if [[ -n "${HAMSTER_BUILD_STAMP:-}" ]]; then
+        printf '%s\n' "$HAMSTER_BUILD_STAMP" >"$dest_doc/BUILD"
+    else
+        git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
+    fi
 }
 
 # The binary: a path given by the caller, or a fresh `cargo build --release`.
