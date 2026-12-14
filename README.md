@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="icon/svg/hamster-wheel-c02-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="icon/svg/hamster-wheel-c02-horizontal-light.svg">
+    <img alt="Hamster Wheel" src="icon/svg/hamster-wheel-c02-horizontal-light.svg" width="380">
+  </picture>
+</p>
+
 # Hamster Wheel
 
 [![CI](https://github.com/cmm-cmm/Hamster-Wheel/actions/workflows/ci.yml/badge.svg)](https://github.com/cmm-cmm/Hamster-Wheel/actions/workflows/ci.yml)

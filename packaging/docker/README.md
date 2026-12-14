@@ -1,3 +1,5 @@
+![Hamster Wheel Logo](https://raw.githubusercontent.com/cmm-cmm/Hamster-Wheel/main/icon/png/hamster-wheel-c02-icon-128.png)
+
 # Hamster Wheel
 
 **Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)**.
