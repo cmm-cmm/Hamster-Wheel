@@ -1,10 +1,12 @@
 use std::{
+    borrow::Cow,
     fmt, io,
     net::{IpAddr, SocketAddr},
     ops::Range,
 };
 
 use bytes::{BufMut, Bytes};
+use hyper::{HeaderMap, Method, Uri};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{response_body::WorkerBody, transport::Scheme};
@@ -101,12 +103,24 @@ pub(crate) struct WorkerRequest {
     pub scheme: Scheme,
     pub peer_addr: SocketAddr,
     pub local_addr: SocketAddr,
-    pub method: Vec<u8>,
-    pub uri: Vec<u8>,
-    pub path: Vec<u8>,
-    pub query: Vec<u8>,
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The request's own method, target and headers, moved from the HTTP
+    /// request rather than copied: the frame encoder reads them in place, so
+    /// a request costs no allocation per header on its way to the worker.
+    pub method: Method,
+    pub target: Uri,
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
+}
+
+/// The request target as the client sent it. An origin-form target (the
+/// usual case) is borrowed; only an absolute-form one is formatted.
+fn request_target(target: &Uri) -> Cow<'_, str> {
+    match target.path_and_query() {
+        Some(path_and_query) if target.scheme().is_none() && target.authority().is_none() => {
+            Cow::Borrowed(path_and_query.as_str())
+        }
+        _ => Cow::Owned(target.to_string()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +137,9 @@ pub(crate) enum WorkerHttpVersion {
 pub(crate) struct WorkerResponse {
     pub request_id: u64,
     pub status: u16,
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Views into the payload the head arrived in, like `body`: a header
+    /// becomes a `HeaderValue` without being copied.
+    pub headers: Vec<(Bytes, Bytes)>,
     /// A view into the payload the response arrived in, so a large body is
     /// never copied out of it. Empty when `stream` carries the body.
     pub body: Bytes,
@@ -402,9 +418,10 @@ where
     };
     let (head, body_length) = decode_response_head(&mut decoder)?;
     let body_start = decoder.position;
-    let first = Bytes::from(prefix).slice(body_start..);
+    let prefix = Bytes::from(prefix);
+    let first = prefix.slice(body_start..);
     Ok(ResponseStart::Parts {
-        head: head.with_body(Bytes::new()),
+        head: head.with_body(&prefix, Bytes::new()),
         commit,
         first,
         body_length,
@@ -595,17 +612,21 @@ pub(crate) fn encode_request_frame(
         )));
     }
     let inline = request.body.len() <= INLINE_BODY_LIMIT;
+    let method = request.method.as_str().as_bytes();
+    let uri = request_target(&request.target);
+    let path = request.target.path().as_bytes();
+    let query = request.target.query().unwrap_or_default().as_bytes();
     // Fixed fields: kind, id, version, scheme, two endpoints of at most
     // 1 + 16 + 2 bytes, five length prefixes and the header count.
     let fields = request
         .headers
         .iter()
-        .map(|(name, value)| 6 + name.len() + value.len())
+        .map(|(name, value)| 6 + name.as_str().len() + value.len())
         .sum::<usize>()
-        + request.method.len()
-        + request.uri.len()
-        + request.path.len()
-        + request.query.len()
+        + method.len()
+        + uri.len()
+        + path.len()
+        + query.len()
         + if inline { request.body.len() } else { 0 };
     let mut payload = Vec::with_capacity(4 + 11 + 2 * 19 + 18 + 2 + fields);
     // The length prefix, filled in once the payload length is known.
@@ -623,18 +644,18 @@ pub(crate) fn encode_request_frame(
     });
     push_endpoint(&mut payload, request.peer_addr);
     push_endpoint(&mut payload, request.local_addr);
-    push_bytes_u16(&mut payload, &request.method, "method")?;
-    push_bytes_u32(&mut payload, &request.uri, "URI")?;
-    push_bytes_u32(&mut payload, &request.path, "path")?;
-    push_bytes_u32(&mut payload, &request.query, "query")?;
+    push_bytes_u16(&mut payload, method, "method")?;
+    push_bytes_u32(&mut payload, uri.as_bytes(), "URI")?;
+    push_bytes_u32(&mut payload, path, "path")?;
+    push_bytes_u32(&mut payload, query, "query")?;
     push_u16(
         &mut payload,
         u16::try_from(request.headers.len())
             .map_err(|_| ProtocolError::Invalid("too many request headers".to_owned()))?,
     );
     for (name, value) in &request.headers {
-        push_bytes_u16(&mut payload, name, "header name")?;
-        push_bytes_u32(&mut payload, value, "header value")?;
+        push_bytes_u16(&mut payload, name.as_str().as_bytes(), "header name")?;
+        push_bytes_u32(&mut payload, value.as_bytes(), "header value")?;
     }
     let body: &[u8] = if inline {
         push_bytes_u32(&mut payload, &request.body, "body")?;
@@ -691,7 +712,9 @@ pub(crate) fn decode_response(payload: &[u8]) -> Result<WorkerResponse, Protocol
     let mut decoder = Decoder::new(payload);
     decoder.expect_kind(RESPONSE, "RESPONSE")?;
     let (head, body) = decode_response_fields(decoder)?;
-    Ok(head.with_body(Bytes::copy_from_slice(&payload[body])))
+    let payload = Bytes::copy_from_slice(payload);
+    let body = payload.slice(body);
+    Ok(head.with_body(&payload, body))
 }
 
 /// Whether the worker has finished its own work for the request.
@@ -722,22 +745,30 @@ pub(crate) fn decode_response_commit(
     };
     let (head, body) = decode_response_fields(decoder)?;
     // The body is the payload's tail; keep it in place instead of copying.
-    Ok((head.with_body(Bytes::from(payload).slice(body)), commit))
+    let payload = Bytes::from(payload);
+    let body = payload.slice(body);
+    Ok((head.with_body(&payload, body), commit))
 }
 
 /// A decoded response before its body is attached.
 struct ResponseHead {
     request_id: u64,
     status: u16,
-    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Name and value ranges within the payload the head was decoded from.
+    headers: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl ResponseHead {
-    fn with_body(self, body: Bytes) -> WorkerResponse {
+    /// `payload` is the buffer the head was decoded from.
+    fn with_body(self, payload: &Bytes, body: Bytes) -> WorkerResponse {
         WorkerResponse {
             request_id: self.request_id,
             status: self.status,
-            headers: self.headers,
+            headers: self
+                .headers
+                .into_iter()
+                .map(|(name, value)| (payload.slice(name), payload.slice(value)))
+                .collect(),
             body,
             stream: None,
         }
@@ -775,7 +806,9 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
     }
     let mut headers = Vec::with_capacity(header_count);
     for _ in 0..header_count {
-        headers.push((decoder.bytes_u16()?.to_vec(), decoder.bytes_u32()?.to_vec()));
+        let name = decoder.range_u16()?;
+        let value = decoder.range_u32()?;
+        headers.push((name, value));
     }
     let length = decoder.u32()? as usize;
     Ok((
@@ -858,6 +891,22 @@ impl<'a> Decoder<'a> {
 
     fn u64(&mut self) -> Result<u64, ProtocolError> {
         Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    /// Where the next u16-prefixed field lies in the input, consumed.
+    fn range_u16(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u16()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
+    }
+
+    /// Where the next u32-prefixed field lies in the input, consumed.
+    fn range_u32(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u32()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
     }
 
     fn bytes_u16(&mut self) -> Result<&'a [u8], ProtocolError> {
@@ -969,16 +1018,44 @@ mod tests {
             scheme: Scheme::Https,
             peer_addr: "127.0.0.2:43210".parse().unwrap(),
             local_addr: "[2001:db8::1]:8080".parse().unwrap(),
-            method: b"POST".to_vec(),
-            uri: b"/echo?q=a%0Ab".to_vec(),
-            path: b"/echo".to_vec(),
-            query: b"q=a%0Ab".to_vec(),
-            headers: vec![
-                (b"x-repeat".to_vec(), b"one".to_vec()),
-                (b"x-repeat".to_vec(), b"two\0\nthree".to_vec()),
-            ],
+            method: Method::POST,
+            target: Uri::from_static("/echo?q=a%0Ab"),
+            headers: {
+                let mut headers = HeaderMap::new();
+                headers.append("x-repeat", hyper::header::HeaderValue::from_static("one"));
+                // A tab and obs-text: the widest a header value can be.
+                headers.append(
+                    "x-repeat",
+                    hyper::header::HeaderValue::from_bytes(b"two\t\xffthree").unwrap(),
+                );
+                headers
+            },
             body: vec![0, 10, 13, 255],
         }
+    }
+
+    #[test]
+    fn request_target_matches_the_formatted_uri_it_replaces() {
+        // Before targets were borrowed, the frame carried `Uri::to_string()`.
+        for target in [
+            "/",
+            "/a/b?c=d",
+            "/a?",
+            "/a?b?c",
+            "/%E2%9C%93?q=%20",
+            "*",
+            "http://example.com",
+            "http://example.com/a?b",
+            "https://user@example.com:8443/x",
+            "example.com:443",
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            assert_eq!(request_target(&uri), uri.to_string(), "{target}");
+        }
+        assert!(matches!(
+            request_target(&Uri::from_static("/a?b")),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -992,15 +1069,15 @@ mod tests {
         assert_eq!(decoder.bytes(1).unwrap(), [SCHEME_HTTPS]);
         assert_eq!(decode_endpoint(&mut decoder), request.peer_addr);
         assert_eq!(decode_endpoint(&mut decoder), request.local_addr);
-        assert_eq!(decoder.bytes_u16().unwrap(), request.method);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.uri);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.path);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.query);
+        assert_eq!(decoder.bytes_u16().unwrap(), b"POST");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"/echo?q=a%0Ab");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"/echo");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"q=a%0Ab");
         let header_count = decoder.u16().unwrap();
         assert_eq!(header_count, 2);
-        for expected in &request.headers {
-            assert_eq!(decoder.bytes_u16().unwrap(), expected.0);
-            assert_eq!(decoder.bytes_u32().unwrap(), expected.1);
+        for expected in [&b"one"[..], b"two\t\xffthree"] {
+            assert_eq!(decoder.bytes_u16().unwrap(), b"x-repeat");
+            assert_eq!(decoder.bytes_u32().unwrap(), expected);
         }
         assert_eq!(decoder.bytes_u32().unwrap(), request.body);
         decoder.finish().unwrap();
@@ -1173,7 +1250,10 @@ mod tests {
         assert_eq!(read.response.status, 200);
         assert_eq!(
             read.response.headers,
-            [(b"content-type".to_vec(), b"text/html".to_vec())]
+            [(
+                Bytes::from_static(b"content-type"),
+                Bytes::from_static(b"text/html")
+            )]
         );
         assert!(read.response.body.is_empty());
         assert!(read.body == payload[payload.len() - body_len..]);

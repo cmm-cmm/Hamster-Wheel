@@ -10,7 +10,7 @@ document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMAR
 `doc/WORKER_LIFECYCLE_0_3.md`.
 
 `src/` holds `main.rs`, `lib.rs`, and the runtime modules `server`, `config`, `router`, `handler`,
-`static_files`, `php_worker`, `php_protocol`, `php_prefork`, `proxy`, `tunnel`, `tls`, `http2`,
+`static_files`, `php_worker`, `php_protocol`, `php_prefork`, `sendfile`, `sd_notify`, `proxy`, `tunnel`, `tls`, `http2`,
 `compression`, `conditional`, `content_coding`, `redirect`, `request_id`, `oplog`, `access_log`,
 `metrics`, `admin`, `validate`, `fastcgi` (FastCGI to operator-started `php-cgi` or PHP-FPM, see
 `doc/FASTCGI_V1.md`) and their helpers. The `*_profile.rs` modules plus `profiling.rs` are
@@ -66,12 +66,16 @@ PHP 8.4 or newer). The FastCGI tests look for `php/8.5/php-cgi`, a symlink to th
 - `./benchmarks/static_http.ps1` and `./benchmarks/php_worker*.ps1` are end-to-end .NET load drivers
   that launch the release binary themselves, so build release first.
 - `benchmarks/linux_http.py` is the Linux counterpart (static, `not_found`, PHP worker and FastCGI
-  cells, client `oha`); `doc/LINUX_VERIFICATION.md` records how Linux was verified and what is not.
+  cells, `php_browser` with a browser's request headers, client `oha`); `doc/LINUX_VERIFICATION.md` records how Linux was verified and what is not.
 - `benchmarks/frankenphp_linux.py --frankenphp PATH [--laravel APP]` runs the same cells against
   FrankenPHP on the same host, interleaved; results are in `doc/FRANKENPHP_LINUX_COMPARISON.md`.
-- `benchmarks/linux_io.py [--php PATH] [large|cold|payload]` covers what the 22-byte cells miss:
+- `benchmarks/linux_io.py [--php PATH] [large|cold|payload|tls]` covers what the 22-byte cells miss:
   files past the 64 KiB inline read, files evicted from the page cache (alone and beside cached
-  traffic) and 1 MiB PHP worker bodies in each direction.
+  traffic) 1 MiB PHP worker bodies in each direction, the same 1 MiB file named by `X-Sendfile`,
+  and 22 B and 1 MiB over cleartext, TLS HTTP/1.1 and HTTP/2 (`tls` makes its own self-signed
+  certificate in a temporary directory).
+- `benchmarks/linux_saturation.py [static|php_w1|php_w4]` sweeps concurrency 1 to 256 and prints
+  each cell's declared saturation point (lowest concurrency within 95% of the peak median).
 
 Never report debug-build results as performance data. Record RPS, latency percentiles, CPU, RAM, and
 test conditions.

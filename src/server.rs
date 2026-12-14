@@ -300,6 +300,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         // Set before the graceful drain starts, so the first `status` or
         // `/ready` that can observe a drain already reports it.
         drain_flag.store(true, std::sync::atomic::Ordering::Release);
+        crate::sd_notify::stopping();
     };
     let mut reload_task = reload.map(tokio::spawn);
     // Off Windows this is the only way to ask for a configuration reload, so
@@ -399,6 +400,9 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     };
 
+    // Every listener is bound, every worker pool started and the admin
+    // listener answers: this is the point a `Type=notify` unit waits for.
+    crate::sd_notify::ready(config.generation());
     let serve_result = serve_listeners(
         listeners,
         Serving::Published(Arc::clone(&generations)),
@@ -1295,8 +1299,10 @@ fn configuration_reload_signal(
 #[cfg(not(windows))]
 async fn report_configuration_reload(generations: &Generations) {
     let serving = generations.current().generation();
+    crate::sd_notify::reloading();
     match generations.reload().await {
         Ok(published) => {
+            crate::sd_notify::reloaded(published.generation(), false);
             log_info!(
                 "Configuration reload published generation {} (was {serving})",
                 published.generation()
@@ -1308,6 +1314,7 @@ async fn report_configuration_reload(generations: &Generations) {
             );
         }
         Err(error) => {
+            crate::sd_notify::reloaded(serving, true);
             log_error!("Configuration reload refused; generation {serving} still serving: {error}");
             lifecycle!(
                 event::RELOAD_REFUSED,

@@ -79,6 +79,34 @@ could arm its own age deadline, and stall `max_worker_age` at generation three.
 `dispatcher_drains_idle_capabilities_without_a_pending_job` are the regression
 tests.
 
+### Memory and idle recycling (0.9.x)
+
+Two more planned policies, both OFF by default, follow the same path: they
+recycle only at a transaction boundary, take the same one-at-a-time permit,
+and are reported as `WorkerSpawnReason::MaxMemory` and `MaxIdle` without
+counting as failures.
+
+`max_worker_memory` (bytes) replaces a worker whose resident memory is above
+the limit. It is read from `/proc/<pid>/status` `VmRSS` on Linux and from the
+process working set (`K32GetProcessMemoryInfo`) on Windows, after a request
+and at most once a second; a request that finishes within a second of the
+last reading arms one more reading for when that second is up, so growth in a
+burst is still seen once the worker goes quiet. The request that pushed the
+worker over the limit completes normally; this is a soft ceiling for slow
+leaks, not a guard against one request allocating too much, which is PHP's
+`memory_limit`. Resident memory counts pages a forked worker still shares
+with its prefork parent, so with `prefork = true` set the limit above what the
+booted parent already holds.
+
+`max_idle_time` (seconds) replaces a worker that served at least one request
+and has then had none for that long. A worker that has never served is left
+alone: its replacement would boot to the same state, so recycling it would
+spend a bootstrap for nothing. An idle recycle waiting for the permit is
+dropped if the worker serves again meanwhile. The point is to release what a
+quiet application holds (connections, caches, a grown heap) after a burst.
+The idea, and the choice of resident memory as the measure, come from
+RoadRunner's supervisor (`doc/research/ROADRUNNER_COMPARISON_20261214.md`).
+
 ### Known 0.3.0 recycling limitation
 
 `max_requests` is a soft threshold, not a cap. Voluntary recycling holds a
@@ -363,6 +391,11 @@ what application it serves without the server needing to know what kind of
 application that is, which is what keeps framework-specific logic out of Rust
 entirely; see `doc/LARAVEL_WORKER_0_4.md`.
 
+systemd's notification variables (`NOTIFY_SOCKET`, `WATCHDOG_USEC`,
+`WATCHDOG_PID`) describe Hamster, not its workers, and are removed from every
+worker's environment after `php.env` is applied (`doc/LINUX_PACKAGING.md`,
+"systemd notifications").
+
 Because standard output is the frame stream, a worker script owns the whole of
 it. PHP's own diagnostics must be redirected to standard error before anything
 is loaded: PHP 8.5 emits deprecation notices for ordinary application code, and
@@ -582,6 +615,52 @@ What changes for the application:
 `a_script_that_cannot_fork_its_workers_fails_the_pool_at_start` and
 `pms_w4_forked_from_one_parent_isolates_controllers_and_recovers_only_failed_slot`
 pin this behavior.
+
+### X-Sendfile (opt-in)
+
+A download through the worker protocol costs the PHP process a read of the
+whole file, an encode into frames and a pipe copy, and Hamster holds the whole
+response in memory before sending it (up to `max_response_size`). With
+`php.sendfile_root` set, the application can instead answer `200` with an
+`X-Sendfile` header naming the file, and an empty body; Hamster then serves
+the file itself, as a static location would, while the worker is already
+free for the next request.
+
+- **Which files.** Only regular files beneath `sendfile_root`. The value is a
+  path relative to that directory (`reports/2026.pdf` or `/reports/2026.pdf`)
+  or an absolute path that starts with it, which is how Symfony writes it. It
+  is reduced to plain name components first: `..`, a drive, a stream name or
+  a backslash makes the value invalid. The file is then opened once and its
+  final location checked against the root on that same handle, so a link out
+  of the root is refused. The host's access rules (dot segments) and the
+  PHP-source denial apply as in a static location. Nothing absolute outside
+  the root is ever opened: such a value is read as a name beneath the root.
+- **What the client gets.** The file with `Content-Length`, `ETag`,
+  `Last-Modified` and `Accept-Ranges` from the file, so conditional requests
+  (`304`, `412`) and ranges (`206`, `416`) work as on a static location. The
+  application's other headers (`Content-Disposition`, `Cache-Control`,
+  cookies) are kept; its `Content-Type`, when it set one, replaces the type
+  guessed from the extension. Its `Content-Length`, `ETag`, `Last-Modified`
+  and body are discarded. A missing file, a directory or a denied name is
+  `404`; an invalid value or one that resolves outside the root is `500
+  Invalid X-Sendfile`, logged as a warning, since only the application can
+  have produced it.
+- **Other statuses.** On any status but `200` the header is removed and the
+  application's own response is sent.
+- **`X-Sendfile-Type`.** Hamster sets this request header to `X-Sendfile` on
+  every request to such a location, replacing whatever the client sent.
+  Symfony's `BinaryFileResponse`, behind Laravel's `response()->download()`
+  and `->file()`, reads it to decide to name the file rather than send it,
+  once the application has called
+  `BinaryFileResponse::trustXSendfileTypeHeader()` (for example in a service
+  provider's `boot`). Without that call nothing changes.
+- **Without `sendfile_root`.** Nothing changes: the header and the client's
+  `X-Sendfile-Type` pass through as before, so enabling the key is a
+  decision, not a side effect of an upgrade.
+
+The pattern is RoadRunner's `sendfile` middleware and nginx's
+`X-Accel-Redirect` (`doc/research/ROADRUNNER_COMPARISON_20261214.md`); unlike
+RoadRunner, an absolute path is never trusted on its own.
 
 ## HTTP Mapping and Validation
 

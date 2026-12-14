@@ -127,6 +127,41 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/sendfile':
+            $seen = '';
+            foreach ($request['headers'] as [$name, $value]) {
+                if (strtolower($name) === 'x-sendfile-type') {
+                    $seen = $value;
+                }
+            }
+            $response['status'] = (int) ($query['status'] ?? 200);
+            $response['headers'] = [
+                ['x-sendfile', (string) ($query['path'] ?? '')],
+                ['content-disposition', 'attachment; filename="report.txt"'],
+                ['x-sendfile-type-seen', $seen],
+            ];
+            $response['body'] = 'body from PHP';
+            break;
+        case '/page_headers':
+            // The response head of a Laravel page: eight headers, two cookies.
+            $response['headers'] = [
+                ['content-type', 'text/html; charset=UTF-8'],
+                ['cache-control', 'no-cache, private'],
+                ['date', 'Mon, 14 Dec 2026 12:00:00 GMT'],
+                ['x-frame-options', 'SAMEORIGIN'],
+                ['x-content-type-options', 'nosniff'],
+                ['vary', 'Accept-Encoding'],
+                ['set-cookie', 'XSRF-TOKEN=eyJpdiI6IkJ6Y2xTd0xXRkR1d1dBTmVlWnRrWkE9PSIsInZhbHVlIjoi; expires=Mon, 14 Dec 2026 14:00:00 GMT; Max-Age=7200; path=/; samesite=lax'],
+                ['set-cookie', 'laravel_session=eyJpdiI6ImN1WkZ5Y3hBTUN0dFZ6S2pPQ1JxUmc9PSIsInZhbHVlIjoi; expires=Mon, 14 Dec 2026 14:00:00 GMT; Max-Age=7200; path=/; httponly; samesite=lax'],
+            ];
+            break;
+        case '/retain':
+            // ?bytes=N: keeps N more bytes for the life of this worker, the
+            // way a leaking application grows, for max_worker_memory tests.
+            parse_str($request['query'], $query);
+            $GLOBALS['hamster_retained'][] = str_repeat('r', (int) ($query['bytes'] ?? 0));
+            $response['body'] = (string) memory_get_usage();
+            break;
         case '/big':
         case '/big-then-exit':
         case '/early-big':

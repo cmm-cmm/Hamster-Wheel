@@ -10,9 +10,16 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Hamster does not speak sd_notify; "exec" reports a start failure (a missing
-# binary, a bad user) as a failed start instead of a started-then-dead unit.
-Type=exec
+# Hamster sends READY=1 once every listener is bound and every PHP worker
+# pool has started, so "systemctl start" returns when the server serves and a
+# pool that cannot boot fails the start. Only the main process may notify;
+# PHP workers never see NOTIFY_SOCKET. A large pool that boots slower than
+# the default TimeoutStartSec (90 s) needs a longer one.
+Type=notify
+NotifyAccess=main
+# Uncomment to have systemd restart a server whose runtime stops scheduling
+# work for 30 s; Hamster pings at half the interval.
+#WatchdogSec=30
 User=hamster-wheel
 Group=hamster-wheel
 

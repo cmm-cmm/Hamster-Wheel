@@ -138,6 +138,24 @@ swapped in after validation does not change the served bytes; a prefix sibling
 (`unix_links_are_decided_on_where_they_resolve`,
 `unix_special_files_and_file_prefixes_are_not_found_without_blocking`).
 
+Raced on Linux (2026-12-14): `tests/containment_race.rs` swaps names from
+another thread while eight clients request them, under both `static_io`
+modes: a symlink renamed over between a directory inside and one outside, a
+directory replaced by a symlink to the outside one and back, and a file
+replaced by a symlink to an outside file and back. Every response must be
+`200` with the inside bytes, `403` or `404`, and both kinds must occur, so
+the swaps really landed during requests. The default run is two seconds per
+mode; `HAMSTER_RACE_SECONDS=60` in release served 1.98 million requests
+inline and 1.45 million on the blocking pool with no byte from outside.
+Checked against a mutant that takes the opened *name* as the final location
+(the pathname model): all three shapes then serve the outside file within
+the two-second run. `lookup_within`, which FastCGI static files and
+`X-Sendfile` use, has the same race in
+`sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`,
+which the same mutant also fails. Hard links are outside this model: a hard
+link inside the root is a name inside the root, and only the operator can
+keep one from pointing at a private file.
+
 ### Which thread runs it
 
 `static_io` (doc/CONFIGURATION.md) only chooses the thread: the connection's

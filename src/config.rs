@@ -40,6 +40,7 @@ use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
     valid_hostname,
 };
+use crate::sendfile::Sendfile;
 use crate::static_files::StaticIo;
 use crate::tls::{
     CertificateSource, DEFAULT_HANDSHAKE_TIMEOUT, MAX_HANDSHAKE_TIMEOUT, TlsListener, TlsName,
@@ -296,6 +297,10 @@ const MAX_THREADS: usize = 1024;
 /// response that fits in one, and at most 4 GiB.
 const MIN_PHP_MAX_RESPONSE_SIZE: u64 = crate::php_protocol::MAX_FRAME_LEN as u64;
 const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// A PHP CLI worker at rest is already tens of MiB; below this a limit would
+/// replace every worker after every request.
+const MIN_WORKER_MEMORY: u64 = 16 * 1024 * 1024;
+const MAX_WORKER_MEMORY: u64 = 1024 * 1024 * 1024 * 1024;
 
 const fn default_tls_http2() -> bool {
     true
@@ -420,6 +425,15 @@ struct RawPhpWorker {
     startup_timeout: Option<u64>,
     max_requests: Option<u64>,
     max_worker_age: Option<u64>,
+    /// Resident memory, in bytes, past which a worker is replaced after the
+    /// request that took it there. Linux and Windows only.
+    max_worker_memory: Option<u64>,
+    /// Seconds a worker that has served a request may stay idle before it is
+    /// replaced.
+    max_idle_time: Option<u64>,
+    /// Directory an `X-Sendfile` response header may name a file beneath.
+    /// Absent: the header is passed through untouched, as before.
+    sendfile_root: Option<PathBuf>,
     /// Extra environment for the worker process. The server never interprets
     /// these; they let a worker script be told where its application lives
     /// without the server needing to know what kind of application it is.
@@ -1201,11 +1215,14 @@ enum ValidatedHandler {
         startup_timeout: Duration,
         max_requests: Option<u64>,
         max_worker_age: Option<Duration>,
+        max_worker_memory: Option<u64>,
+        max_idle_time: Option<Duration>,
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
         max_request_body: usize,
         prefork: bool,
+        sendfile_root: Option<PathBuf>,
     },
     Proxy {
         /// `(host, port, authority)` of each upstream, in configuration order.
@@ -1669,6 +1686,32 @@ pub(crate) fn validate_raw(
                             "{context}.php.max_worker_age must be at least 1 second when configured"
                         )));
                     }
+                    if let Some(bytes) = php.max_worker_memory {
+                        if !cfg!(any(target_os = "linux", windows)) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory is supported only on Linux and Windows"
+                            )));
+                        }
+                        if !(MIN_WORKER_MEMORY..=MAX_WORKER_MEMORY).contains(&bytes) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory must be between {MIN_WORKER_MEMORY} and {MAX_WORKER_MEMORY} bytes"
+                            )));
+                        }
+                    }
+                    if php.max_idle_time == Some(0) {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.max_idle_time must be at least 1 second when configured"
+                        )));
+                    }
+                    if php
+                        .sendfile_root
+                        .as_ref()
+                        .is_some_and(|root| root.as_os_str().is_empty())
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.sendfile_root must not be empty"
+                        )));
+                    }
                     for name in php.env.keys() {
                         if name.is_empty() {
                             return Err(ConfigError::Validation(format!(
@@ -1763,11 +1806,16 @@ pub(crate) fn validate_raw(
                         startup_timeout,
                         max_requests: php.max_requests,
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
+                        max_worker_memory: php.max_worker_memory,
+                        max_idle_time: php.max_idle_time.map(Duration::from_secs),
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
                         max_request_body,
                         prefork: php.prefork,
+                        sendfile_root: php
+                            .sendfile_root
+                            .map(|root| resolve_path(base_directory, root)),
                     }
                 }
                 "proxy" => {
@@ -2546,12 +2594,32 @@ pub(crate) fn compile_validated_from(
                     startup_timeout,
                     max_requests,
                     max_worker_age,
+                    max_worker_memory,
+                    max_idle_time,
                     env,
                     respond_before_cleanup,
                     max_response_size,
                     max_request_body,
                     prefork,
+                    sendfile_root,
                 } => {
+                    // Outside the pool's fingerprint: it changes what the
+                    // handler does with a response, not the workers, so a
+                    // reload may change it without replacing the pool.
+                    let sendfile = sendfile_root
+                        .map(|configured| {
+                            canonical_directory(
+                                &configured,
+                                &format!(
+                                    "hosts[{host_index}] ({:?}).locations[{location_index}].php.sendfile_root",
+                                    host.name
+                                ),
+                            )
+                            .map(|root| {
+                                Arc::new(Sendfile::new(root, configured, Arc::clone(&host.access)))
+                            })
+                        })
+                        .transpose()?;
                     let executable = canonical_file(
                         &executable,
                         &format!(
@@ -2572,7 +2640,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2604,11 +2672,13 @@ pub(crate) fn compile_validated_from(
                             startup_timeout,
                             max_requests,
                             max_worker_age,
+                            max_worker_memory,
+                            max_idle_time,
                             body_budget: Arc::clone(&body_budget),
                         })),
                     };
                     php_pools.push(Arc::clone(&pool));
-                    Handler::php_worker(pool)
+                    Handler::php_worker_with_sendfile(pool, sendfile)
                 }
                 ValidatedHandler::Proxy {
                     endpoints,

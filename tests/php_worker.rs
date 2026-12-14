@@ -302,7 +302,12 @@ fn url_encode(value: &Path) -> String {
 async fn wait_for_marker(path: &Path) -> String {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(value) = tokio::fs::read_to_string(path).await {
+            // PHP's file_put_contents creates the file before it writes the
+            // pid, so an existing but empty marker is not there yet; every
+            // marker the fixtures write has content.
+            if let Ok(value) = tokio::fs::read_to_string(path).await
+                && !value.is_empty()
+            {
                 break value;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4906,6 +4911,271 @@ async fn the_configured_body_limit_sets_where_413_starts() {
         refused.starts_with(b"HTTP/1.1 413 "),
         "one byte over the lowered limit is 413, got {:?}",
         String::from_utf8_lossy(&refused[..refused.len().min(64)])
+    );
+    server.stop().await;
+}
+
+fn worker_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php")
+}
+
+async fn max_worker_memory_recycles_after_growth(options: &str) {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("max_worker_memory = 67108864\n{options}"),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_worker_memory(), Some(64 * 1024 * 1024));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker under the limit keeps serving in the same generation.
+    for _ in 0..3 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    // Retaining 96 MiB in a global puts resident memory past 64 MiB; the
+    // response still completes, and the generation is replaced after it.
+    let retained = server
+        .request(&close_request("/retain?bytes=100663296"))
+        .await;
+    assert!(retained.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(
+        recycled.workers[0].spawn_reason,
+        WorkerSpawnReason::MaxMemory
+    );
+    assert_eq!(recycled.workers[0].consecutive_failures, 0);
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_forked_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("prefork = true\n").await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_recycles_only_a_worker_that_served_and_went_quiet() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 1\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_idle_time(), Some(Duration::from_secs(1)));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker that has never served is not replaced for idling: a fresh
+    // generation would only be as cold as the one it replaces.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(recycled.workers[0].spawn_reason, WorkerSpawnReason::MaxIdle);
+
+    // Its replacement has served nothing, so it stays.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial + 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_keeps_a_busy_worker() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 2\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A request every 300 ms for three seconds: the worker is never idle for
+    // two, so it is never replaced although it outlives the idle limit.
+    for _ in 0..10 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+    server.stop().await;
+}
+
+fn response_text(response: &[u8]) -> String {
+    String::from_utf8_lossy(response).into_owned()
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn sendfile_root_serves_the_file_a_response_names() {
+    let directory = marker_path("sendfile");
+    std::fs::create_dir_all(directory.join("files")).unwrap();
+    std::fs::write(directory.join("files/report.txt"), "file from disk").unwrap();
+    std::fs::write(directory.join("outside.txt"), "outside").unwrap();
+    let files = directory.join("files");
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("sendfile_root = {}\n", toml_literal(&files)),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+
+    // A forged X-Sendfile-Type from the client is replaced, so the
+    // application sees what Hamster supports, not what the client claims.
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Accel-Redirect\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nfile from disk"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
+    );
+    assert!(
+        lower.contains("\r\ncontent-disposition: attachment"),
+        "{response}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 14\r\n"), "{response}");
+    assert!(lower.contains("\r\netag: "), "{response}");
+    assert!(!lower.contains("\r\nx-sendfile:"), "{response}");
+
+    // An absolute value beneath the root is accepted; a range is honoured.
+    let absolute = url_encode(&files.canonicalize().unwrap().join("report.txt"));
+    let response = response_text(
+        &server
+            .request(
+                format!(
+                    "GET /sendfile?path={absolute} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nfile"), "{response}");
+
+    // Nothing outside the root, however it is spelled.
+    let outside = url_encode(&directory.join("outside.txt"));
+    for path in ["..%2Foutside.txt".to_owned(), outside] {
+        let response = response_text(
+            &server
+                .request(&close_request(&format!("/sendfile?path={path}")))
+                .await,
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 500 ") || response.starts_with("HTTP/1.1 404 "),
+            "{path}: {response}"
+        );
+        assert!(!response.contains("outside"), "{path}: {response}");
+    }
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=missing.txt"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{response}"
+    );
+
+    // Any status but 200 keeps the application's body, without the header.
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=report.txt&status=403"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    assert!(!response.to_ascii_lowercase().contains("\r\nx-sendfile:"));
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn without_sendfile_root_the_header_passes_through() {
+    let server = TestServer::start().await;
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Sendfile\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile: report.txt\r\n"),
+        "{response}"
+    );
+    // Unchanged from before the key existed: what the client sent.
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
     );
     server.stop().await;
 }

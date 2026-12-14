@@ -37,6 +37,8 @@ mod response_body;
 pub mod router;
 #[cfg(feature = "profiling")]
 pub mod routing_profile;
+mod sd_notify;
+mod sendfile;
 pub mod server;
 mod static_files;
 #[cfg(test)]
