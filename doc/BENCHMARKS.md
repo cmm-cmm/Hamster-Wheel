@@ -4228,3 +4228,122 @@ INFERENCE: on this host the declared operating points are C128 for small
 static files and C8 per PHP worker; above them extra concurrency only adds
 waiting. They describe this four-vCPU shared host, not a dedicated server,
 and the sweep is the procedure to repeat on the target machine.
+
+
+## v0.9.1 against dev-linux after the 0.9.x improvements (Linux, 2026-12-14)
+
+Raw: [`linux_v091_vs_dev_linux_20261214.jsonl`](../benchmarks/results/linux_v091_vs_dev_linux_20261214.jsonl).
+
+**Builds and host.**
+- Base: the released `v0.9.1` (`e17545b`). Candidate: `dev-linux` at `abc06d4`. Both release builds made on the host.
+- The server code that differs between them is exactly these commits:
+  - `364ce04`: large static files inline;
+  - `af7240d`: 256 KiB PHP stdin pipe;
+  - `031ac2c`: memory and idle recycling, off here;
+  - `753953d`: X-Sendfile, off here;
+  - `6cb4350`: request headers encoded in place;
+  - `654aa44`: response headers shared with the frame;
+  - `fc56dfe`: `sd_notify`, inert without `NOTIFY_SOCKET`.
+- Same 4 vCPU Xeon, 15 GiB, oha 1.17.0 sharing the four vCPUs with the server, PHP 8.3.6 NTS CLI and `php-cgi` for the FastCGI cells.
+
+**Procedure.**
+- Both binaries run the same benchmark scripts and fixtures from `dev-linux`.
+- Binaries interleaved A B B A A B in every cell.
+- `linux_http.py --runs 5 static simple php php_browser fcgi`.
+- `linux_io.py --runs 3 --skip X-Sendfile large payload tls`. v0.9.1 cannot start the X-Sendfile cell's configuration; that cell's own A/B is the entry "X-Sendfile against a 1 MiB body".
+- Medians. "Change" is the median RPS ratio; "ranges overlap" marks cells where the min–max ranges of the two binaries overlap.
+- Every response as expected, no transport errors.
+
+### Small requests (`linux_http.py`)
+
+| Cell | v0.9.1 RPS min / **median** / max | dev-linux RPS min / **median** / max | Change | p99 ms (v0.9.1 → now) | Hamster µs (v0.9.1 → now) | Hamster RSS MiB (v0.9.1 → now) |
+|---|---|---|---:|---|---|---|
+| static 22 B C1 | 22,277 / **22,673** / 23,563 | 21,320 / **22,871** / 23,420 | +0.9% (ranges overlap) | 0.071 → 0.069 | 25.0 → 24.0 | 8.0 → 8.4 |
+| static 22 B C32 | 142,195 / **143,494** / 145,015 | 136,538 / **140,782** / 147,015 | -1.9% (ranges overlap) | 0.862 → 0.793 | 17.1 → 16.9 | 8.8 → 8.8 |
+| not_found C1 | 25,122 / **27,897** / 28,235 | 25,969 / **27,143** / 28,334 | -2.7% (ranges overlap) | 0.058 → 0.061 | 18.0 → 18.8 | 7.9 → 8.2 |
+| not_found C32 | 182,189 / **189,635** / 203,555 | 160,618 / **176,345** / 193,945 | -7.0% (ranges overlap) | 0.532 → 0.572 | 9.9 → 9.9 | 8.7 → 9.0 |
+| php_hello W1 C1 | 12,906 / **12,993** / 13,258 | 13,208 / **13,279** / 13,382 | +2.2% (ranges overlap) | 0.119 → 0.113 | 36.0 → 34.5 | 8.3 → 8.5 |
+| php_json W1 C1 | 12,749 / **13,199** / 13,396 | 12,906 / **13,216** / 13,532 | +0.1% (ranges overlap) | 0.114 → 0.124 | 37.5 → 34.5 | 8.4 → 8.5 |
+| php_echo 12 B W1 C1 | 11,036 / **11,240** / 11,466 | 11,154 / **11,381** / 11,793 | +1.3% (ranges overlap) | 0.133 → 0.130 | 61.0 → 59.0 | 8.6 → 8.6 |
+| php_hello W4 C4 | 36,889 / **38,576** / 38,903 | 37,711 / **38,851** / 39,415 | +0.7% (ranges overlap) | 0.201 → 0.204 | 35.4 → 34.0 | 8.6 → 8.7 |
+| php_hello W4 C32 | 57,999 / **62,674** / 66,215 | 58,195 / **63,904** / 67,579 | +2.0% (ranges overlap) | 0.852 → 0.819 | 28.4 → 26.8 | 9.2 → 9.7 |
+| php_hello browser W1 C1 | 11,042 / **11,365** / 11,474 | 11,847 / **12,061** / 12,130 | +6.1% | 0.154 → 0.121 | 40.5 → 38.5 | 8.2 → 8.6 |
+| php_hello browser W4 C32 | 50,863 / **53,855** / 56,607 | 52,407 / **56,698** / 61,930 | +5.3% (ranges overlap) | 0.878 → 0.853 | 32.8 → 29.8 | 9.5 → 9.8 |
+| php_page_headers browser W4 C32 | 47,850 / **48,823** / 51,302 | 52,036 / **53,910** / 58,530 | +10.4% | 0.971 → 1.055 | 38.4 → 31.0 | 9.4 → 10.0 |
+| fcgi_hello K4 C1 | 11,384 / **11,996** / 12,455 | 11,169 / **11,623** / 12,291 | -3.1% (ranges overlap) | 0.138 → 0.131 | 42.0 → 44.0 | 8.4 → 8.4 |
+| fcgi_hello K4 C4 | 27,670 / **29,716** / 30,661 | 28,061 / **30,121** / 31,056 | +1.4% (ranges overlap) | 0.255 → 0.257 | 44.0 → 44.0 | 9.1 → 9.2 |
+| fcgi_json K4 C16 | 35,753 / **37,217** / 37,740 | 33,758 / **37,051** / 37,578 | -0.4% (ranges overlap) | 0.867 → 1.164 | 38.0 → 38.0 | 9.3 → 9.7 |
+
+### Large files, 1 MiB PHP bodies, TLS and HTTP/2 (`linux_io.py`)
+
+| Cell | v0.9.1 RPS min / **median** / max | dev-linux RPS min / **median** / max | Change | p99 ms (v0.9.1 → now) | Hamster µs (v0.9.1 → now) | Hamster RSS MiB (v0.9.1 → now) |
+|---|---|---|---:|---|---|---|
+| static 64 KiB C1 | 17,875 / **17,875** / 18,108 | 17,837 / **17,993** / 19,082 | +0.7% (ranges overlap) | 0.086 → 0.091 | 33.0 → 33.0 | 8.4 → 8.6 |
+| static 64 KiB C32 | 77,001 / **82,068** / 92,221 | 83,628 / **86,805** / 90,465 | +5.8% (ranges overlap) | 1.453 → 1.307 | 26.8 → 26.4 | 9.2 → 9.4 |
+| static 65 KiB C1 | 11,169 / **11,294** / 11,794 | 17,969 / **18,502** / 18,599 | +63.8% | 0.139 → 0.081 | 84.0 → 31.0 | 8.5 → 8.5 |
+| static 65 KiB C32 | 35,402 / **36,768** / 38,035 | 84,486 / **84,929** / 91,298 | +131.0% | 1.879 → 1.384 | 74.0 → 25.6 | 13.6 → 9.5 |
+| static 1 MiB C1 | 1,315 / **1,527** / 1,637 | 2,310 / **2,425** / 3,764 | +58.8% | 0.925 → 0.597 | 652 → 390 | 9.1 → 8.7 |
+| static 1 MiB C32 | 4,309 / **4,423** / 4,515 | 8,434 / **8,776** / 8,808 | +98.4% | 15.121 → 8.794 | 606 → 266 | 19.7 → 10.0 |
+| POST 1 MiB /hello W4 C16 | 2,095 / **2,141** / 2,199 | 2,559 / **2,677** / 2,864 | +25.0% | 10.560 → 9.364 | 627 → 510 | 9.1 → 11.7 |
+| GET 1 MiB /big W4 C16 | 2,407 / **2,672** / 2,825 | 2,560 / **2,736** / 2,917 | +2.4% (ranges overlap) | 10.454 → 8.413 | 630 → 620 | 14.6 → 12.9 |
+| POST 1 MiB /large W4 C16 | 1,169 / **1,175** / 1,266 | 1,321 / **1,365** / 1,445 | +16.2% | 19.473 → 16.138 | 1243 → 1117 | 17.9 → 25.4 |
+| 22 B http/1.1 cleartext C32 | 123,002 / **126,740** / 130,841 | 127,384 / **132,980** / 133,107 | +4.9% (ranges overlap) | 0.919 → 0.910 | 17.9 → 17.8 | 10.4 → 10.6 |
+| 22 B http/1.1 TLS C32 | 112,186 / **116,291** / 123,142 | 112,246 / **117,766** / 123,274 | +1.3% (ranges overlap) | 1.012 → 0.995 | 20.0 → 20.2 | 12.4 → 12.6 |
+| 22 B h2 TLS C32 | 88,158 / **91,354** / 93,794 | 83,709 / **89,289** / 89,829 | -2.3% (ranges overlap) | 1.483 → 1.221 | 26.4 → 27.6 | 12.7 → 13.0 |
+| 1 MiB http/1.1 cleartext C32 | 4,026 / **4,106** / 4,319 | 7,567 / **7,718** / 7,780 | +88.0% | 12.918 → 9.558 | 667 → 300 | 18.3 → 11.3 |
+| 1 MiB http/1.1 TLS C32 | 2,449 / **2,647** / 2,711 | 3,733 / **4,009** / 4,163 | +51.5% | 22.035 → 20.280 | 798 → 450 | 22.7 → 13.0 |
+| 1 MiB h2 TLS C32 | 2,323 / **2,414** / 2,481 | 3,153 / **3,196** / 3,445 | +32.4% | 26.526 → 20.101 | 852 → 547 | 21.5 → 15.5 |
+
+### Deterministic count
+
+Callgrind over the server's user space: 4,000 `/page_headers` requests with the thirteen `BROWSER_HEADERS` of `linux_http.py`, C8, four workers, after 1,000 warm-up requests. The earlier entry used nine headers, so its absolute numbers differ.
+
+| Binary | Instructions per request | `malloc` calls per request |
+|---|---:|---:|
+| v0.9.1 (`e17545b`) | 72,693 | 79.0 |
+| dev-linux (`abc06d4`) | 54,327 | 22.0 |
+
+### Findings
+
+**Static files above 64 KiB.**
+- FACT: they are where the release moved most:
+  - 65 KiB at C32: 36,768 → 84,929 RPS (2.3x);
+  - 1 MiB at C32: 4,423 → 8,776 RPS (2.0x);
+  - 1 MiB over TLS HTTP/1.1: +51%;
+  - 1 MiB over HTTP/2: +32%.
+- FACT: Hamster CPU per 1 MiB response fell from 606 to 266 µs.
+- FACT: the server's RSS at the end of the 1 MiB C32 run fell from 19.7 to 10.0 MiB.
+- FACT: at 64 KiB, which v0.9.1 already read inline, nothing moved beyond the noise.
+
+**1 MiB PHP request bodies.**
+- FACT: POST of 1 MiB through the worker protocol:
+  - `/hello` (body ignored): +25%;
+  - `/large` (body read back): +16%;
+  - p99 lower in both.
+- FACT: a 1 MiB response body (`GET /big`) did not move. The stdin pipe change only affects the direction towards the worker.
+- FACT: the server's RSS after the POST cells was higher: 9.1 → 11.7 MiB and 17.9 → 25.4 MiB.
+- INFERENCE, not measured further: larger pipe writes let more of each body wait in user space at once, and the allocator keeps it. A 256 KiB pipe can hold up to 256 KiB per worker in the kernel, which RSS does not count.
+
+**PHP requests with many headers.**
+- FACT: the browser-shaped requests gained:
+  - `/page_headers` W4 C32: +10%, Hamster CPU 38.4 → 31.0 µs;
+  - `/hello` browser W1 C1: +6%, p99 0.154 → 0.121 ms.
+- FACT: in both cells the ranges do not overlap.
+- FACT: callgrind counts 25% fewer instructions and 72% fewer allocations per such request.
+- FACT: requests with oha's four headers gained 0–2% in RPS, inside the noise, and 1.5–3 µs of Hamster CPU.
+
+**Paths these commits do not touch.**
+- FACT: static 22 B, `not_found`, FastCGI and small TLS/HTTP/2 requests did not change beyond the noise. Every one of those cells has overlapping ranges.
+- FACT: `not_found` C32 shows a −7% median with an identical 9.9 µs of Hamster CPU per request, and its ranges overlap.
+- FACT: two p99s rose:
+  - `fcgi_json` K4 C16, 0.867 → 1.164 ms, on code that did not change;
+  - `/page_headers`, 0.971 → 1.055 ms, while its median latency fell.
+- INFERENCE: on this host, with the client on the same four vCPUs, one p99 sample per binary is not a resolved difference.
+
+**Overall.**
+- INFERENCE: nothing in this comparison is a regression that the CPU counts or the ranges support.
+- The gains are where the changes were aimed:
+  - large static files, over TLS too;
+  - request bodies sent to PHP;
+  - header-heavy PHP pages.
+- X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.

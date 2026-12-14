@@ -69,6 +69,13 @@ it blocks 1.0:
 - **Saturation.** Every cell holds its throughput past saturation, with no
   collapse and no error up to the queue limit.
 
+**Measured against the release.** `doc/BENCHMARKS.md`, "v0.9.1 against dev-linux after the 0.9.x improvements", compares v0.9.1 with `dev-linux` at `abc06d4` on one Linux host, interleaved:
+
+- static files above 64 KiB are 1.6–2.3 times faster (1 MiB over TLS +51%);
+- 1 MiB POST bodies to PHP are 16–25% faster;
+- header-heavy PHP pages are 6–10% faster, with 25% fewer instructions and 72% fewer allocations;
+- paths the changes do not touch did not move beyond the noise.
+
 ## Proposal for gate 8
 
 The proposal sorts each surface into one of two classes:
