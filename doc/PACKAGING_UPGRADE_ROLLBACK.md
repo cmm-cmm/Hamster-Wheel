@@ -198,9 +198,11 @@ build where one is still available, and only the new client is used afterwards.
 ## Not covered
 
 - No installer and no MSI on Windows, and no code signing on either platform.
-  **NOT VERIFIED**: anything about signed binaries or SmartScreen. Linux has
-  a tarball, a `.deb` and a container image built locally and not published
-  (`doc/LINUX_PACKAGING.md`).
+  **NOT VERIFIED**: anything about signed binaries or SmartScreen. Windows now
+  has a reproducible-layout ZIP packager (`packaging/build-windows-zip.ps1`,
+  using `+crt-static` after the 2026-12-14 parity A/B in `doc/BENCHMARKS.md`),
+  Linux has a tarball, a `.deb` and a container image (`doc/LINUX_PACKAGING.md`),
+  and `.github/workflows/release.yml` automates all three targets on `v*` tags.
 - No automated upgrade: the sequences here are manual and were run by hand.
 - No side-by-side running of two versions against one listener, and no
   connection handoff between processes. An upgrade has a gap.

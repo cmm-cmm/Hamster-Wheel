@@ -53,9 +53,37 @@ Owner decisions recorded on 2026-12-14 (`doc/RELEASE_CRITERIA.md`):
 - Classic PHP `json` C16 (`1.36x` vs FrankenPHP 1.14.1) accepted as a known
   structural characteristic of FastCGI.
 
+Performance, security, stability, and release-packaging pass (2026-12-14, afternoon):
+- **Performance (`doc/BENCHMARKS.md`):** Windows 0.9.0 baseline measured on
+  PHP 8.5.13 NTS x64 (`i5-12400`). `read_http_body` (`next_body_capacity`)
+  eliminated 6–7 redundant doubling reallocations on declared large POST bodies
+  while keeping zero/trickle clients bounded at 8 KiB: interleaved 5-run A/B on
+  POST 1 MiB W4/C16 rose from **1,490.3 to 1,821.8 RPS (+22.2%)** with host CPU
+  down **−40.4%** (3,826.6 -> 2,281.0 µs/req). Interleaved 5-run A/B of
+  Windows `+crt-static` vs dynamic CRT showed parity across static, worker, and
+  POST (+195.6 KiB, zero `VCRUNTIME140.dll` dependency).
+- **Security (`doc/SECURITY_REVIEW_0_9.md`, `doc/FUZZING.md`):** added
+  per-location `websocket_max_connections` (`1..=server.max_connections`, 503
+  before upstream dial when saturated), advisory Unix startup warnings for
+  running as `root` or world-readable TLS private keys / `php.env` configs, and
+  expanded `src/fuzz.rs` with relative redirect, location headers, and off-host
+  `Location: //` / `/\` invariant assertions.
+- **Stability (`doc/SOAK.md`):** added `benchmarks/soak_windows.py` and ran a
+  full-stack Windows soak (HTTP/1.1 compressed static, TCP churn, TLS+HTTP/2,
+  4x PHP 8.5.13 workers recycling every 20k requests, 2-origin proxy with
+  active health checks + 14 origin kills, 8 config/cert reloads via Windows
+  control pipe): **43.14 minutes / 43 cycles / 45,078,444 requests**, 0
+  non-proxy errors, 52 proxy non-200 matching 52 in-flight origin kills, flat
+  PHP worker memory (31.3 MiB), Private Bytes 13.4–17.6 MiB, zero handle leaks.
+  Added a Linux `php-cli` + `php-cgi` ignored-suite job to `.github/workflows/ci.yml`.
+- **Packaging & Release (`doc/BUILDING.md`):** added
+  `packaging/build-windows-zip.ps1` (self-contained `+crt-static` Windows ZIP +
+  `.sha256`, tested live) and `.github/workflows/release.yml` (automates
+  Windows ZIP, Debian 12 Linux `.tar.gz` + `.deb`, Docker GHCR image,
+  `SHA256SUMS`, and GitHub Artifact Attestations on `v*` tags).
+
 Next: all pre-merge criteria in `doc/RELEASE_CRITERIA.md` are met; merging
-`dev` into `main` and publishing wait for the owner's separate evaluation and
-approval.
+`dev` into `main` and tagging/publishing wait for the owner's separate approval.
 
 ## Previous: deployable 0.9 on `dev`, pull requests #10 to #27 (2026-12-13)
 

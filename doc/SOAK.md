@@ -262,3 +262,64 @@ Proxy counters at the end, summed over both members:
   does this by default (`proxy_next_upstream error`); Hamster does not, so a
   killed origin costs the requests it had in hand.
 - Everything the second run did not cover.
+
+
+# Soak run, Windows, full stack plus proxy with killed origin (2026-12-14)
+
+Native Windows counterpart to the 2026-12-13 Linux full-stack + proxy soak.
+Raw per-cycle data:
+[`soak_windows_20261214.jsonl`](../benchmarks/results/soak_windows_20261214.jsonl).
+
+## Method
+
+`python benchmarks/soak_windows.py --minutes 60 --cycle 60 --reload-every 5 --origin-kill-every 3 --output benchmarks/results/soak_windows_20261214.jsonl`
+
+- **Binary:** MSVC release build of `dev` at `9cc8e96`, `rustc 1.98.1`, `x86_64-pc-windows-msvc`.
+- **Host:** Intel Core i5-12400 (6 cores / 12 threads), 32 GiB RAM, Windows, `oha 1.17.0`.
+- **PHP:** official **PHP 8.5.13 NTS x64** (`php/8.5/php.exe`, 4 persistent workers, `max_requests = 20000`, `fixtures/php-worker/worker.php`).
+- **Configuration:** cleartext HTTP/1.1 + HTTPS with default HTTP/2 (`server.tls.http2 = true`) + admin listener + Windows named-pipe `[server.control]`; rotating JSON `[server.log]` (1 MiB, 3 kept), rotating `[server.access_log]` (64 MiB, 2 kept), `[server.request_id]`; static location serving a 16 KiB `page.html` with `compress = ["zstd", "br", "gzip"]` and security headers; `/app` proxy over two Hamster static origins with active `/health` check every 1 s (`fails = 2`, `passes = 2`).
+- **Five clients per 60-second cycle:** `h1_static` (16 keep-alive connections to compressed `/page.html`), `h1_churn` (4 connections, `--disable-keepalive -q 80` to stay within Windows's 16,384-port / 120 s `TIME_WAIT` loopback ceiling), `h2_static` (16 concurrent HTTP/2 streams over TLS), `worker` (8 connections to `/hello`), and `proxy` (8 connections to `/app/index.html`).
+- Every 5th cycle triggers `--control reload` and `--control reload-certificates` (freshly generated ECDSA certificate). Every 3rd cycle kills the second origin mid-cycle, waits 5 s, and restarts it.
+- **Duration note:** stopped cleanly after **43 completed 60-second cycles (43.14 minutes)** at the owner's request because the host could not remain idle for the full 60 minutes. Graceful `--control stop` (exit code 0) and log rotation (`access.jsonl`, `.1`, `.2`) were verified in the immediately preceding 2-minute smoke run of the same script and binary (2,210,740 requests, 0 non-proxy errors, 2 reloads, 2 cert reloads, 2 origin kills, exit code 0).
+
+## Result
+
+FACT: 43 cycles in 43.14 minutes, **45,078,444 requests**. The four non-proxy
+clients (`h1_static`, `h1_churn`, `h2_static`, `worker` — 39,506,606 requests)
+had **0 non-200 responses and 0 client errors**. The `proxy` client (5,571,838
+requests across 14 origin kills) had **0 client errors and 52 non-200 responses**,
+matching `hamster_proxy_upstream_failures_total` (52) exactly (requests already
+sent to the killed origin). 8 configuration reloads and 8 certificate reloads
+succeeded via `[server.control]`, and `/ready` answered 200 after all 43 cycles.
+
+| Client | Requests | req/s min / median / max | p99 ms min / median / max | Not 200 | Errors |
+|---|---:|---|---|---:|---:|
+| h1_static (compressed 16 KiB) | 14,019,662 | 4,639 / 5,580 / 5,686 | 5.13 / 5.29 / 7.67 | 0 | 0 |
+| h1_churn (80 fresh TCP/s) | 206,436 | 80 / 80 / 80 | 6.87 / 7.78 / 17.65 | 0 | 0 |
+| h2_static (TLS + HTTP/2) | 16,071,472 | 5,357 / 6,398 / 6,522 | 4.76 / 4.90 / 6.67 | 0 | 0 |
+| worker (PHP 8.5.13 x4) | 9,209,036 | 3,144 / 3,648 / 3,708 | 4.57 / 4.69 / 6.22 | 0 | 0 |
+| proxy (two origins, 14 kills) | 5,571,838 | 1,885 / 2,180 / 2,271 | 6.23 / 6.36 / 8.69 | 52 | 0 |
+
+| Server | First cycle | Min | Median | Max | Last cycle |
+|---|---:|---:|---:|---:|---:|
+| Private Bytes (KiB) | 13,696 | 13,696 | 16,360 | 18,068 | 17,504 |
+| Working Set (KiB) | 22,136 | 22,136 | 24,884 | 26,016 | 25,576 |
+| Handles | 238 | 235 | 247 | 269 | 269 |
+| Threads | 85 | 83 | 94 | 116 | 116 |
+| PHP worker processes | 4 | 4 | 4 | 4 | 4 |
+| PHP workers Private Bytes (KiB) | 31,304 | 31,304 | 31,352 | 31,420 | 31,348 |
+
+Proxy counters at cycle 43: `failovers_total` 112, `connect_failures_total` 112,
+`upstream_failures_total` 52, `safe_retries_total` 10,
+`health_check_failures_total` 62, `upstream_down` 0, `upstream_unhealthy` 0.
+
+- **Workers:** ~460 live worker recycles (9.21 M requests at `max_requests = 20000`),
+  four PHP 8.5.13 processes present in every sample, total PHP Private Bytes
+  flat (first-10 median 31,364 KiB vs last-10 median 31,350 KiB).
+- **Handles & threads:** Handle count moved from 238 to 269 (+31) in exact
+  1:1 lockstep with Tokio's blocking-pool thread count (85 -> 116, +31) sampled
+  immediately at cycle end before Tokio's 10 s idle blocking-thread retirement;
+  no socket, file, or pipe handle leak was observed.
+- **Containment:** when the soak driver was terminated externally at minute 43,
+  Windows's kill-on-close Job Object reclaimed all four PHP worker processes
+  immediately with zero orphan processes left running.

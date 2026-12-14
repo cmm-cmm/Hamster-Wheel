@@ -123,26 +123,24 @@ Laravel, Symfony and PSR-15 applications use the adapters in the same
 folder; see [PHP_WORKER.md](PHP_WORKER.md) and
 [LARAVEL_WORKER_0_4.md](LARAVEL_WORKER_0_4.md).
 
-### A folder to copy to a server
+### A package to copy to a server
 
-There is no Windows installer or zip script. To move a build to another
-machine, copy:
+Build a self-contained Windows x86_64 ZIP (`+crt-static`, so target machines do
+not need the Visual C++ Redistributable installed; verified performance parity
+in [BENCHMARKS.md](BENCHMARKS.md)):
 
 ```powershell
-$out = "C:\hamster"
-New-Item -ItemType Directory -Force "$out\php-worker" | Out-Null
-Copy-Item target\release\hamster-wheel.exe $out
-Get-Content packaging\php-worker-files.txt |
-    Where-Object { $_ -and -not $_.StartsWith('#') } |
-    ForEach-Object { Copy-Item "fixtures\php-worker\$_" "$out\php-worker\" }
-Copy-Item LICENSE, THIRD_PARTY_LICENSES.md $out
+.\packaging\build-windows-zip.ps1
 ```
 
-then write `C:\hamster\hamster.toml` as above, with `script` pointing at
-`C:/hamster/php-worker/worker.php` (or the adapter you use). The executable
-needs no Rust or Visual Studio on the target. Rust links the Visual C++
-runtime dynamically by default, so install the *Microsoft Visual C++
-Redistributable (x64)* on a machine that has no Visual Studio.
+This writes `target\package\hamster-wheel-VERSION-windows-x86_64.zip` and its
+`.sha256` checksum containing `hamster-wheel.exe`, `hamster.toml`, `public/`,
+`php-worker/` (verified against `packaging/php-worker-files.txt`), `winsw/`,
+`doc/`, `LICENSE`, and `THIRD_PARTY_LICENSES.md` (verified against `Cargo.lock`).
+Pass `-DynamicCrt` or `-Binary PATH` to package an existing binary instead.
+
+Unpack anywhere and run `.\hamster-wheel.exe --config hamster.toml --validate`
+and `.\hamster-wheel.exe --config hamster.toml`.
 
 ### Checked (2026-12-14, Windows MSVC)
 

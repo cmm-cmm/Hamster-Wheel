@@ -49,6 +49,32 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 packaging/third-party-licenses.py --check
 
+  linux-php:
+    name: PHP Worker & Signal Tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP CLI and CGI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-cgi procps
+          mkdir -p php/8.5
+          ln -sf "$(command -v php)" php/8.5/php
+          ln -sf "$(command -v php-cgi)" php/8.5/php-cgi
+          php/8.5/php -v
+
+      - name: Run ignored PHP unit, signal, and worker fixture suites
+        run: |
+          cargo test --locked --lib -- --ignored
+          cargo test --locked --test unix_signals -- --ignored
+          cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
+          cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
+
   audit:
     name: Security Audit
     runs-on: ubuntu-latest
