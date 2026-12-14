@@ -15,7 +15,7 @@
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Docker-informational)](doc/INSTALL_WINDOWS_LINUX_DOCKER.md)
 
-**Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)**.
+**Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)** · Website: **[hamsterwheel.konexforge.com](https://hamsterwheel.konexforge.com/)** ([Tiếng Việt](https://hamsterwheel.konexforge.com/vi/)).
 
 > **Fast. Simple. Adaptive. Observable. Measured.**
 

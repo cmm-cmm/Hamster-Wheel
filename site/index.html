@@ -31,6 +31,7 @@
 <meta name="twitter:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png">
 
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
@@ -153,8 +154,8 @@
     </nav>
 
     <div class="lang" aria-label="Language">
-      <a href="/" aria-current="true" hreflang="en">EN</a>
-      <a href="/vi/" hreflang="vi">VI</a>
+      <a href="/" aria-current="true" hreflang="en" lang="en">EN</a>
+      <a href="/vi/" hreflang="vi" lang="vi">VI</a>
     </div>
 
     <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle light/dark theme" title="Toggle theme">
@@ -772,6 +773,10 @@
           <summary>How do I reload configuration or certificates without dropping connections?</summary>
           <p>Run <code>hamster-wheel --config &lt;path&gt; --validate</code> first, then send <code>SIGUSR1</code> (config) or <code>SIGHUP</code> (TLS certs) on Linux/Docker, or run <code>hamster-wheel --control &lt;pipe&gt; reload</code> on Windows.</p>
         </details>
+        <details>
+          <summary>How is Hamster Wheel related to Hamster Server?</summary>
+          <p>Both are open-source tools by KonexForge. <a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a> is a portable Windows desktop control panel bundling Apache 2.4 + PHP 8.2–8.5 for local development. <strong>Hamster Wheel</strong> is a high-performance Rust HTTP/2 &amp; persistent PHP server built for production on Windows, Linux, and Docker.</p>
+        </details>
       </div>
     </div>
   </section>
@@ -847,6 +852,8 @@
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub Repository</a></li>
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy</a></li>
+          <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+          <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
           <li><a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a></li>
         </ul>
       </div>

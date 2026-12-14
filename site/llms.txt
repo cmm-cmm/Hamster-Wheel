@@ -36,4 +36,8 @@ Key facts:
 
 - [GitHub Repository](https://github.com/cmm-cmm/Hamster-Wheel): Rust (Edition 2024), MIT License
 - [Changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md)
+## Optional
+
+- [Website](https://hamsterwheel.konexforge.com/)
+- [Hamster Server (Windows desktop Apache + PHP dev server)](https://hamsterserver.konexforge.com/)
 - [KonexForge](https://konexforge.com/)

@@ -31,6 +31,7 @@
 <meta name="twitter:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png">
 
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
@@ -121,8 +122,8 @@
     </nav>
 
     <div class="lang" aria-label="Ngôn ngữ">
-      <a href="/" hreflang="en">EN</a>
-      <a href="/vi/" aria-current="true" hreflang="vi">VI</a>
+      <a href="/" hreflang="en" lang="en">EN</a>
+      <a href="/vi/" aria-current="true" hreflang="vi" lang="vi">VI</a>
     </div>
 
     <button class="theme-btn" id="themeToggle" type="button" aria-label="Đổi giao diện sáng/tối" title="Đổi giao diện">
@@ -740,6 +741,10 @@
           <summary>Reload cấu hình hoặc chứng chỉ TLS không gián đoạn như thế nào?</summary>
           <p>Chạy <code>hamster-wheel --config &lt;path&gt; --validate</code> trước, sau đó gửi <code>SIGUSR1</code> (cấu hình) hoặc <code>SIGHUP</code> (chứng chỉ TLS) trên Linux/Docker, hoặc dùng <code>hamster-wheel --control &lt;pipe&gt; reload</code> trên Windows.</p>
         </details>
+        <details>
+          <summary>Hamster Wheel khác gì với Hamster Server?</summary>
+          <p>Cả hai đều là sản phẩm mã nguồn mở của KonexForge. <a href="https://hamsterserver.konexforge.com/vi/" target="_blank" rel="noopener">Hamster Server</a> là bộ công cụ desktop portable cho Windows đóng gói Apache 2.4 + PHP 8.2–8.5 phục vụ phát triển cục bộ. <strong>Hamster Wheel</strong> là web &amp; PHP server viết bằng Rust tối ưu hiệu năng cao cho môi trường production trên Windows, Linux và Docker.</p>
+        </details>
       </div>
     </div>
   </section>
@@ -815,6 +820,8 @@
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub Repository</a></li>
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Đóng góp mã nguồn</a></li>
           <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Chính sách bảo mật</a></li>
+          <li><a href="https://hamsterserver.konexforge.com/vi/" target="_blank" rel="noopener">Hamster Server</a></li>
+          <li><a href="https://guineanote.konexforge.com/vi/" target="_blank" rel="noopener">Guinea Note</a></li>
           <li><a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a></li>
         </ul>
       </div>
