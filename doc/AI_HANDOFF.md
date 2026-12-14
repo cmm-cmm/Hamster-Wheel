@@ -1,6 +1,53 @@
 # AI Handoff
 
-## Current: deployable 0.9 on `dev`, pull requests #10 to #27 (2026-12-13)
+## Current: Windows 0.9 gate pass, fixes, hygiene, and CI (2026-12-14)
+
+Native Windows verification (`x86_64-pc-windows-msvc`, Rust 1.98.1, local
+git-ignored PHP upgraded from 8.5.10 to verified official **PHP 8.5.13 NTS
+x64**) closed Gate A for Windows in `doc/RELEASE_CRITERIA.md` and caught four
+Windows issues left over from the Linux-only PR #10–#40 sequence:
+
+1. **`src/config.rs` (`the_reference_lists_every_key`):** normalized `\r\n` to
+   `\n` on `include_str!("config.rs")` so the reference-completeness test passes
+   on Windows CRLF checkouts.
+2. **`src/control.rs` + `tests/server_log.rs`:** Windows `--control reload` now
+   logs published/refused configuration reloads to `[server.log]` via
+   `log_info!`/`log_error!` (matching Unix `SIGUSR1`), and `tests/server_log.rs`
+   now runs all 3 process-level tests on Windows using `[server.control]` as
+   well as Unix signals.
+3. **`tests/tls_reload_process.rs`:** disabled client session resumption on the
+   probe `ClientConfig` so post-reload probes perform a full handshake after
+   PR #29 turned server-side session caching on by default.
+4. **`src/http2.rs` (`idle_waits_for_streams_to_finish_and_for_a_quiet_period`):**
+   widened the upper wall-clock slack so parallel test contention on Windows
+   does not flake while preserving the lower-bound idleness invariant.
+
+Repository hygiene and automation landed in the same pass:
+- Added root `README.md` and GitHub Actions CI (`.github/workflows/ci.yml`:
+  Ubuntu + Windows `fmt`, both Clippy runs, bench link, `cargo test --locked`,
+  `third-party-licenses.py --check`, and `cargo audit --deny warnings`).
+- Removed accidentally tracked `ssl/` (`legacy.dll`, `cacert.pem`,
+  `openssl.cnf`) from Git and ignored `/ssl/`, `/.review-artifacts/`,
+  `/review-php-ini/`.
+- Updated `AGENTS.md` and `src/output.rs` comments from stale `outln!`/`errln!`
+  to `log_error!`/`log_warn!`/`log_info!`/`log_debug!`.
+
+FACT (2026-12-14, Windows MSVC, rustc 1.98.1, PHP 8.5.13 NTS x64): `fmt`, both
+Clippy runs, all 9 profiling benches linked, MSVC release build (`--validate`
+ok), `cargo audit --deny warnings` (0 findings across 138 crates / 1,641
+advisories), `third-party-licenses.py --check`, 437 default tests, and 144
+ignored tests passed (`--lib` 10, `validate_cli` 1, `windows_containment` 4,
+`windows_control` 16, `windows_headless` 2, `tls_reload_process` 3,
+`pool_visibility_probe` 1, `timeout_probe` 10, `multipool_probe` 9,
+`php_worker` 80 with `www/pms-scratch` and `--test-threads=4`, `php_cgi` 8
+fixture tests; the `HAMSTER_PHP_APPS` tests were not run because that workspace
+is not built on this host).
+
+Next: only the owner decisions in `doc/RELEASE_CRITERIA.md` remain before
+merging `dev` into `main` (`DEB_MAINTAINER`, HTTP/2 default, accepting 1.36x on
+classic PHP `json` C16, and publishing).
+
+## Previous: deployable 0.9 on `dev`, pull requests #10 to #27 (2026-12-13)
 
 `dev` is at `74fdef7` (Merge #27) or later; `main` is still 0.1.0 at
 `cf4bf06`. Each pull request was merged into `dev` after the gates in

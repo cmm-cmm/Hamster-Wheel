@@ -10,8 +10,10 @@ document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMAR
 `doc/WORKER_LIFECYCLE_0_3.md`.
 
 `src/` holds `main.rs`, `lib.rs`, and the runtime modules `server`, `config`, `router`, `handler`,
-`static_files`, `php_worker`, `php_protocol`, `proxy`, `tls`, `access_log`, `metrics`, `admin`, `validate`, `fastcgi` (FastCGI to operator-started
-`php-cgi`, see `doc/FASTCGI_V1.md`) and their helpers. The `*_profile.rs` modules plus `profiling.rs` are
+`static_files`, `php_worker`, `php_protocol`, `php_prefork`, `proxy`, `tunnel`, `tls`, `http2`,
+`compression`, `conditional`, `content_coding`, `redirect`, `request_id`, `oplog`, `access_log`,
+`metrics`, `admin`, `validate`, `fastcgi` (FastCGI to operator-started `php-cgi` or PHP-FPM, see
+`doc/FASTCGI_V1.md`) and their helpers. The `*_profile.rs` modules plus `profiling.rs` are
 `#[cfg(feature = "profiling")]` measurement code and must not affect the default build. Integration
 tests live in `tests/`, unit tests beside their modules, Cargo benches in `benches/`, PowerShell load
 drivers and their configs in `benchmarks/`, PHP worker fixtures in `fixtures/php-worker/`, FastCGI fixtures in `fixtures/php-cgi/`, and the
@@ -81,10 +83,11 @@ immutable `RuntimeConfig`; request handling uses only the already-compiled route
 Add dependencies and abstractions only for an active milestone. Document non-obvious choices with an
 ADR or research note, and update the relevant `doc/` file in the same change.
 
-Operational output in `src/` goes through `outln!` and `errln!` (`src/output.rs`), never `println!`
-or `eprintln!`: the standard macros panic once a supervisor or log shipper closes the pipe, and a
-panic on the main task, in a pool supervisor or in the reload task ends shutdown, replacement or
-signal handling. Tests and benches keep the standard macros.
+Operational output in `src/` goes through `log_error!`, `log_warn!`, `log_info!`, and `log_debug!`
+(`src/output.rs` / `src/oplog.rs`), never `println!` or `eprintln!`: the standard macros panic once
+a supervisor or log shipper closes the pipe, and a panic on the main task, in a pool supervisor or
+in the reload task ends shutdown, replacement or signal handling. Tests and benches keep the
+standard macros.
 
 ## Testing Guidelines
 

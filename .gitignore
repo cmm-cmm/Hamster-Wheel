@@ -17,3 +17,6 @@ Desktop.ini
 /CLAUDE.md
 CLAUDE.local.md
 __pycache__/
+/ssl/
+/.review-artifacts/
+/review-php-ini/

@@ -144,12 +144,15 @@ needs no Rust or Visual Studio on the target. Rust links the Visual C++
 runtime dynamically by default, so install the *Microsoft Visual C++
 Redistributable (x64)* on a machine that has no Visual Studio.
 
-### Checked
+### Checked (2026-12-14, Windows MSVC)
 
-- Not run on a Windows host for this document (2026-12-13): no Windows
-  machine was available. On Linux, `cargo clippy --target
-  x86_64-pc-windows-msvc --all-targets --all-features -- -D warnings`
-  passes on this tree.
+- Windows `x86_64-pc-windows-msvc`, Rust 1.98.1, PHP 8.5.13 NTS x64:
+  `cargo build --release --target x86_64-pc-windows-msvc --locked` succeeded,
+  `--config hamster.toml --validate` exited 0 with `configuration=ok` and
+  `version=0.9.0`, and the full Windows gate passed (`fmt`, both Clippy runs,
+  all 9 profiling benches linked, `cargo audit --deny warnings`, 437 default
+  tests, and the Windows/PHP ignored suites recorded in
+  [RELEASE_CRITERIA.md](RELEASE_CRITERIA.md)).
 - The same `cargo build --release` on Windows produced the measured builds in
   [BENCHMARKS.md](BENCHMARKS.md) up to November 2026, and the service runs in
   [WINDOWS_OPERATIONS.md](WINDOWS_OPERATIONS.md) were made with such builds.
