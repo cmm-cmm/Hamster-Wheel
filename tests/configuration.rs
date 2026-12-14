@@ -532,6 +532,31 @@ fn validates_php_pool_worker_and_queue_bounds() {
 }
 
 #[test]
+fn sendfile_root_must_be_an_existing_directory() {
+    let temporary = TestDirectory::new();
+    std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
+    std::fs::write(temporary.path.join("worker.php"), "<?php").unwrap();
+    std::fs::create_dir(temporary.path.join("downloads")).unwrap();
+    let base = "\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = \"php.exe\"\nscript = \"worker.php\"\n";
+
+    let source = not_found_config(&format!("{base}sendfile_root = \"\"\n"));
+    assert!(matches!(
+        config::compile_str(&source, &temporary.path),
+        Err(ConfigError::Validation(message)) if message.contains("sendfile_root must not be empty")
+    ));
+    for missing in ["missing", "worker.php"] {
+        let source = not_found_config(&format!("{base}sendfile_root = \"{missing}\"\n"));
+        let Err(error) = config::compile_str(&source, &temporary.path) else {
+            panic!("sendfile_root {missing:?} must be refused");
+        };
+        assert!(error.to_string().contains("php.sendfile_root"), "{error}");
+    }
+    // Relative to the configuration file, like every other path.
+    let source = not_found_config(&format!("{base}sendfile_root = \"downloads\"\n"));
+    config::compile_str(&source, &temporary.path).unwrap();
+}
+
+#[test]
 fn respond_before_cleanup_is_off_unless_configured_and_cannot_come_from_env() {
     let temporary = TestDirectory::new();
     std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
@@ -633,14 +658,18 @@ fn compiles_multiple_php_worker_locations_as_distinct_pools() {
     assert_eq!(runtime.php_workers().len(), 2);
     assert_eq!(runtime.php_workers()[0].label(), "localhost/one");
     assert_eq!(runtime.php_workers()[1].label(), "localhost/two");
-    let Handler::PhpWorker { pool: first_route } = runtime
+    let Handler::PhpWorker {
+        pool: first_route, ..
+    } = runtime
         .router()
         .route(&headers("localhost"), "/one/request")
         .unwrap()
     else {
         panic!("/one did not compile to a PHP pool");
     };
-    let Handler::PhpWorker { pool: second_route } = runtime
+    let Handler::PhpWorker {
+        pool: second_route, ..
+    } = runtime
         .router()
         .route(&headers("localhost"), "/two/request")
         .unwrap()

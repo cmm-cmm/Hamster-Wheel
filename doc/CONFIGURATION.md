@@ -172,6 +172,9 @@ prefork = false
 max_response_size = 536870912
 # Largest request body, in bytes, 1024-6291456. Defaults to 1048576 (1 MiB).
 max_request_body = 1048576
+# Serve the file an `X-Sendfile` response header names from beneath this
+# directory. Absent: the header passes through untouched.
+sendfile_root = "www/pms/storage/app"
 
 # Optional extra environment for the worker process.
 [hosts.locations.php.env]
@@ -929,7 +932,15 @@ boolean, default false, accepted only on Linux: the pool boots one PHP process
 and forks its workers from it, so they share the booted application's memory;
 code changes then need a reload, and the worker script must call
 `hamster_ready()` (`doc/PHP_WORKER.md`, "Forked workers"). `php.env` may not
-set `HAMSTER_PREFORK`. Hamster holds
+set `HAMSTER_PREFORK`. `sendfile_root` is an optional directory, relative to
+the configuration file like every path, canonicalized when the configuration
+is compiled. With it, a `200` response carrying `X-Sendfile` is answered with
+the file the header names beneath that directory, through the same
+opened-handle containment, access rules and PHP-source denial as a static
+location; the application's body is discarded and the header never reaches
+the client (`doc/PHP_WORKER.md`, "X-Sendfile"). It is not part of the pool's
+identity, so a reload may add, change or remove it without replacing the
+workers. Hamster holds
 the whole response in memory before sending it, so each busy worker can hold
 up to this much. Each `php_worker` location owns an independent fixed
 pool. Multiple locations may coexist on one host or across virtual hosts;

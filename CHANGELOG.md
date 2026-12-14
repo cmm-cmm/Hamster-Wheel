@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **PHP worker memory and idle recycling**: `php.max_worker_memory` (bytes, Linux and Windows) replaces a worker whose resident memory passes the limit, read at most once a second after a request; `php.max_idle_time` (seconds) replaces a worker that served and then went quiet that long. Both default OFF, recycle only between requests through the existing one-at-a-time permit, and report `MaxMemory` / `MaxIdle` as the spawn reason. Learned from RoadRunner (doc/research/ROADRUNNER_COMPARISON_20261214.md).
+- **X-Sendfile for PHP worker locations**: with `php.sendfile_root`, a `200` response carrying `X-Sendfile` is answered with the named file from beneath that directory, through the static handler's opened-handle containment, access rules, validators and ranges; the worker no longer streams downloads through the protocol. Hamster sets `X-Sendfile-Type: X-Sendfile` on those requests so Symfony/Laravel `BinaryFileResponse` can use it. Absent the key, the header passes through as before.
 
 ### Changed
 - **Large static files stream inline on Linux**: when a static location's `static_io` runs inline (the default `auto` on a local Linux filesystem), files above 64 KiB are now read on the connection thread instead of one blocking-pool hand-off per 128 KiB. Linux release A/B: 65 KiB C32 38,149 to 88,910 RPS, 1 MiB C32 4,757 to 8,998 RPS (doc/BENCHMARKS.md, 2026-12-14). `blocking_pool` and Windows defaults are unchanged.

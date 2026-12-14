@@ -4033,3 +4033,30 @@ with no consistent direction, and Hamster CPU per request is within 1 µs.
 INFERENCE: no measurable cost with the new keys OFF. With
 `max_worker_memory` on, the added work is one `/proc/<pid>/status` read per
 worker at most once a second, not per request; it was not benchmarked.
+
+## X-Sendfile against a 1 MiB body through the worker protocol (Linux, 2026-12-14)
+
+Raw: [`linux_sendfile_20261214.jsonl`](../benchmarks/results/linux_sendfile_20261214.jsonl).
+Same host and client as the entries above, PHP 8.3.6 NTS CLI, four workers,
+release build of `dev-linux` with `php.sendfile_root`. `linux_io.py --runs 5
+payload`, one binary, medians of five runs, 3,000 requests at C16 each.
+Every response 200, no transport errors. `/big` has PHP build and send a
+1 MiB body; `/sendfile?path=1m.bin` has PHP answer with `X-Sendfile` naming a
+1 MiB file under `sendfile_root`, which Hamster serves inline from the page
+cache.
+
+| Cell | RPS min / **median** / max | p50 / p99 ms | Hamster µs | PHP µs | Hamster RSS MiB |
+|---|---|---|---:|---:|---:|
+| GET 1 MiB /big W4 C16 | 2,742 / **2,873** / 2,961 | 5.48 / 7.35 | 617 | 397 | 11.0 |
+| GET 1 MiB X-Sendfile W4 C16 | 4,923 / **5,295** / 5,410 | 3.00 / 4.72 | 367 | 23 | 9.6 |
+| POST 1 MiB /hello W4 C16 | 2,484 / **2,649** / 2,669 | 5.88 / 9.14 | 507 | 570 | 16.6 |
+| POST 1 MiB /large W4 C16 | 1,379 / **1,416** / 1,439 | 11.13 / 15.64 | 1,057 | 843 | 21.8 |
+
+FACT: naming the file instead of sending it served 84% more requests at 1 MiB,
+with PHP CPU per request down from 397 to 23 µs and Hamster's from 617 to
+367 µs, since the bytes no longer cross the worker pipe and are no longer
+collected in memory before the response starts. FACT: the POST cells are
+the existing payload cells on this binary, within the ranges of the stdin
+pipe entry above. INFERENCE: the gain grows with file size and with the
+cost of reading the file in PHP; for files of a few KiB it is small, and a
+static location remains cheaper still where no application check is needed.

@@ -5044,3 +5044,133 @@ async fn max_idle_time_keeps_a_busy_worker() {
     assert_eq!(pool.snapshot().workers[0].generation, initial);
     server.stop().await;
 }
+
+fn response_text(response: &[u8]) -> String {
+    String::from_utf8_lossy(response).into_owned()
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn sendfile_root_serves_the_file_a_response_names() {
+    let directory = marker_path("sendfile");
+    std::fs::create_dir_all(directory.join("files")).unwrap();
+    std::fs::write(directory.join("files/report.txt"), "file from disk").unwrap();
+    std::fs::write(directory.join("outside.txt"), "outside").unwrap();
+    let files = directory.join("files");
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("sendfile_root = {}\n", toml_literal(&files)),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+
+    // A forged X-Sendfile-Type from the client is replaced, so the
+    // application sees what Hamster supports, not what the client claims.
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Accel-Redirect\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nfile from disk"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
+    );
+    assert!(
+        lower.contains("\r\ncontent-disposition: attachment"),
+        "{response}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 14\r\n"), "{response}");
+    assert!(lower.contains("\r\netag: "), "{response}");
+    assert!(!lower.contains("\r\nx-sendfile:"), "{response}");
+
+    // An absolute value beneath the root is accepted; a range is honoured.
+    let absolute = url_encode(&files.canonicalize().unwrap().join("report.txt"));
+    let response = response_text(
+        &server
+            .request(
+                format!(
+                    "GET /sendfile?path={absolute} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nfile"), "{response}");
+
+    // Nothing outside the root, however it is spelled.
+    let outside = url_encode(&directory.join("outside.txt"));
+    for path in ["..%2Foutside.txt".to_owned(), outside] {
+        let response = response_text(
+            &server
+                .request(&close_request(&format!("/sendfile?path={path}")))
+                .await,
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 500 ") || response.starts_with("HTTP/1.1 404 "),
+            "{path}: {response}"
+        );
+        assert!(!response.contains("outside"), "{path}: {response}");
+    }
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=missing.txt"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{response}"
+    );
+
+    // Any status but 200 keeps the application's body, without the header.
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=report.txt&status=403"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    assert!(!response.to_ascii_lowercase().contains("\r\nx-sendfile:"));
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn without_sendfile_root_the_header_passes_through() {
+    let server = TestServer::start().await;
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Sendfile\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile: report.txt\r\n"),
+        "{response}"
+    );
+    // Unchanged from before the key existed: what the client sent.
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
+    );
+    server.stop().await;
+}

@@ -17,7 +17,9 @@ GROUP is large, cold, payload or all (the default).
   latency shows whether cold reads on the connection threads stall
   unrelated requests.
 - payload: four PHP workers, C16: POST 1 MiB to /hello (request body only),
-  GET /big?bytes=1048576 (response body only), POST 1 MiB to /large (both).
+  GET /big?bytes=1048576 (response body only), POST 1 MiB to /large (both),
+  and GET of the same 1 MiB file named by X-Sendfile (php.sendfile_root),
+  which needs a binary that knows that key.
 
 Fresh server per run, warm-up, one measured oha run; with several --bin
 arguments the binaries alternate A B B A A B. CPU is user+system from
@@ -68,6 +70,7 @@ def prepare(directory, php):
         'handler = "php_worker"\n[hosts.locations.php]\n'
         f'executable = "{php}"\nscript = "{REPO}/fixtures/php-worker/worker.php"\n'
         'workers = 4\nqueue_capacity = 64\nmax_request_body = 2097152\n')
+    files["php_w4_sendfile"] = files["php_w4"] + f'sendfile_root = "{root}"\n'
     configs = {}
     for name, text in files.items():
         configs[name] = os.path.join(directory, f"{name}.toml")
@@ -124,7 +127,9 @@ PLAN = {
               COLD_FILES, 16)],
     "payload": [("POST 1 MiB /hello W4 C16", "php_w4", "/hello", 3000, 16, "POST", True),
                 ("GET 1 MiB /big W4 C16", "php_w4", "/big?bytes=1048576", 3000, 16, "GET", False),
-                ("POST 1 MiB /large W4 C16", "php_w4", "/large", 3000, 16, "POST", True)],
+                ("POST 1 MiB /large W4 C16", "php_w4", "/large", 3000, 16, "POST", True),
+                ("GET 1 MiB X-Sendfile W4 C16", "php_w4_sendfile", "/sendfile?path=1m.bin", 3000,
+                 16, "GET", False)],
 }
 
 

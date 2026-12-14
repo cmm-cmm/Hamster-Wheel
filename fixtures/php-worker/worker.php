@@ -127,6 +127,21 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/sendfile':
+            $seen = '';
+            foreach ($request['headers'] as [$name, $value]) {
+                if (strtolower($name) === 'x-sendfile-type') {
+                    $seen = $value;
+                }
+            }
+            $response['status'] = (int) ($query['status'] ?? 200);
+            $response['headers'] = [
+                ['x-sendfile', (string) ($query['path'] ?? '')],
+                ['content-disposition', 'attachment; filename="report.txt"'],
+                ['x-sendfile-type-seen', $seen],
+            ];
+            $response['body'] = 'body from PHP';
+            break;
         case '/retain':
             // ?bytes=N: keeps N more bytes for the life of this worker, the
             // way a leaking application grows, for max_worker_memory tests.

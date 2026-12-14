@@ -19,6 +19,7 @@ use crate::{
     proxy::{Upstream, UpstreamGroup},
     redirect::Redirect,
     response_body::ResponseBody,
+    sendfile::Sendfile,
     static_files,
     static_files::StaticIo,
     transport::ConnectionInfo,
@@ -60,6 +61,9 @@ pub enum Handler {
     },
     PhpWorker {
         pool: Arc<PhpWorkerPool>,
+        /// `php.sendfile_root`: responses naming a file with `X-Sendfile`
+        /// are answered from it (doc/PHP_WORKER.md, "X-Sendfile").
+        sendfile: Option<Arc<Sendfile>>,
     },
     Proxy {
         upstreams: Arc<UpstreamGroup>,
@@ -145,7 +149,17 @@ impl Handler {
     }
 
     pub fn php_worker(pool: Arc<PhpWorkerPool>) -> Self {
-        Self::PhpWorker { pool }
+        Self::PhpWorker {
+            pool,
+            sendfile: None,
+        }
+    }
+
+    pub(crate) fn php_worker_with_sendfile(
+        pool: Arc<PhpWorkerPool>,
+        sendfile: Option<Arc<Sendfile>>,
+    ) -> Self {
+        Self::PhpWorker { pool, sendfile }
     }
 
     pub fn proxy(upstream: Arc<Upstream>) -> Self {
@@ -272,9 +286,17 @@ impl Handler {
                     Box::pin(inner.serve(request, connection, body_read_timeout)).await?;
                 Ok(negotiated.apply(response).await)
             }
-            Self::PhpWorker { pool } => Ok(pool
+            Self::PhpWorker {
+                pool,
+                sendfile: None,
+            } => Ok(pool
                 .serve_http(request, connection, body_read_timeout)
                 .await),
+            // Boxed so the common case above keeps its future size.
+            Self::PhpWorker {
+                pool,
+                sendfile: Some(sendfile),
+            } => Ok(Box::pin(sendfile.serve(pool, request, connection, body_read_timeout)).await),
             // Boxed: these two futures are several times the size of the PHP
             // worker's, and every request's future is as large as the largest
             // branch, so leaving them inline makes each PHP or static request

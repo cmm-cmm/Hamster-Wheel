@@ -611,6 +611,52 @@ What changes for the application:
 `pms_w4_forked_from_one_parent_isolates_controllers_and_recovers_only_failed_slot`
 pin this behavior.
 
+### X-Sendfile (opt-in)
+
+A download through the worker protocol costs the PHP process a read of the
+whole file, an encode into frames and a pipe copy, and Hamster holds the whole
+response in memory before sending it (up to `max_response_size`). With
+`php.sendfile_root` set, the application can instead answer `200` with an
+`X-Sendfile` header naming the file, and an empty body; Hamster then serves
+the file itself, as a static location would, while the worker is already
+free for the next request.
+
+- **Which files.** Only regular files beneath `sendfile_root`. The value is a
+  path relative to that directory (`reports/2026.pdf` or `/reports/2026.pdf`)
+  or an absolute path that starts with it, which is how Symfony writes it. It
+  is reduced to plain name components first: `..`, a drive, a stream name or
+  a backslash makes the value invalid. The file is then opened once and its
+  final location checked against the root on that same handle, so a link out
+  of the root is refused. The host's access rules (dot segments) and the
+  PHP-source denial apply as in a static location. Nothing absolute outside
+  the root is ever opened: such a value is read as a name beneath the root.
+- **What the client gets.** The file with `Content-Length`, `ETag`,
+  `Last-Modified` and `Accept-Ranges` from the file, so conditional requests
+  (`304`, `412`) and ranges (`206`, `416`) work as on a static location. The
+  application's other headers (`Content-Disposition`, `Cache-Control`,
+  cookies) are kept; its `Content-Type`, when it set one, replaces the type
+  guessed from the extension. Its `Content-Length`, `ETag`, `Last-Modified`
+  and body are discarded. A missing file, a directory or a denied name is
+  `404`; an invalid value or one that resolves outside the root is `500
+  Invalid X-Sendfile`, logged as a warning, since only the application can
+  have produced it.
+- **Other statuses.** On any status but `200` the header is removed and the
+  application's own response is sent.
+- **`X-Sendfile-Type`.** Hamster sets this request header to `X-Sendfile` on
+  every request to such a location, replacing whatever the client sent.
+  Symfony's `BinaryFileResponse`, behind Laravel's `response()->download()`
+  and `->file()`, reads it to decide to name the file rather than send it,
+  once the application has called
+  `BinaryFileResponse::trustXSendfileTypeHeader()` (for example in a service
+  provider's `boot`). Without that call nothing changes.
+- **Without `sendfile_root`.** Nothing changes: the header and the client's
+  `X-Sendfile-Type` pass through as before, so enabling the key is a
+  decision, not a side effect of an upgrade.
+
+The pattern is RoadRunner's `sendfile` middleware and nginx's
+`X-Accel-Redirect` (`doc/research/ROADRUNNER_COMPARISON_20261214.md`); unlike
+RoadRunner, an absolute path is never trusted on its own.
+
 ## HTTP Mapping and Validation
 
 Rust serializes the actual HTTP version, the listener-established scheme,
