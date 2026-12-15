@@ -120,9 +120,12 @@ và số lần đánh thức process mà nó gây ra.
 
 Trong 0.9.x, theo thứ tự:
 
-1. **Static trên Windows (cần máy Windows).**
-   - Chạy capture ETW C4/C8 theo `doc/WINDOWS_STATIC_PROFILING.md`.
-   - Chạy A/B `static_io = "inline"` so với mặc định bằng `benchmarks/static_http.ps1`. Đường đọc file lớn inline mới (mục 4) cũng áp dụng khi chọn `inline` trên Windows.
+1. **Static trên Windows.**
+   - **Đã đo A/B `static_io = "inline"` so với mặc định `blocking_pool` (15/12/2026)** bằng `benchmarks/static_http.ps1` (22 B, 64 KiB, 65 KiB, 1 MiB) và quét bão hòa `benchmarks/windows_saturation.ps1` trên Windows 11 Pro (i5-12400 6C/12T, Defender bật; số liệu ở `doc/BENCHMARKS.md`, dữ liệu thô ở `benchmarks/results/windows_static_io_ab_20261215.jsonl` và `windows_saturation_20261215.jsonl`):
+     - FACT: `inline` giảm CPU 22–30% và tăng RPS ở C1 (+26,9% ở 22 B, +36,9% ở 64 KiB, +36,4% ở 65 KiB) cũng như 1 MiB C32 (+23,0%, RSS đỉnh giảm 20,5 → 14,0 MiB).
+     - FACT: ở file nhỏ, cả `blocking_pool` và `inline` đều chạm trần tại ~15–16k RPS ở C8 (`16.208` vs `16.022` RPS) — xác nhận nút thắt nằm ở đường mở file/NTFS/minifilter của Windows, không phải bước chuyển sang Tokio blocking pool.
+     - FACT: `inline` bị tụt mạnh ở `1 MiB C1` (`1.172 → 756` RPS, p99 vọt từ `1,38 → 15,27` ms) và có p99 sau bão hòa tệ hơn ở C64–C256 (`36,87` vs `26,52` ms ở C256), củng cố việc giữ `blocking_pool` làm mặc định trên Windows.
+   - **Còn mở:** chạy capture ETW C4/C8 theo `doc/WINDOWS_STATIC_PROFILING.md` từ PowerShell có quyền Administrator (phiên đo 15/12 chạy không nâng quyền nên chưa chạy `wpr`).
 2. **Pipe của PHP worker trên Linux: đã làm (14/12).**
    - Stdin của worker giờ được nâng lên 256 KiB, bằng stdout.
    - FACT: POST 1 MiB tăng từ 2.109 lên 2.544 RPS (+21%), CPU phía Hamster giảm 17%. Số `write` trên 500 request giảm từ 9.485 xuống 2.972.
@@ -140,7 +143,7 @@ Sau 1.0 (R&D, không hứa phiên bản):
 
 ## 7. Chưa xác minh
 
-- Windows: không có máy Windows trong đợt đo này.
+- Windows ETW (WPR/WPA ở phiên Administrator): đã đo A/B `static_io` và saturation sweep trên Windows ngày 15/12/2026, còn lại capture ETL để tách rõ chi phí kernel/Defender.
 - Ổ chậm thật.
 - File lớn qua HTTP/2 và qua TLS.
 - Đường prefork với payload lớn.

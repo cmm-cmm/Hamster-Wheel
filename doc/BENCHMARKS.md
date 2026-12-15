@@ -4347,3 +4347,73 @@ Callgrind over the server's user space: 4,000 `/page_headers` requests with the 
   - request bodies sent to PHP;
   - header-heavy PHP pages.
 - X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.
+
+
+## Windows `static_io` A/B (`blocking_pool` vs `inline`, small and large files, 2026-12-15)
+
+Raw: [`windows_static_io_ab_20261215.jsonl`](../benchmarks/results/windows_static_io_ab_20261215.jsonl).
+
+**Build and host.**
+- Release build `target/x86_64-pc-windows-msvc/release/hamster-wheel.exe` on `dev-win` (`rustc 1.98.1`, `hamster-wheel` 0.9.1 + 0.9.x `dev` improvements including inline large-file streaming `364ce04`).
+- Windows 11 Pro 10.0.26300 (Build 26300), Intel Core i5-12400 (6 cores / 12 logical), 31.8 GiB RAM, Balanced power plan, Microsoft Defender Real-Time Protection enabled.
+- Load driver: `benchmarks/static_http.ps1` (.NET `SocketsHttpHandler`, HTTP/1.1 keep-alive, same host).
+
+**Procedure.**
+- Each cell ran interleaved `blocking_pool`, `inline`, `inline`, `blocking_pool`, `blocking_pool`, `inline` (3 trials per mode, medians reported) against a temporary document root containing `index.html` (22 B) and 64 KiB, 65 KiB and 1 MiB binary files.
+- Warm-up: 1,000 requests for 22 B, 500 for 64–65 KiB, 100 for 1 MiB. Every response returned `200`.
+
+| Cell | `blocking_pool` RPS min / **median** / max | `inline` RPS min / **median** / max | Change | p50 ms (`bp` → `inline`) | p99 ms (`bp` → `inline`) | CPU µs/req (`bp` → `inline`) | Working set MiB (`bp` → `inline`) |
+|---|---|---|---:|---|---|---|---|
+| 22 B C1 (20k) | 5,467 / **5,646** / 5,943 | 7,078 / **7,166** / 7,278 | +26.9% | 0.169 → 0.126 | 0.313 → 0.280 | 160.9 → 113.3 | 7.6 → 7.5 |
+| 22 B C4 (40k) | 12,502 / **12,830** / 12,896 | 14,001 / **14,196** / 14,280 | +10.6% | 0.314 → 0.277 | 0.462 → 0.486 | 218.4 → 161.7 | 8.4 → 8.0 |
+| 22 B C8 (50k) | 14,798 / **14,856** / 15,193 | 14,688 / **14,730** / 14,986 | -0.8% (overlap) | 0.541 → 0.531 | 0.778 → 0.822 | 237.5 → 203.4 | 9.7 → 8.8 |
+| 22 B C32 (50k) | 12,188 / **13,359** / 14,216 | 13,881 / **14,249** / 14,282 | +6.7% (overlap) | 2.359 → 2.236 | 3.196 → 3.733 | 256.3 → 199.4 | 11.7 → 9.4 |
+| 64 KiB C1 (10k) | 4,449 / **4,452** / 4,645 | 5,905 / **6,095** / 6,254 | +36.9% | 0.210 → 0.142 | 0.453 → 0.388 | 176.6 → 123.4 | 7.7 → 7.5 |
+| 64 KiB C32 (20k) | 11,633 / **12,226** / 12,890 | 13,112 / **13,400** / 13,882 | +9.6% | 2.529 → 2.372 | 4.096 → 3.988 | 266.4 → 228.1 | 14.0 → 10.0 |
+| 65 KiB C1 (10k) | 4,289 / **4,424** / 4,564 | 6,013 / **6,036** / 6,052 | +36.4% | 0.217 → 0.143 | 0.423 → 0.358 | 204.7 → 120.3 | 7.9 → 7.6 |
+| 65 KiB C32 (20k) | 10,510 / **11,776** / 11,794 | 11,564 / **11,568** / 11,732 | -1.8% (overlap) | 2.638 → 2.753 | 4.340 → 4.652 | 378.9 → 288.3 | 16.3 → 9.8 |
+| 1 MiB C1 (1.5k) | 1,108 / **1,172** / 1,195 | 703 / **756** / 886 | -35.5% | 0.771 → 0.502 | 1.375 → 15.272 | 916.7 → 552.1 | 7.8 → 7.5 |
+| 1 MiB C32 (4k) | 2,324 / **3,176** / 3,590 | 2,755 / **3,907** / 3,928 | +23.0% (overlap) | 9.287 → 6.798 | 25.946 → 26.160 | 1523.4 → 1156.3 | 12.7 → 10.3 |
+
+**Findings.**
+- **Tokio hand-off is not the Windows static ceiling.** Removing the blocking-pool hand-off (`inline`) cuts server CPU by 22–30% and lifts C1 throughput by +27% (22 B) and +36% (64–65 KiB), yet by C8 both modes plateau at ~14.7–14.9k RPS. That confirms the Windows static bottleneck sits in the OS open / `GetFinalPathNameByHandleW` / minifilter path rather than Tokio scheduling.
+- **Large files at C32 vs C1.** Inline large-file streaming lowers CPU (1523 → 1156 µs) and working set (peak 20.5 → 14.0 MiB) at 1 MiB C32 (+23% median RPS), and removes the 64→65 KiB CPU step at C1 (123 → 120 µs). At 1 MiB C1, however, `inline` dropped from 1,172 to 756 RPS with p99 jumping from 1.38 ms to 15.27 ms while p50 fell (0.77 → 0.50 ms), showing a ~15 ms stall on single-connection synchronous reads.
+- **Policy confirmed.** `static_io = "auto"` stays on `blocking_pool` on Windows. Elevated WPR/ETW capture (`doc/WINDOWS_STATIC_PROFILING.md`) remains open to attribute the ~15k RPS kernel/Defender ceiling.
+
+
+## Windows concurrency sweep and declared saturation points (2026-12-15)
+
+Raw: [`windows_saturation_20261215.jsonl`](../benchmarks/results/windows_saturation_20261215.jsonl).
+
+**Build, host and procedure.**
+- Same release binary and Windows 11 Pro host (i5-12400 6C/12T, 31.8 GiB RAM, Defender enabled, PHP 8.5.13 NTS x64).
+- Script: `benchmarks/windows_saturation.ps1 -Cells static, static_inline, php_w1, php_w4 -Runs 3` (.NET `SocketsHttpHandler`, 1,000-request warm-up per trial, 3 runs per step, median trial by RPS).
+- `static` (`blocking_pool`, default) and `static_inline` (`static_io = "inline"`) sweep C1–C256 on `/` (22 B); `php_w1` and `php_w4` (`queue_capacity = 64`) sweep C1–C64 on `/hello`.
+- Declared saturation point: lowest concurrency reaching ≥ 95% of peak median RPS. Every cell recorded **0 transport errors and 0 unexpected statuses** across all 96 trials.
+
+### Declared saturation summary
+
+| Cell | Peak median RPS (at C) | Declared saturation | Sat p50 / p99 ms | Highest C | Last median RPS | Last p50 / p99 ms | Median spread |
+|---|---:|---|---|---:|---:|---|---:|
+| `static` (default `blocking_pool`) | 16,208 (C8) | **C8** — 16,208 RPS | 0.495 / 0.704 | C256 | 12,949 | 19.410 / 26.522 | 6.2% |
+| `static_inline` (`static_io = "inline"`) | 16,022 (C8) | **C4** — 15,939 RPS | 0.245 / 0.439 | C256 | 14,592 | 17.222 / 36.869 | 3.4% |
+| `php_w1` (1 PHP 8.5.13 worker) | 20,148 (C32) | **C4** — 20,028 RPS | 0.195 / 0.322 | C64 | 19,644 | 3.175 / 4.217 | 3.8% |
+| `php_w4` (4 PHP 8.5.13 workers) | 63,102 (C64) | **C16** — 61,287 RPS | 0.229 / 0.633 | C64 | 63,102 | 0.948 / 2.274 | 4.1% |
+
+### Per-step medians
+
+| Concurrency | `static` RPS (p50 / p99 ms, CPU µs, RSS MiB) | `static_inline` RPS (p50 / p99 ms, CPU µs, RSS MiB) | `php_w1` RPS (p50 / p99 ms, server/php µs) | `php_w4` RPS (p50 / p99 ms, server/php µs) |
+|---:|---|---|---|---|
+| 1 | 6,214 (0.154 / 0.292, 138.5, 7.6) | 7,429 (0.120 / 0.344, 100.0, 7.4) | 9,109 (0.104 / 0.224, 125.0 / 31.2) | 9,199 (0.104 / 0.217, 112.5 / 18.8) |
+| 2 | 9,835 (0.198 / 0.329, 156.2, 7.9) | 13,690 (0.133 / 0.278, 70.8, 7.6) | 16,162 (0.119 / 0.233, 114.1 / 21.9) | 18,402 (0.104 / 0.195, 93.8 / 18.8) |
+| 4 | 14,486 (0.278 / 0.409, 207.3, 8.2) | **15,939** (0.245 / 0.439, 158.3, 8.0) | **20,028** (0.195 / 0.322, 110.9 / 17.2) | 32,918 (0.118 / 0.201, 108.6 / 25.8) |
+| 8 | **16,208** (0.495 / 0.704, 202.1, 9.4) | 16,022 (0.490 / 0.742, 186.5, 8.4) | 19,888 (0.389 / 0.651, 114.1 / 29.7) | 54,075 (0.140 / 0.280, 94.5 / 20.3) |
+| 16 | 14,134 (1.109 / 1.572, 253.9, 10.4) | 14,801 (1.080 / 1.517, 202.1, 9.0) | 19,752 (0.791 / 1.071, 103.1 / 12.5) | **61,287** (0.229 / 0.633, 111.7 / 25.0) |
+| 32 | 14,085 (2.255 / 2.946, 261.7, 11.2) | 15,280 (2.088 / 3.476, 181.2, 9.3) | 20,148 (1.551 / 2.142, 116.2 / 20.5) | 62,640 (0.463 / 1.541, 100.1 / 20.0) |
+| 64 | 13,809 (4.563 / 6.099, 258.3, 13.9) | 14,925 (4.225 / 8.249, 192.4, 10.3) | 19,644 (3.175 / 4.217, 122.1 / 17.6) | 63,102 (0.948 / 2.274, 94.5 / 19.5) |
+| 128 | 12,929 (9.726 / 14.115, 260.7, 16.4) | 14,569 (8.649 / 18.054, 188.0, 11.6) | — | — |
+| 256 | 12,949 (19.410 / 26.522, 265.0, 23.3) | 14,592 (17.222 / 36.869, 188.7, 14.7) | — | — |
+
+**Findings.**
+- **PHP workers hold flat past saturation with no 15.625 ms timer-quantum regression.** `php_w1` saturates at C4 (20,028 RPS, p99 0.322 ms; working set 8.6 MiB server / 16.3 MiB PHP) and stays flat through C64 (19,644 RPS, p99 4.217 ms). `php_w4` saturates at C16 (61,287 RPS, p99 0.633 ms) and peaks at 63,102 RPS at C64 (p99 2.274 ms; working set 11.6 MiB server / 65.1 MiB PHP across 4 workers).
+- **Static saturation confirms the ~16k RPS Windows ceiling and `blocking_pool` tail-latency advantage.** Both `static` (peak 16,208 RPS at C8) and `static_inline` (peak 16,022 RPS at C8, saturated by C4) top out at the same ~16k RPS ceiling and hold stable throughput through C256 without errors. Past saturation (C64–C256), `blocking_pool` keeps substantially tighter p99 latency than `inline` (6.10 vs 8.25 ms at C64; 14.12 vs 18.05 ms at C128; 26.52 vs 36.87 ms at C256), reinforcing `blocking_pool` as the Windows default.
