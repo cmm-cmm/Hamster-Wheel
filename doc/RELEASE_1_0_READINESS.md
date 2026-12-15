@@ -41,16 +41,24 @@ that bar, plus the open items here.
      across all 96 trials): `static` saturates at C8 (16,208 RPS),
      `static_inline` at C4 (15,939 RPS), `php_w1` at C4 (20,028 RPS), and
      `php_w4` at C16 (61,287 RPS; peak 63,102 RPS at C64).
-3. **Windows static performance: A/B done (2026-12-15); ETW still open.**
+3. **Windows static performance: closed (2026-12-15).**
    - Interleaved `static_io = "blocking_pool"` vs `"inline"` A/B ran on
      Windows across 22 B, 64 KiB, 65 KiB and 1 MiB (`doc/BENCHMARKS.md`).
-     Both modes top out at ~15–16k RPS for small files, confirming the
-     bottleneck is outside Tokio scheduling, and `inline` hurts C1 1 MiB p99
-     (15.27 vs 1.38 ms) and post-saturation p99 (36.87 vs 26.52 ms at C256),
-     so `blocking_pool` remains the Windows default.
-   - `doc/WINDOWS_STATIC_PROFILING.md` keeps the elevated WPR/ETW capture
-     open (needs an elevated Administrator PowerShell session to attribute
-     the ~16k RPS kernel/Defender ceiling).
+     Both modes top out at ~15–16k RPS for small files, and `inline` hurts
+     C1 1 MiB p99 (15.27 vs 1.38 ms) and post-saturation p99 (36.87 vs
+     26.52 ms at C256), so `blocking_pool` remains the Windows default.
+   - Elevated WPR/ETW traces (`GeneralProfile + FileIO + Minifilter`, C4 and
+     C8, analyzed with `xperf` + `ntkrnlmp.pdb` per
+     `doc/WINDOWS_STATIC_PROFILING.md`) attributed the ~16k RPS ceiling
+     (`doc/BENCHMARKS.md`, "Windows static ETW profile"): 0 physical disk
+     I/O, 8 kernel `FileIo` IRPs and 24 minifilter callbacks per request
+     (5 minifilters on `D:` including Defender `WdFilter`, with `MsMpEng.exe`
+     using 8–10% non-idle system CPU), causing an NTFS/Filter Manager
+     `Executive` + `WrResource` lock convoy between blocking threads (3.6×
+     more `hw-blocking → hw-blocking` wakeups and 3.2×–4.8× slower `FileIo`
+     IRPs from C4 to C8, while Tokio handoffs stayed flat at ~1.14/request).
+     Reducing per-request `QueryInfo` IRPs or caching opened handles remains
+     post-1.0 R&D per the roadmap.
 4. **Containment race harness on Windows: closed (2026-12-15).**
    - Linux (`2026-12-14`) and Windows (`2026-12-15`) are both covered by
      `tests/containment_race.rs` and `sendfile::tests`

@@ -4417,3 +4417,44 @@ Raw: [`windows_saturation_20261215.jsonl`](../benchmarks/results/windows_saturat
 **Findings.**
 - **PHP workers hold flat past saturation with no 15.625 ms timer-quantum regression.** `php_w1` saturates at C4 (20,028 RPS, p99 0.322 ms; working set 8.6 MiB server / 16.3 MiB PHP) and stays flat through C64 (19,644 RPS, p99 4.217 ms). `php_w4` saturates at C16 (61,287 RPS, p99 0.633 ms) and peaks at 63,102 RPS at C64 (p99 2.274 ms; working set 11.6 MiB server / 65.1 MiB PHP across 4 workers).
 - **Static saturation confirms the ~16k RPS Windows ceiling and `blocking_pool` tail-latency advantage.** Both `static` (peak 16,208 RPS at C8) and `static_inline` (peak 16,022 RPS at C8, saturated by C4) top out at the same ~16k RPS ceiling and hold stable throughput through C256 without errors. Past saturation (C64–C256), `blocking_pool` keeps substantially tighter p99 latency than `inline` (6.10 vs 8.25 ms at C64; 14.12 vs 18.05 ms at C128; 26.52 vs 36.87 ms at C256), reinforcing `blocking_pool` as the Windows default.
+
+
+## Windows static ETW profile (C4 and C8, 2026-12-15)
+
+Captured following `doc/WINDOWS_STATIC_PROFILING.md` on the same Windows 11 Pro host (Build 26300, Intel Core i5-12400 6C/12T, 31.8 GiB RAM, Balanced power plan, Microsoft Defender Real-Time Protection enabled) with the uninstrumented release binary `target/x86_64-pc-windows-msvc/release/hamster-wheel.exe`. ETL files were analyzed locally with `xperf` + `ntkrnlmp.pdb` and deleted afterward (never committed).
+
+**Capture conditions and observer overhead.**
+- Command: elevated `wpr -start GeneralProfile -start FileIO -start Minifilter -filemode` around `benchmarks/static_http.ps1 -Runs 1 -Requests 100000 -Concurrency 4` (and `-Concurrency 8`), 1,000 warm-up requests, default built-in config (`static_io = "blocking_pool"`, `/` = `public/index.html`, 22 B).
+- Attached filesystem minifilters on `D:` (`fltmc instances -v D:`): `UCPD` (385250.5), `WdFilter` (328010, Microsoft Defender), `bfs` (150000), `Wof` (40700), `FileInfo` (40500).
+- Observer effect: enabling verbose `FileIO` + `Minifilter` stack walks logged 2.42M minifilter callbacks in C4 (0 dropped events; RPS 5,858 vs 12,830 uninstrumented) and dropped 9.56M events in C8 (RPS 7,826 vs 14,856 uninstrumented). Symbol resolution with `ntkrnlmp.pdb` confirmed 57.2% (C4) and 59.2% (C8) of `hamster-wheel.exe` sampled CPU was ETW stack-walking overhead (`RtlpLookupFunctionEntryForStackWalks`, `RtlpUnwindPrologue`, `EtwpLogKernelEvent`). All CPU shares below exclude those ETW stack-walk functions; the C4 trace (0 lost events) establishes exact per-request IRP counts and C4→C8 steady-state deltas.
+
+**Per-request kernel I/O and minifilter cost (C4, 101,000 total requests including warm-up; 0 physical disk I/O on `index.html`).**
+- **Physical disk I/O:** `0` events for `public/index.html` in both C4 and C8 (100% warm cache).
+- **8 `FileIo` IRPs per 22-byte HTTP request** (2-second steady-state window 5s–7s, 11,783 requests at C4; 10,360 requests at C8):
+  - `1× Create` (`File::open`): mean **30.3 µs → 45.0 µs** (C4 → C8, +49%)
+  - `2× QueryInfo:FileNameInformation` + `1× QueryInfo:FileNormalizedNameInformation` (all three issued inside one `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)` call): **20.7 → 100.1 µs** (4.8×) and **23.1 → 74.9 µs** (3.2×)
+  - `1× QueryInfo:FileAllInformation` (`file.metadata()`, returning `STATUS_BUFFER_OVERFLOW` `0x80000005` on the trailing name buffer): **19.6 → 74.2 µs** (3.8×)
+  - `1× Read`: **20.4 → 87.4 µs** (4.3×)
+  - `1× Cleanup`: **20.3 → 80.4 µs** (4.0×)
+  - `1× Close`: **17.6 → 30.3 µs** (1.7×)
+- **24 minifilter callbacks per request** (2,423,990 callbacks across 101,000 C4 requests): `fileinfo.sys` (16/req: 8 `QUERY_INFORMATION`, 2 `CREATE`, 2 `READ`, 2 `CLEANUP`, 2 `CLOSE`), `Wof.sys` (6/req), `WdFilter.sys` (5/req: 2 `CREATE`, 2 `READ`, 1 `CLEANUP`), `bfs.sys` (2/req), `UCPD.sys` (1/req).
+- **Microsoft Defender service (`MsMpEng.exe`)** consumed **9.7% (C4)** and **8.2% (C8)** of all non-idle system CPU (comparable to the load generator `pwsh.exe` at 13.2% / 8.8%), even though every request served the same cached 22-byte static file.
+
+**CPU, thread activity and lock contention (2-second steady-state window 5s–7s).**
+
+| Metric | C4 (0 dropped events) | C8 | C4 → C8 |
+|---|---:|---:|---|
+| Active hot threads in `hamster-wheel.exe` | 10 (5 blocking + 5 async) | 18 (10 blocking + 8 async) | +8 threads |
+| Blocking-pool share of server CPU (`cswitch`) | 76.1% | 81.5% | +5.4 pp |
+| Non-ETW CPU share: `ntoskrnl.exe` / FS+minifilters / `hamster-wheel.exe` / net | 55.3% / 13.0% / 14.0% / 7.0% | 59.6% / 12.3% / 12.1% / 6.4% | kernel share rises |
+| `hw-blocking` waits on `Executive` (count / mean / p95 µs) | 11,258 / 21.4 / 44 | 34,254 / 119.4 / 513 | 3.0× count, 5.6× mean |
+| `hw-blocking` waits on `WrResource` (count / mean / p95 µs) | 5,678 / 20.6 / 39 | 32,776 / 119.3 / 599 | 5.8× count, 5.8× mean |
+| `ReadyThread` wakeups: `hw-blocking → hw-blocking` | 20,560 (1.74/req) | 73,319 (7.08/req) | **3.6× (lock convoy)** |
+| `ReadyThread` wakeups: `hw-async → hw-blocking` (Tokio handoff) | 13,273 (1.13/req) | 11,924 (1.15/req) | flat (~1.14/req) |
+| Context switches in / cross-core migrations | 32,402/s / 62.0% | 55,958/s / 69.8% | +73% switches |
+| Thread ready time (mean / p50 / p99 µs) | 10.3 / 10 / 22 | 36.9 / 11 / 615 | p99 28× |
+
+**Interpretation (per `doc/WINDOWS_STATIC_PROFILING.md` checklist).**
+- **Primary cause: NTFS / Filter Manager kernel lock contention (`Executive` + `WrResource`) on the hot file (`index.html`).** Blocking-pool threads serialize behind each other inside `FileNameInformation`, `FileNormalizedNameInformation`, `FileAllInformation`, `Read` and `Cleanup`, creating a 3.6× jump in `hw-blocking → hw-blocking` wakeups and a 3.2×–4.8× jump in per-IRP duration between C4 and C8 while Tokio handoffs stay fixed at ~1.14/request.
+- **Secondary amplification: scheduling churn from lock wakeups** raises context switches (+73%), cross-core migrations (62% → 70%) and p99 ready time (22 → 615 µs) at C8, while `MsMpEng.exe` (Defender) adds ~8–10% system-wide CPU load.
+- **Conclusion:** This closes the open Windows ETW profiling investigation and aligns completely with the uninstrumented `static_io` A/B above: moving I/O inline cannot break the ~16k RPS ceiling because every request still executes the same 8 kernel `FileIo` IRPs and 24 minifilter callbacks against one hot FCB. Future post-1.0 Windows static speedups will require either reducing per-request `QueryInfo` IRPs or introducing containment-preserving handle/metadata caching.
