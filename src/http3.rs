@@ -17,7 +17,10 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use h3::{error::Code, server::RequestStream};
+use h3::{
+    error::{Code, StreamError},
+    server::RequestStream,
+};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Body, Frame, SizeHint},
@@ -35,9 +38,6 @@ use crate::{
     request_body::{RequestBody, RequestBodyError},
     server::RequestService,
 };
-
-type SendStream = RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
-type RecvStream = RequestStream<h3_quinn::RecvStream, Bytes>;
 
 /// Unidirectional streams a client may open: its control stream and the two
 /// QPACK streams, with room for the reserved (grease) types RFC 9114 lets a
@@ -77,14 +77,38 @@ pub(crate) async fn serve(
     requests: RequestService,
     limits: HttpLimits,
     deadline: Instant,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) {
+    serve_transport(
+        h3_quinn::Connection::new(connection),
+        requests,
+        limits,
+        deadline,
+        shutdown,
+    )
+    .await;
+}
+
+/// The HTTP/3 connection loop over any QUIC transport: quinn in production,
+/// an in-memory one under the fuzzer (`src/fuzz.rs`).
+pub(crate) async fn serve_transport<C>(
+    transport: C,
+    requests: RequestService,
+    limits: HttpLimits,
+    deadline: Instant,
+    mut shutdown: watch::Receiver<bool>,
+) where
+    C: h3::quic::Connection<Bytes> + Send + 'static,
+    C::BidiStream: h3::quic::BidiStream<Bytes> + Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<Bytes>>::SendStream: Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<Bytes>>::RecvStream: Send + 'static,
+{
     let mut builder = h3::server::builder();
     builder.max_field_section_size(limits.http1_max_buffer_size() as u64);
     // Opening the control streams and exchanging SETTINGS is still part of
     // connection setup, so it is bounded by the handshake deadline.
     let built = tokio::select! {
-        built = timeout_at(deadline, builder.build::<_, Bytes>(h3_quinn::Connection::new(connection.clone()))) => built,
+        built = timeout_at(deadline, builder.build::<C, Bytes>(transport)) => built,
         _ = shutdown.wait_for(|stop| *stop) => return,
     };
     let Ok(Ok(mut h3)) = built else {
@@ -106,14 +130,11 @@ pub(crate) async fn serve(
                 // The client sent GOAWAY and its requests are done.
                 Ok(None) => break,
                 // The peer closed, or broke the protocol: h3 has already
-                // closed the connection with the matching error code.
-                Err(error) => {
-                    log_debug!(
-                        "HTTP/3 connection from {} ended: {error}",
-                        connection.remote_address()
-                    );
-                    break;
-                }
+                // closed the connection with the matching error code. Not
+                // logged: every client ends its connection this way, and a
+                // peer's protocol errors must not become a write to stderr
+                // per connection (the HTTP/2 rule, doc/HTTP2.md).
+                Err(_) => break,
             },
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
             () = activity.idle(period) => {
@@ -138,12 +159,17 @@ pub(crate) async fn serve(
     drop(h3);
 }
 
-async fn serve_request(
-    resolver: h3::server::RequestResolver<h3_quinn::Connection, Bytes>,
+async fn serve_request<C>(
+    resolver: h3::server::RequestResolver<C, Bytes>,
     requests: RequestService,
     limits: HttpLimits,
     _active: ActiveGuard,
-) {
+) where
+    C: h3::quic::Connection<Bytes>,
+    C::BidiStream: h3::quic::BidiStream<Bytes>,
+    <C::BidiStream as h3::quic::BidiStream<Bytes>>::SendStream: Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<Bytes>>::RecvStream: Send + 'static,
+{
     // A stream that never sends its HEADERS frame is held to the same
     // deadline as an HTTP/1.1 connection that never sends a request line.
     let Ok(Ok((request, stream))) =
@@ -163,10 +189,8 @@ async fn serve_request(
         }
     };
     let head_only = parts.method == Method::HEAD;
-    let request = Request::from_parts(
-        parts,
-        RequestBody::Http3(Box::new(RecvBody::new(recv, declared))),
-    );
+    let body: Box<RecvBody> = Box::new(RecvBody::new(recv, declared));
+    let request = Request::from_parts(parts, RequestBody::Http3(body));
     let Ok(response) = requests.call(request).await;
     let _ = send_response(&mut send, response, head_only, write_timeout).await;
 }
@@ -233,13 +257,14 @@ macro_rules! bounded {
 /// no flow-control credit leaves the write pending, and without a bound the
 /// stream, its response and its share of admission would be held for as long
 /// as the client liked. A stalled stream is reset; the connection lives on.
-async fn send_response<B>(
-    send: &mut SendStream,
+async fn send_response<S, B>(
+    send: &mut RequestStream<S, Bytes>,
     response: Response<B>,
     head_only: bool,
     write_timeout: Duration,
 ) -> Result<(), ()>
 where
+    S: h3::quic::SendStream<Bytes>,
     B: Body<Data = Bytes>,
     B::Error: std::fmt::Display,
 {
@@ -334,14 +359,46 @@ fn date() -> HeaderValue {
     })
 }
 
+/// The receiving side of an h3 request stream, whatever QUIC carries it.
+pub(crate) trait RequestRecv: Send {
+    fn poll_data(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, StreamError>>;
+    fn poll_trailers(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<HeaderMap>, StreamError>>;
+    fn stop_sending(&mut self, code: Code);
+}
+
+impl<S> RequestRecv for RequestStream<S, Bytes>
+where
+    S: h3::quic::RecvStream + Send,
+{
+    fn poll_data(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, StreamError>> {
+        self.poll_recv_data(cx)
+            .map_ok(|chunk| chunk.map(|mut chunk| chunk.copy_to_bytes(chunk.remaining())))
+    }
+
+    fn poll_trailers(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<HeaderMap>, StreamError>> {
+        self.poll_recv_trailers(cx)
+    }
+
+    fn stop_sending(&mut self, code: Code) {
+        RequestStream::stop_sending(self, code);
+    }
+}
+
 /// The body of an HTTP/3 request: the DATA frames of its stream, then any
-/// trailers.
-pub(crate) struct RecvBody {
-    stream: RecvStream,
+/// trailers. The stream is the last field, so a boxed body of any transport
+/// coerces to `RecvBody<dyn RequestRecv>` in the same allocation.
+pub(crate) struct RecvBody<S: ?Sized + RequestRecv = dyn RequestRecv> {
     state: RecvState,
     /// `Content-Length`, which the DATA frames must add up to.
     declared: Option<u64>,
     received: u64,
+    stream: S,
 }
 
 enum RecvState {
@@ -371,12 +428,12 @@ impl std::fmt::Display for LengthMismatch {
 
 impl std::error::Error for LengthMismatch {}
 
-impl RecvBody {
+impl<S: RequestRecv> RecvBody<S> {
     /// Reads ahead once, without waiting. A GET's stream almost always ends
     /// in the packet that carried its HEADERS, so the body is known to be
     /// empty before any handler asks, which keeps the empty-body paths
     /// (no budget reservation, no FastCGI STDIN) as cheap as under hyper.
-    fn new(stream: RecvStream, declared: Option<u64>) -> Self {
+    fn new(stream: S, declared: Option<u64>) -> Self {
         let mut body = Self {
             stream,
             state: if declared == Some(0) {
@@ -396,18 +453,20 @@ impl RecvBody {
             }
         }
         if let RecvState::Trailers = body.state
-            && let Poll::Ready(Ok(None)) = body.stream.poll_recv_trailers(&mut cx)
+            && let Poll::Ready(Ok(None)) = body.stream.poll_trailers(&mut cx)
         {
             body.state = RecvState::Done;
         }
         body
     }
+}
 
+impl<S: ?Sized + RequestRecv> RecvBody<S> {
     /// The next DATA chunk, with the length checks; `None` moves to the
     /// trailers.
     fn poll_data(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, RequestBodyError>>> {
         loop {
-            match self.stream.poll_recv_data(cx) {
+            match self.stream.poll_data(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(Box::new(error)))),
                 Poll::Ready(Ok(None)) => {
@@ -419,8 +478,7 @@ impl RecvBody {
                     self.state = RecvState::Trailers;
                     return Poll::Ready(None);
                 }
-                Poll::Ready(Ok(Some(mut chunk))) => {
-                    let data = chunk.copy_to_bytes(chunk.remaining());
+                Poll::Ready(Ok(Some(data))) => {
                     if data.is_empty() {
                         continue;
                     }
@@ -461,7 +519,7 @@ impl RecvBody {
                     Poll::Ready(None) => {}
                     Poll::Pending => return Poll::Pending,
                 },
-                RecvState::Trailers => match self.stream.poll_recv_trailers(cx) {
+                RecvState::Trailers => match self.stream.poll_trailers(cx) {
                     Poll::Pending => {
                         self.state = RecvState::Trailers;
                         return Poll::Pending;

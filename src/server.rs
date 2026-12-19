@@ -763,12 +763,19 @@ where
             }
             // A QUIC connection holds an admission slot from its first
             // packet, exactly as a TCP connection in its TLS handshake does.
-            incoming = accept_quic(quic.as_ref()), if connections.len() < max_connections => {
+            // At the bound a new one is refused at once (CONNECTION_REFUSED)
+            // rather than left waiting: TCP has the kernel's backlog for
+            // that, QUIC would buffer its packets in the endpoint.
+            incoming = accept_quic(quic.as_ref()) => {
                 let Some(incoming) = incoming else {
                     // The endpoint was closed; nothing more will arrive.
                     quic = None;
                     continue;
                 };
+                if connections.len() >= max_connections {
+                    incoming.refuse();
+                    continue;
+                }
                 let accepted_at = Instant::now();
                 let tls = quic.as_ref().map(|(_, tls)| Arc::clone(tls)).expect("an endpoint that accepted");
                 let shutdown_rx = shutdown_rx.clone();
@@ -1088,6 +1095,44 @@ impl RequestService {
             ))
         }
     }
+}
+
+/// Serves one HTTP/3 connection over the fuzzer's in-memory transport, on
+/// the same `RequestService` and h3 loop a QUIC connection uses.
+#[cfg(feature = "fuzzing")]
+pub(crate) async fn serve_fuzz_http3<C>(transport: C, config: &RuntimeConfig)
+where
+    C: h3::quic::Connection<bytes::Bytes> + Send + 'static,
+    C::BidiStream: h3::quic::BidiStream<bytes::Bytes> + Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::SendStream: Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::RecvStream: Send + 'static,
+{
+    let context = ServeContext {
+        router: config.router_arc(),
+        http_limits: config.http_limits(),
+        generation: 1,
+        access_log: None,
+        metrics: None,
+        request_id: config.request_id().cloned(),
+        alt_svc: None,
+    };
+    let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
+    let transport_info = TransportInfo::new(peer, SocketAddr::from(([127, 0, 0, 1], 8_443)));
+    let http_limits = context.http_limits;
+    let requests = RequestService::new(
+        context,
+        ConnectionInfo::new(transport_info, Scheme::Https),
+        None,
+    );
+    let (_shutdown_tx, shutdown) = watch::channel(false);
+    crate::http3::serve_transport(
+        transport,
+        requests,
+        http_limits,
+        Instant::now() + std::time::Duration::from_secs(5),
+        shutdown,
+    )
+    .await;
 }
 
 /// The one HTTP serving path. Cleartext and TLS converge here. Handlers know

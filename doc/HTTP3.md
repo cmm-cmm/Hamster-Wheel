@@ -48,7 +48,8 @@ off by default.
 | Concurrent request streams | 128 | Same as HTTP/2 (`MAX_CONCURRENT_STREAMS`), so one connection has the same share of admission. |
 | Client unidirectional streams | 8 | Control + two QPACK streams, with room for reserved (grease) types. Push is never enabled. |
 | Header section | `http1_max_buffer_size` | Same bound as HTTP/1.1 and HTTP/2 (SETTINGS_MAX_FIELD_SECTION_SIZE). |
-| Handshake | `server.tls.handshake_timeout`, total, from the first packet | Covers the QUIC/TLS handshake and the HTTP/3 SETTINGS exchange. A connection holds an admission slot (`max_connections`, shared with TCP) from its first packet. |
+| Handshake | `server.tls.handshake_timeout`, total, from the first packet | Covers the QUIC/TLS handshake and the HTTP/3 SETTINGS exchange. |
+| Admission | `max_connections`, shared with TCP | A QUIC connection holds a slot from its first packet. At the bound a new one is refused at once with CONNECTION_REFUSED, instead of waiting in the endpoint's queue with its packets buffered (TCP waits in the kernel's backlog instead). |
 | Request head | `header_read_timeout` per stream | A stream that never sends HEADERS is dropped, like an HTTP/1.1 connection that never sends a request line. |
 | Idle connection | closed (GOAWAY) after one to two `header_read_timeout` with no request in flight | The same rule as HTTP/2 (`http2::Activity`). QUIC's own idle timeout is `header_read_timeout`, with a server PING every half of it so a request waiting on PHP is not cut. |
 | No progress on a response | stream reset (`H3_REQUEST_CANCELLED`) after `write_progress_timeout` | Each write (head, DATA, trailers, FIN) is bounded; a client that grants no flow-control credit cannot hold a stream and its response. The connection lives on. |
@@ -81,14 +82,25 @@ FastCGI sends `SERVER_PROTOCOL=HTTP/3.0`.
 
 ## Not done
 
-- No fuzz target and no soak run yet (both were done for HTTP/2 before it
-  became the default). No HTTP/3 to upstreams.
+- Fuzzing so far: the `http3_connection` target, 20 minutes (810,949
+  inputs) on 2026-12-19, over an in-memory transport, so QUIC and TLS
+  themselves (quinn, rustls) are not fuzzed here (`doc/FUZZING.md`). Soak so
+  far: 20 minutes with an HTTP/3 client among six (`doc/SOAK.md`). HTTP/2 had
+  a 60-minute soak before it became the default. No HTTP/3 to upstreams.
 - No WebSocket over HTTP/3 (extended CONNECT, RFC 9220) and no datagrams.
 - `Alt-Svc` is advertised whenever the key is on; there is no separate
   switch to serve HTTP/3 without advertising it.
 - The access log records `HTTP/3.0`; there is no per-protocol metric yet.
 - UDP receive buffers are the kernel's defaults. Under heavy load raise
   `net.core.rmem_max`/`wmem_max`; quinn uses GSO/GRO where the kernel has them.
+
+## Logging
+
+A connection's end is never logged, whatever its cause: every client ends
+its connection with an error code, and a peer's protocol errors must not
+become a write to stderr per connection (the HTTP/2 rule). The fuzz harness
+found the first version logging every end at debug level, which is written
+when `[server.log]` is absent.
 
 ## Tests
 
@@ -99,7 +111,10 @@ FastCGI sends `SERVER_PROTOCOL=HTTP/3.0`.
 - `server::http3_tests::without_http3_there_is_no_udp_endpoint_and_no_alt_svc`.
 - `server::http3_tests::an_idle_http3_connection_is_closed_and_shutdown_drains_one_in_use`.
 - `server::http3_tests::a_response_the_client_does_not_read_is_reset_after_the_write_deadline`.
+- `server::http3_tests::at_max_connections_a_new_quic_connection_is_refused_at_once`.
 - `http3::tests`: request field checks and `Content-Length` parsing.
+- `fuzz::tests::harness_speaks_http3` (with `--features fuzzing`): the
+  in-memory transport reaches a file, and refuses traversal and PHP source.
 - An independent client: aioquic 1.9.3 (Python, its own QUIC and QPACK)
   against a release build, 2026-12-19: static 9 B and 300 KB files
   (SHA-256 matched), PHP worker `/metadata` (`HTTP/3.0`, scheme `https`,

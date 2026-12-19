@@ -85,7 +85,16 @@ impl Server {
 }
 
 fn limits(header_read_timeout: Duration) -> HttpLimits {
-    HttpLimits::for_test(16, header_read_timeout, Duration::from_secs(5), 64 * 1_024)
+    limits_with(16, header_read_timeout)
+}
+
+fn limits_with(max_connections: usize, header_read_timeout: Duration) -> HttpLimits {
+    HttpLimits::for_test(
+        max_connections,
+        header_read_timeout,
+        Duration::from_secs(5),
+        64 * 1_024,
+    )
 }
 
 fn router(hosts: Vec<(&str, Handler)>) -> HostRouter {
@@ -118,6 +127,22 @@ struct Client {
     connection: quinn::Connection,
     send: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     closed: JoinHandle<h3::error::ConnectionError>,
+}
+
+async fn try_h3_client(
+    pki: &Pki,
+    address: SocketAddr,
+    name: &str,
+) -> Result<quinn::Connection, quinn::ConnectionError> {
+    let crypto =
+        quinn::crypto::rustls::QuicClientConfig::try_from(pki.client_config(&[crate::tls::H3]))
+            .expect("QUIC client crypto");
+    let mut endpoint =
+        quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).expect("client endpoint");
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    timeout(GUARD, endpoint.connect(address, name).expect("connect"))
+        .await
+        .expect("an answer within the guard")
 }
 
 async fn h3_client(
@@ -412,5 +437,49 @@ async fn a_response_the_client_does_not_read_is_reset_after_the_write_deadline()
     let answer = h3_request(&mut client, Method::HEAD, "https://localhost/").await;
     assert_eq!(answer.status, StatusCode::OK);
     drop(client);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn at_max_connections_a_new_quic_connection_is_refused_at_once() {
+    let pki = Pki::new("h3-full");
+    let leaf = pki.leaf("localhost", &["localhost"]);
+    let server = Server::start(
+        router(vec![("localhost", Handler::simple(StatusCode::OK, "ok"))]),
+        limits_with(1, Duration::from_secs(5)),
+        tls_with(&leaf, &["localhost"], true),
+    )
+    .await;
+    let udp = server.udp.expect("HTTP/3 endpoint");
+    let mut first = h3_client(&pki, udp, "localhost", None).await;
+    assert_eq!(
+        h3_request(&mut first, Method::GET, "https://localhost/")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let started = Instant::now();
+    let refused = try_h3_client(&pki, udp, "localhost").await;
+    assert!(
+        matches!(refused, Err(quinn::ConnectionError::ConnectionClosed(ref close))
+            if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "refused after {:?}",
+        started.elapsed()
+    );
+    // The slot is free again once the first connection ends.
+    drop(first);
+    let mut answered = None;
+    for _ in 0..50 {
+        if let Ok(connection) = try_h3_client(&pki, udp, "localhost").await {
+            answered = Some(connection);
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(answered.is_some(), "the slot was never freed");
     server.stop().await;
 }
