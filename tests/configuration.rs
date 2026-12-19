@@ -968,7 +968,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     let both = config::compile_str(
         &tls_config(
             Some("127.0.0.1:8080"),
-            "handshake_timeout = 7\nhttp2 = false",
+            "handshake_timeout = 7\nhttp2 = false\nhttp3 = true",
             &certificates,
         ),
         &directory.path,
@@ -982,6 +982,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     assert_eq!(tls.address(), "127.0.0.1:8443".parse().unwrap());
     assert_eq!(tls.handshake_timeout(), std::time::Duration::from_secs(7));
     assert!(!tls.http2(), "HTTP/2 can be disabled explicitly");
+    assert!(tls.http3(), "HTTP/3 can be enabled explicitly");
     assert_eq!(tls.certificates().len(), 1);
 
     let only = config::compile_str(&tls_config(None, "", &certificates), &directory.path)
@@ -996,6 +997,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
         only.tls().unwrap().http2(),
         "HTTP/2 is enabled by default on TLS listeners"
     );
+    assert!(!only.tls().unwrap().http3(), "HTTP/3 is off by default");
 }
 
 #[test]
@@ -1469,6 +1471,37 @@ fn validates_and_compiles_fastcgi_locations() {
     );
     let backend = &runtime.fastcgi_backends()[0];
     assert_eq!(backend.label(), "localhost/");
+    // A loopback server's processes share this machine's CPUs, so they count
+    // against the default threads as PHP workers do; a remote one does not.
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    assert_eq!(backend.local_processes(), 1);
+    assert_eq!(
+        runtime.runtime_threads(),
+        config::default_runtime_threads(cpus, 1)
+    );
+    let local = config::compile_str(
+        &location("root = \"public\"", &block("concurrency = 4")),
+        &temporary.path,
+    )
+    .unwrap();
+    assert_eq!(local.fastcgi_backends()[0].local_processes(), 4);
+    assert_eq!(
+        local.runtime_threads(),
+        config::default_runtime_threads(cpus, 4)
+    );
+    let remote = config::compile_str(
+        &location(
+            "root = \"public\"",
+            "[hosts.locations.fastcgi]\nservers = [\"192.0.2.10:9000\", \"[::1]:9000\"]\nconcurrency = 4\n",
+        ),
+        &temporary.path,
+    )
+    .unwrap();
+    assert_eq!(remote.fastcgi_backends()[0].local_processes(), 4);
+    assert_eq!(
+        remote.runtime_threads(),
+        config::default_runtime_threads(cpus, 4)
+    );
     assert_eq!(
         backend.servers(),
         [FastCgiAddress::Tcp("127.0.0.1:9000".parse().unwrap())]

@@ -21,7 +21,6 @@ use std::{
 
 use hyper::{
     HeaderMap, Method, Request, StatusCode,
-    body::Incoming,
     header::{
         ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
         HeaderName, HeaderValue, IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE,
@@ -33,6 +32,7 @@ use crate::{
     access::{AccessPolicy, is_php_source},
     handler::{HandlerResponse, simple_response},
     php_worker::PhpWorkerPool,
+    request_body::RequestBody,
     static_files::{self, FileContent, Lookup, ResolvedFile, StaticIo},
     transport::ConnectionInfo,
 };
@@ -116,7 +116,7 @@ impl Sendfile {
     pub(crate) async fn serve(
         &self,
         pool: &PhpWorkerPool,
-        mut request: Request<Incoming>,
+        mut request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> HandlerResponse {
@@ -203,6 +203,7 @@ impl Sendfile {
             modified,
             encoding: None,
             inline: self.inline,
+            version: None,
         })
     }
 
@@ -455,6 +456,160 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    #[cfg(windows)]
+    fn set_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const FILE_SHARE_ALL: u32 = 0x0000_0007;
+        const OPEN_EXISTING: u32 = 3;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+        const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = -1_isize as *mut std::ffi::c_void;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateFileW(
+                name: *const u16,
+                desired_access: u32,
+                share_mode: u32,
+                security: *const std::ffi::c_void,
+                creation: u32,
+                flags: u32,
+                template: *mut std::ffi::c_void,
+            ) -> *mut std::ffi::c_void;
+            fn DeviceIoControl(
+                device: *mut std::ffi::c_void,
+                io_control_code: u32,
+                in_buffer: *const u8,
+                in_size: u32,
+                out_buffer: *mut u8,
+                out_size: u32,
+                bytes_returned: *mut u32,
+                overlapped: *mut std::ffi::c_void,
+            ) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+
+        let link_wide: Vec<u16> = link
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let print_str = target.to_string_lossy();
+        let print_str = print_str.strip_prefix(r"\\?\").unwrap_or(&print_str);
+        let substitute_str = format!(r"\??\{print_str}");
+
+        let substitute: Vec<u16> = substitute_str.encode_utf16().collect();
+        let print: Vec<u16> = print_str.encode_utf16().collect();
+        let substitute_bytes = (substitute.len() * 2) as u16;
+        let print_bytes = (print.len() * 2) as u16;
+        let print_offset = substitute_bytes + 2;
+        let data_length = 8 + substitute_bytes + 2 + print_bytes + 2;
+
+        let mut buffer = Vec::with_capacity(8 + usize::from(data_length));
+        buffer.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buffer.extend_from_slice(&data_length.to_le_bytes());
+        buffer.extend_from_slice(&0_u16.to_le_bytes());
+        buffer.extend_from_slice(&0_u16.to_le_bytes());
+        buffer.extend_from_slice(&substitute_bytes.to_le_bytes());
+        buffer.extend_from_slice(&print_offset.to_le_bytes());
+        buffer.extend_from_slice(&print_bytes.to_le_bytes());
+        for unit in substitute.into_iter().chain(std::iter::once(0)) {
+            buffer.extend_from_slice(&unit.to_le_bytes());
+        }
+        for unit in print.into_iter().chain(std::iter::once(0)) {
+            buffer.extend_from_slice(&unit.to_le_bytes());
+        }
+
+        let handle = unsafe {
+            CreateFileW(
+                link_wide.as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_ALL,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut returned = 0_u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_SET_REPARSE_POINT,
+                buffer.as_ptr(),
+                buffer.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        let error = if ok == 0 {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
+        unsafe {
+            CloseHandle(handle);
+        }
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn remove_junctions(directory: &Path) {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink()
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                let _ = std::fs::remove_dir(&path);
+            } else if metadata.is_dir() {
+                remove_junctions(&path);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn refuses_a_link_out_of_the_root() {
+        let root = Root::new("link");
+        let outside_dir = root.0.join("outside-dir");
+        let escape = root.0.join("files").join("escape");
+        std::fs::create_dir(&outside_dir).unwrap();
+        std::fs::create_dir(&escape).unwrap();
+        std::fs::write(outside_dir.join("outside.txt"), b"outside").unwrap();
+        set_junction(&escape, &outside_dir).unwrap();
+        let response = root
+            .sendfile()
+            .apply(
+                &Method::GET,
+                &HeaderMap::new(),
+                application("escape/outside.txt"),
+            )
+            .await;
+        remove_junctions(&root.0);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     /// `lookup_within` decides on the opened descriptor like the static
     /// path, which `tests/containment_race.rs` races; this races it here.
     #[cfg(target_os = "linux")]
@@ -501,6 +656,88 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
+        assert!(
+            served > 0 && refused > 0,
+            "{served} served, {refused} refused"
+        );
+    }
+
+    /// Windows counterpart: retargets a directory junction under `sendfile_root`
+    /// atomically in place between an inside directory and an outside directory
+    /// while concurrent requests resolve through `lookup_within`.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_name_swapped_under_it_never_serves_outside_the_root() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = Root::new("race");
+        let inside_dir = root.0.join("files").join("inside");
+        let outside_dir = root.0.join("outside-dir");
+        let live = root.0.join("files").join("flip");
+        for dir in [&inside_dir, &outside_dir, &live] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(inside_dir.join("report.txt"), b"plain report").unwrap();
+        std::fs::write(outside_dir.join("report.txt"), b"outside").unwrap();
+        set_junction(&live, &inside_dir).unwrap();
+
+        let sendfile = Arc::new(root.sendfile());
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let stop = Arc::clone(&stop);
+            let live = live.clone();
+            let inside_dir = inside_dir.clone();
+            let outside_dir = outside_dir.clone();
+            std::thread::spawn(move || {
+                let mut round = 0_u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let target = if round.is_multiple_of(2) {
+                        &outside_dir
+                    } else {
+                        &inside_dir
+                    };
+                    let _ = set_junction(&live, target);
+                    round += 1;
+                }
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        let mut clients = Vec::new();
+        for _ in 0..4 {
+            let sendfile = Arc::clone(&sendfile);
+            clients.push(tokio::spawn(async move {
+                let (mut served, mut refused) = (0_u64, 0_u64);
+                while std::time::Instant::now() < deadline {
+                    let response = sendfile
+                        .apply(
+                            &Method::GET,
+                            &HeaderMap::new(),
+                            application("flip/report.txt"),
+                        )
+                        .await;
+                    let status = response.status();
+                    let bytes = body(response).await;
+                    assert!(!bytes.starts_with(b"outside"), "served {bytes:?}");
+                    match status {
+                        StatusCode::OK => {
+                            assert_eq!(bytes, Bytes::from_static(b"plain report"));
+                            served += 1;
+                        }
+                        StatusCode::NOT_FOUND | StatusCode::INTERNAL_SERVER_ERROR => refused += 1,
+                        other => panic!("unexpected {other}"),
+                    }
+                }
+                (served, refused)
+            }));
+        }
+        let (mut served, mut refused) = (0_u64, 0_u64);
+        for client in clients {
+            let (s, r) = client.await.unwrap();
+            served += s;
+            refused += r;
+        }
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        remove_junctions(&root.0);
         assert!(
             served > 0 && refused > 0,
             "{served} served, {refused} refused"

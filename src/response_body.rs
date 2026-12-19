@@ -273,9 +273,41 @@ pub(crate) type WorkerBodySender = mpsc::UnboundedSender<Result<Bytes, io::Error
 /// reads the rest of the response and throws it away.
 #[derive(Debug)]
 pub(crate) struct WorkerBody {
-    pieces: mpsc::UnboundedReceiver<Result<Bytes, io::Error>>,
-    remaining: u64,
+    pieces: Pieces,
+    /// Bytes still to come; `None` for a streamed body of unknown length.
+    remaining: Option<u64>,
     finished: bool,
+}
+
+/// The sending half of a streamed [`WorkerBody`] (STREAM_HEAD). Bounded, so
+/// a worker that produces faster than its client reads waits for it, and a
+/// stream that lasts for hours holds a few chunks, not all of them. An empty
+/// piece is the end; the worker task never sends an empty chunk otherwise.
+pub(crate) type WorkerStreamSender = mpsc::Sender<Result<Bytes, io::Error>>;
+
+/// Chunks a streamed body may hold before its worker waits for the client.
+pub(crate) const STREAM_CHUNKS_IN_FLIGHT: usize = 8;
+
+#[derive(Debug)]
+enum Pieces {
+    Sized(mpsc::UnboundedReceiver<Result<Bytes, io::Error>>),
+    Stream(mpsc::Receiver<Result<Bytes, io::Error>>),
+}
+
+impl Pieces {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, io::Error>>> {
+        match self {
+            Self::Sized(pieces) => pieces.poll_recv(cx),
+            Self::Stream(pieces) => pieces.poll_recv(cx),
+        }
+    }
+
+    fn close(&mut self) {
+        match self {
+            Self::Sized(pieces) => pieces.close(),
+            Self::Stream(pieces) => pieces.close(),
+        }
+    }
 }
 
 impl WorkerBody {
@@ -285,15 +317,28 @@ impl WorkerBody {
         (
             sender,
             Self {
-                pieces,
-                remaining: length,
+                pieces: Pieces::Sized(pieces),
+                remaining: Some(length),
                 finished: length == 0,
             },
         )
     }
 
+    /// A body of unknown length, ended by an empty piece, and its sender.
+    pub(crate) fn stream() -> (WorkerStreamSender, Self) {
+        let (sender, pieces) = mpsc::channel(STREAM_CHUNKS_IN_FLIGHT);
+        (
+            sender,
+            Self {
+                pieces: Pieces::Stream(pieces),
+                remaining: None,
+                finished: false,
+            },
+        )
+    }
+
     fn fail(&mut self, error: io::Error) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        self.remaining = 0;
+        self.remaining = Some(0);
         self.finished = true;
         self.pieces.close();
         Poll::Ready(Some(Err(error)))
@@ -314,24 +359,38 @@ impl Body for WorkerBody {
         match self.pieces.poll_recv(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(piece))) => {
+                let Some(remaining) = self.remaining else {
+                    // A streamed body: an empty piece is its end.
+                    if piece.is_empty() {
+                        self.finished = true;
+                        self.pieces.close();
+                        return Poll::Ready(None);
+                    }
+                    return Poll::Ready(Some(Ok(Frame::data(piece))));
+                };
                 let length = piece.len() as u64;
-                if length > self.remaining {
+                if length > remaining {
                     return self.fail(io::Error::other(
                         "PHP worker sent more body than it declared",
                     ));
                 }
-                self.remaining -= length;
-                self.finished = self.remaining == 0;
+                self.remaining = Some(remaining - length);
+                self.finished = remaining == length;
                 Poll::Ready(Some(Ok(Frame::data(piece))))
             }
             Poll::Ready(Some(Err(error))) => self.fail(error),
-            Poll::Ready(None) => {
-                let missing = self.remaining;
-                self.fail(io::Error::new(
+            Poll::Ready(None) => match self.remaining {
+                // The worker task went away without ending the stream; a
+                // chunked response must not end as if it were complete.
+                None => self.fail(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "PHP worker stream ended without STREAM_END",
+                )),
+                Some(missing) => self.fail(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     format!("PHP worker response ended with {missing} body bytes remaining"),
-                ))
-            }
+                )),
+            },
         }
     }
 
@@ -340,7 +399,11 @@ impl Body for WorkerBody {
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.remaining)
+        match self.remaining {
+            Some(remaining) => SizeHint::with_exact(remaining),
+            None if self.finished => SizeHint::with_exact(0),
+            None => SizeHint::default(),
+        }
     }
 }
 
@@ -409,6 +472,39 @@ mod tests {
         );
         assert!(body.is_end_stream());
         assert_eq!(body.size_hint().exact(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_worker_stream_has_no_length_and_ends_at_its_empty_piece() {
+        let (sender, mut body) = WorkerBody::stream();
+        assert_eq!(body.size_hint().exact(), None);
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        sender.send(Ok(Bytes::new())).await.unwrap();
+        let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(data, Bytes::from_static(b"one"));
+        assert!(body.frame().await.is_none());
+        assert!(body.is_end_stream());
+        assert_eq!(body.size_hint().exact(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_worker_stream_dropped_without_its_end_is_an_error() {
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        drop(sender);
+        assert!(body.frame().await.unwrap().is_ok());
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_worker_stream_holds_only_a_few_chunks_before_its_sender_waits() {
+        let (sender, _body) = WorkerBody::stream();
+        for _ in 0..STREAM_CHUNKS_IN_FLIGHT {
+            sender.try_send(Ok(Bytes::from_static(b"x"))).unwrap();
+        }
+        assert!(sender.try_send(Ok(Bytes::from_static(b"x"))).is_err());
     }
 
     #[tokio::test]
