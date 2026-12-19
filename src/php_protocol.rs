@@ -42,6 +42,7 @@ const FORKED: u8 = 12;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
+const HTTP_3: u8 = 4;
 const SCHEME_HTTP: u8 = 1;
 const SCHEME_HTTPS: u8 = 2;
 const IPV4: u8 = 4;
@@ -131,6 +132,9 @@ pub(crate) enum WorkerHttpVersion {
     /// this code rejects the request frame, so enabling HTTP/2 requires the
     /// matching `protocol.php`.
     Http2,
+    /// Only over QUIC with `server.tls.http3`, and likewise needs the
+    /// matching `protocol.php`.
+    Http3,
 }
 
 #[derive(Debug)]
@@ -637,6 +641,7 @@ pub(crate) fn encode_request_frame(
         WorkerHttpVersion::Http10 => HTTP_10,
         WorkerHttpVersion::Http11 => HTTP_11,
         WorkerHttpVersion::Http2 => HTTP_2,
+        WorkerHttpVersion::Http3 => HTTP_3,
     });
     payload.push(match request.scheme {
         Scheme::Http => SCHEME_HTTP,

@@ -10,7 +10,6 @@ use std::{
 use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
-    body::Incoming,
     header::{
         ACCEPT_RANGES, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
         HeaderValue, LAST_MODIFIED, SERVER, VARY,
@@ -22,6 +21,7 @@ use crate::{
     conditional::{self, Precondition, RangeDecision, Validators},
     config::SERVER_NAME,
     content_coding::{Candidates, Encoding, Precompressed},
+    request_body::RequestBody,
     response_body::ResponseBody,
 };
 
@@ -260,7 +260,7 @@ pub(crate) enum FileContent {
 }
 
 pub async fn serve(
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     document_root: Arc<PathBuf>,
     access: &AccessPolicy,
     inline: bool,

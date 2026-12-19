@@ -471,6 +471,23 @@ knows HTTP version code 3. Changing the key needs a restart, like the rest of
 the listener. See `doc/HTTP2.md`, `doc/TLS_V1.md` and
 `doc/TLS_CERTIFICATE_RELOAD.md` for the full semantics.
 
+HTTP/3 is off by default and can be turned on per listener:
+
+```toml
+[server.tls]
+listen = "0.0.0.0:443"
+http3 = true                  # also serve HTTP/3 over QUIC on UDP 443; default false
+```
+
+With `http3 = true` the listener also binds the same address over UDP and
+serves HTTP/3 (QUIC, TLS 1.3 only, ALPN `h3`) with the same certificates,
+SNI selection, client authentication and routing. Responses over TCP carry
+`Alt-Svc: h3=":PORT"; ma=86400`, which is how a browser finds it. 0-RTT is
+not accepted. A PHP worker location needs the `protocol.php` shipped with
+this release, which knows HTTP version code 4 (`HTTP/3.0`); FastCGI receives
+`SERVER_PROTOCOL=HTTP/3.0`. The UDP port must be open in the firewall.
+Changing the key needs a restart. See `doc/HTTP3.md`.
+
 Four more keys tune the handshake (`doc/TLS_OPTIONS.md`):
 
 ```toml

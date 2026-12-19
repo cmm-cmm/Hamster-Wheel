@@ -241,6 +241,10 @@ struct RawTls {
     handshake_timeout: Option<u64>,
     #[serde(default = "default_tls_http2")]
     http2: bool,
+    /// HTTP/3 over QUIC on the same address, UDP (doc/HTTP3.md). Off until
+    /// it has had the fuzzing and soak time HTTP/2 had.
+    #[serde(default)]
+    http3: bool,
     #[serde(default)]
     redirect_cleartext: bool,
     min_version: Option<String>,
@@ -2172,6 +2176,7 @@ fn validate_tls(tls: RawTls, base_directory: &Path) -> Result<TlsSource, ConfigE
         listen,
         handshake_timeout,
         http2: tls.http2,
+        http3: tls.http3,
         options: crate::tls::TlsOptions {
             min_version,
             session_cache,
@@ -3002,8 +3007,8 @@ fn fingerprint_tls(source: &TlsSource) -> String {
         .collect::<Vec<_>>()
         .join("|");
     format!(
-        "{}|{:?}|{}|{:?}|{certificates}",
-        source.listen, source.handshake_timeout, source.http2, source.options
+        "{}|{:?}|{}|{}|{:?}|{certificates}",
+        source.listen, source.handshake_timeout, source.http2, source.http3, source.options
     )
 }
 

@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! request path --resolve--> static file | script + PATH_INFO | front controller
-//! Incoming body --writer task--> FCGI_STDIN  (concurrently with)
+//! RequestBody body --writer task--> FCGI_STDIN  (concurrently with)
 //! FCGI_STDOUT --head parse--> Response --FastCgiBody--> client
 //! ```
 //!
@@ -49,7 +49,7 @@ use std::{
 use bytes::{Buf, Bytes, BytesMut};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Body, Frame, Incoming, SizeHint},
+    body::{Body, Frame, SizeHint},
     header::{self, HeaderName, HeaderValue},
 };
 use tokio::{
@@ -64,6 +64,7 @@ use crate::{
     access::{AccessPolicy, is_php_source},
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
+    request_body::RequestBody,
     response_body::ResponseBody,
     static_files::{self, Lookup, PathError},
     transport::ConnectionInfo,
@@ -1111,7 +1112,7 @@ type BackendStream = WriteProgressTimeout<BackendConnection>;
 pub(crate) async fn serve(
     backend: &Arc<FastCgiBackend>,
     access: &AccessPolicy,
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
 ) -> HandlerResponse {
@@ -1175,7 +1176,7 @@ pub(crate) async fn serve(
 async fn serve_target(
     backend: &Arc<FastCgiBackend>,
     access: &AccessPolicy,
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
     target: Target,
@@ -1327,6 +1328,7 @@ pub(crate) fn cgi_params<B>(
     let protocol = match request.version() {
         hyper::Version::HTTP_10 => "HTTP/1.0",
         hyper::Version::HTTP_2 => "HTTP/2.0",
+        hyper::Version::HTTP_3 => "HTTP/3.0",
         _ => "HTTP/1.1",
     };
     let https = connection.scheme().as_str() == "https";
@@ -1589,7 +1591,7 @@ impl Writer {
 
 async fn run_script(
     backend: &Arc<FastCgiBackend>,
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     preamble: Vec<u8>,
     has_body: bool,
     body_read_timeout: Duration,
@@ -1788,7 +1790,7 @@ async fn run_script(
 /// a script that answers before reading its input, or writes more than a
 /// socket buffer before reading, must not deadlock against this writer.
 async fn write_body(
-    mut body: Incoming,
+    mut body: RequestBody,
     mut writer: WriteHalf<BackendStream>,
     deadline: Instant,
 ) -> WriterEnd {
