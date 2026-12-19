@@ -124,6 +124,8 @@ precompressed = ["br", "gzip"]   # serve file.br / file.gz sidecars when accepte
 compress = ["zstd", "br", "gzip"]  # compress at request time (doc/COMPRESSION.md);
                                    # absent: off. Valid on every handler but not_found.
 compress_min_length = 512        # bytes; smaller known-length bodies go as is
+compress_cache = 8388608         # static only: bytes of compressed copies kept per
+                                 # file version (Unix); absent: 8 MiB, 0: none
 
 # Set on every response from this location, replacing the handler's or the
 # application's value. Names the server manages (Content-Length, Vary,

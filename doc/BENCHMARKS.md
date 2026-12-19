@@ -4622,3 +4622,45 @@ extension, RoadRunner and FrankenPHP are close on worker cells, and Hamster is 1
 RoadRunner. INFERENCE: the remaining gap is RoadRunner's second hop, Go `net/http` to the goridge
 pipe and back, against Hamster's one frame each way, plus the PHP side building a payload per
 response.
+
+## Compressed copies of static files (Linux, 2026-12-19)
+
+Raw: [`benchmarks/results/compress_cache_20261219/`](../benchmarks/results/compress_cache_20261219/).
+
+**Why.** In the three-way run of the same day (FrankenPHP 1.14.1 and RoadRunner 3.5.0), the
+`compress html 32 KiB zstd` cells were Hamster's weakest: 1.45x and 1.07x against RoadRunner. Every
+server spent nearly all its CPU in zstd at the same level (241 against 261 µs per request at C32),
+compressing the same unchanged page on every request.
+
+**Change.** A `static` location with `compress` keeps the compressed copy of each file it serves
+whole, per encoding, keyed on the file's version (device, inode, status change time, length), up to
+`compress_cache` bytes (default 8 MiB, 0 for none; files up to 1 MiB; Unix only). See
+`doc/COMPRESSION.md`, "Cache". A file rewritten with the same length and its old modification time
+put back is compressed again: `compressed_copies_follow_the_file_not_its_dates` in
+`tests/static_files.rs` checks it, and fails when the change time is left out of the key.
+
+**A/B** (same host, `dev` at `63bf2e2` against this branch, 5 runs each, alternating, Hamster
+CPU per request):
+
+| Cell | Before RPS | After RPS | CPU µs/request before → after | p99 ms before → after |
+|---|---:|---:|---:|---:|
+| compress 32 KiB zstd C1 | 2,700 | 16,371 (6.1x) | 288.5 → 38.0 | 0.71 → 0.11 |
+| compress 32 KiB zstd C32 | 13,392 | 77,520 (5.8x) | 257.3 → 31.1 | 5.98 → 1.43 |
+| static 22 B C1 | 18,671 | 18,641 | 30.0 → 30.0 | 0.092 → 0.093 |
+| static 22 B C32 | 101,598 | 99,086 | 23.4 → 23.8 | 1.05 → 1.05 |
+
+The 22-byte static cells, which have no compression, moved within the run-to-run spread (C32 runs
+spanned 98,896 to 105,249 before and 96,081 to 102,965 after).
+
+**Against FrankenPHP and RoadRunner** (`frankenphp_linux.py --roadrunner … compress`, the harness of
+PR #57, medians of 3):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | H/F | H/R | CPU µs/request H / F / R |
+|---|---:|---:|---:|---:|---:|---:|
+| compress 32 KiB zstd C1 | 15,237 | 1,179 | 1,677 | 12.92x | 9.09x | 38.5 / 907.5 / 692.0 |
+| compress 32 KiB zstd C32 | 82,420 | 8,612 | 13,092 | 9.57x | 6.30x | 28.6 / 403.2 / 264.0 |
+
+FrankenPHP's `encode` and RoadRunner's `compression` middleware compress on every request and keep
+no copy, so these cells now compare caching against recompressing, not two compressors. A
+location that serves precompressed sidecars (`precompressed`) skips compression in all three
+servers' terms; this cache is for assets nobody precompressed.
