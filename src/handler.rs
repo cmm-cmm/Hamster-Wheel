@@ -3,7 +3,6 @@ use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 use bytes::Bytes;
 use hyper::{
     Request, Response, StatusCode,
-    body::Incoming,
     header::{CONTENT_TYPE, HeaderName, HeaderValue, SERVER},
 };
 
@@ -18,6 +17,7 @@ use crate::{
     php_worker::PhpWorkerPool,
     proxy::{Upstream, UpstreamGroup},
     redirect::Redirect,
+    request_body::RequestBody,
     response_body::ResponseBody,
     sendfile::Sendfile,
     static_files,
@@ -249,7 +249,7 @@ impl Handler {
 
     pub(crate) async fn serve(
         &self,
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> Result<HandlerResponse, Infallible> {

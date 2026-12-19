@@ -1,0 +1,12 @@
+/small.txt   HTTP/1.1 c16  H     79291 F     52311 H/F  1.52x  cpu/req H   28.8 us F   49.7 us
+/small.txt   HTTP/1.1 c64  H     94093 F     55871 H/F  1.68x  cpu/req H   25.4 us F   48.9 us
+/small.txt   HTTP/2   c16  H     61672 F     18787 H/F  3.28x  cpu/req H   36.7 us F  138.4 us
+/small.txt   HTTP/2   c64  H     71480 F     19147 H/F  3.73x  cpu/req H   32.6 us F  143.4 us
+/small.txt   HTTP/3   c16  H     39856 F     15767 H/F  2.53x  cpu/req H   62.4 us F  160.2 us
+/small.txt   HTTP/3   c64  H     48835 F     17298 H/F  2.82x  cpu/req H   52.2 us F  157.0 us
+/page.bin    HTTP/1.1 c16  H     29742 F     18869 H/F  1.58x  cpu/req H   66.0 us F  119.4 us
+/page.bin    HTTP/1.1 c64  H     34904 F     21774 H/F  1.60x  cpu/req H   57.0 us F  108.1 us
+/page.bin    HTTP/2   c16  H     21477 F      8579 H/F  2.50x  cpu/req H   94.2 us F  285.6 us
+/page.bin    HTTP/2   c64  H     25653 F      9226 H/F  2.78x  cpu/req H   79.1 us F  277.9 us
+/page.bin    HTTP/3   c16  H      9845 F      5461 H/F  1.80x  cpu/req H  225.8 us F  457.3 us
+/page.bin    HTTP/3   c64  H     11712 F      6172 H/F  1.90x  cpu/req H  191.2 us F  420.9 us

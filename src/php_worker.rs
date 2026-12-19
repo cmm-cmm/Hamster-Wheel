@@ -17,7 +17,7 @@ use std::{
 use http_body_util::BodyExt;
 use hyper::{
     Request, Response, StatusCode, Version,
-    body::{Body, Incoming},
+    body::Body,
     header::{HeaderName, HeaderValue, SERVER},
 };
 use tokio::{
@@ -38,6 +38,7 @@ use crate::{
         encode_request_frame, encode_shutdown, read_frame, read_response, write_frame,
         write_request_frame_tracked,
     },
+    request_body::RequestBody,
     response_body::{ResponseBody, WorkerBody, WorkerBodySender},
     transport::ConnectionInfo,
 };
@@ -2186,7 +2187,7 @@ impl PhpWorkerPool {
 
     pub(crate) async fn serve_http(
         &self,
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> HandlerResponse {
@@ -2239,7 +2240,7 @@ impl PhpWorkerPool {
     /// without a PHP distribution.
     #[cfg(test)]
     pub(crate) async fn test_body_echo(
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
         budget: &Arc<BodyBudget>,
@@ -4101,7 +4102,7 @@ pub(crate) struct AdmittedRequest {
 const BODY_GROWTH_FLOOR: usize = 8 * 1_024;
 
 async fn http_request(
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
     budget: &Arc<BodyBudget>,
@@ -4112,6 +4113,7 @@ async fn http_request(
         Version::HTTP_10 => WorkerHttpVersion::Http10,
         Version::HTTP_11 => WorkerHttpVersion::Http11,
         Version::HTTP_2 => WorkerHttpVersion::Http2,
+        Version::HTTP_3 => WorkerHttpVersion::Http3,
         _ => return Err(HttpRequestError::UnsupportedVersion),
     };
     if parts.headers.len() > MAX_HEADERS {
@@ -4160,7 +4162,7 @@ async fn http_request(
 }
 
 async fn read_http_body(
-    body: &mut Incoming,
+    body: &mut RequestBody,
     declared: usize,
     limit: usize,
     reservation: &mut BodyReservation,

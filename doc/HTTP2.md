@@ -75,7 +75,8 @@ this release. FastCGI sends `SERVER_PROTOCOL=HTTP/2.0`.
 - Fuzzing, a soak run and a security review were done on 2026-12-12
   (`doc/FUZZING.md`, `doc/SOAK.md`, `doc/SECURITY_REVIEW_0_9.md`), and the owner
   enabled `server.tls.http2` by default on 2026-12-14 (`doc/RELEASE_CRITERIA.md`).
-- No server push (deprecated by browsers), no h2c, no HTTP/3.
+- No server push (deprecated by browsers), no h2c. HTTP/3 is a separate,
+  opt-in listener (`server.tls.http3`, `doc/HTTP3.md`).
 - The reverse proxy still speaks HTTP/1.1 to its upstream.
 - No Early Hints (103). hyper 1.11.1, the version in `Cargo.lock`, has no
   server API for sending an informational response; it only reads them on the

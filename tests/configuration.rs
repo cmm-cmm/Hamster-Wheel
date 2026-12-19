@@ -968,7 +968,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     let both = config::compile_str(
         &tls_config(
             Some("127.0.0.1:8080"),
-            "handshake_timeout = 7\nhttp2 = false",
+            "handshake_timeout = 7\nhttp2 = false\nhttp3 = true",
             &certificates,
         ),
         &directory.path,
@@ -982,6 +982,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     assert_eq!(tls.address(), "127.0.0.1:8443".parse().unwrap());
     assert_eq!(tls.handshake_timeout(), std::time::Duration::from_secs(7));
     assert!(!tls.http2(), "HTTP/2 can be disabled explicitly");
+    assert!(tls.http3(), "HTTP/3 can be enabled explicitly");
     assert_eq!(tls.certificates().len(), 1);
 
     let only = config::compile_str(&tls_config(None, "", &certificates), &directory.path)
@@ -996,6 +997,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
         only.tls().unwrap().http2(),
         "HTTP/2 is enabled by default on TLS listeners"
     );
+    assert!(!only.tls().unwrap().http3(), "HTTP/3 is off by default");
 }
 
 #[test]

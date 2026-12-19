@@ -21,7 +21,6 @@ use std::{
 
 use hyper::{
     HeaderMap, Method, Request, StatusCode,
-    body::Incoming,
     header::{
         ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
         HeaderName, HeaderValue, IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE,
@@ -33,6 +32,7 @@ use crate::{
     access::{AccessPolicy, is_php_source},
     handler::{HandlerResponse, simple_response},
     php_worker::PhpWorkerPool,
+    request_body::RequestBody,
     static_files::{self, FileContent, Lookup, ResolvedFile, StaticIo},
     transport::ConnectionInfo,
 };
@@ -116,7 +116,7 @@ impl Sendfile {
     pub(crate) async fn serve(
         &self,
         pool: &PhpWorkerPool,
-        mut request: Request<Incoming>,
+        mut request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> HandlerResponse {

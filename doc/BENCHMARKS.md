@@ -4347,3 +4347,45 @@ Callgrind over the server's user space: 4,000 `/page_headers` requests with the 
   - request bodies sent to PHP;
   - header-heavy PHP pages.
 - X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.
+
+## HTTP/3 against HTTP/1.1 and HTTP/2, Hamster and FrankenPHP (Linux, 2026-12-19)
+
+Command: `benchmarks/http3_linux.py --frankenphp frankenphp-1.14.1 --oha oha-1.17.0-http3 --seconds 8`
+(branch `claude/http3`). Results: `benchmarks/results/http3_20261219/`.
+
+- Host: 4 vCPU Xeon 2.10 GHz, kernel 6.18, client (oha built with
+  `--features http3`, which uses quinn and h3) on the same four vCPUs.
+- Both servers serve the same two files over TLS from one throwaway ECDSA
+  P-256 certificate on 127.0.0.1:8443: Hamster `server.tls.http3 = true`,
+  FrankenPHP 1.14.1 (Caddy) `protocols h1 h2 h3`, `file_server`.
+- Each cell: H F F H H F, a fresh server per run, 8 s each; medians of three.
+  CPU is the server's process tree per request; RSS at the end of the run.
+- oha counts requests cut by the end of the run as errors: at most one per
+  connection per run here, in both servers' rows.
+
+| File | Protocol | C | Hamster RPS | FrankenPHP RPS | H/F | Hamster CPU/req | FrankenPHP CPU/req | Hamster p99 | FrankenPHP p99 |
+|---|---|---|---|---|---|---|---|---|---|
+| 22 B | HTTP/1.1 | 16 | 79,291 | 52,311 | 1.52x | 28.8 µs | 49.7 µs | 0.65 ms | 3.21 ms |
+| 22 B | HTTP/1.1 | 64 | 94,093 | 55,871 | 1.68x | 25.4 µs | 48.9 µs | 1.97 ms | 10.28 ms |
+| 22 B | HTTP/2 | 16 | 61,672 | 18,787 | 3.28x | 36.7 µs | 138.4 µs | 0.80 ms | 4.11 ms |
+| 22 B | HTTP/2 | 64 | 71,480 | 19,147 | 3.73x | 32.6 µs | 143.4 µs | 2.76 ms | 11.88 ms |
+| 22 B | HTTP/3 | 16 | 39,856 | 15,767 | 2.53x | 62.4 µs | 160.2 µs | 1.04 ms | 4.31 ms |
+| 22 B | HTTP/3 | 64 | 48,835 | 17,298 | 2.82x | 52.2 µs | 157.0 µs | 2.62 ms | 11.39 ms |
+| 100 KB | HTTP/1.1 | 16 | 29,742 | 18,869 | 1.58x | 66.0 µs | 119.4 µs | 1.28 ms | 4.21 ms |
+| 100 KB | HTTP/1.1 | 64 | 34,904 | 21,774 | 1.60x | 57.0 µs | 108.1 µs | 4.95 ms | 11.41 ms |
+| 100 KB | HTTP/2 | 16 | 21,477 | 8,579 | 2.50x | 94.2 µs | 285.6 µs | 1.75 ms | 6.31 ms |
+| 100 KB | HTTP/2 | 64 | 25,653 | 9,226 | 2.78x | 79.1 µs | 277.9 µs | 6.25 ms | 21.26 ms |
+| 100 KB | HTTP/3 | 16 | 9,845 | 5,461 | 1.80x | 225.8 µs | 457.3 µs | 3.74 ms | 8.65 ms |
+| 100 KB | HTTP/3 | 64 | 11,712 | 6,172 | 1.90x | 191.2 µs | 420.9 µs | 10.23 ms | 25.74 ms |
+
+RSS at the end of a run: Hamster 12–17 MiB over TCP, 14–31 MiB over HTTP/3;
+FrankenPHP 75–108 MiB.
+
+- FACT: every cell is above the owner's 1.5x goal; HTTP/3 is 1.80–2.82x.
+- FACT: on both servers HTTP/3 costs more CPU per request than HTTP/2: for
+  Hamster 1.6–1.7x on the 22 B file and 2.4x on 100 KB. Each QUIC packet
+  (at most 1,452 bytes here) is encrypted and sent on its own, where TLS over
+  TCP encrypts 16 KiB records and the kernel segments them.
+- INFERENCE: HTTP/3's gains are on lossy and high-latency networks (no
+  head-of-line blocking across streams, faster connection setup), which a
+  loopback benchmark cannot show. These numbers bound its CPU cost.
