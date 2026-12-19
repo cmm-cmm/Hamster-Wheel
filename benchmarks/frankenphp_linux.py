@@ -52,6 +52,10 @@ per-request CGI scripts (it accepts FastCGI but does not call it), so the
 classic group has no RoadRunner arm; the laravel and rows groups have none
 either, since they would need an Octane application built for RoadRunner.
 With three arms each cell runs H F R R F H H F R.
+RoadRunner sends each request's context to PHP as protobuf. Without the C
+extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
+2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
+RoadRunner's workers only, and its rows record it.
 """
 import argparse
 import json
@@ -193,10 +197,12 @@ def frankenphp_configs(directory, laravel, compress):
 ROADRUNNER_DIR = f"{REPO}/benchmarks/roadrunner"
 
 
-def roadrunner_configs(directory, php):
+def roadrunner_configs(directory, php, protobuf=None):
     """RoadRunner .rr.yaml files for the cells it can serve, by config name."""
+    extension = f"-d extension={protobuf} " if protobuf else ""
+
     def rr(workers, http=""):
-        return (f'version: "3"\nserver:\n  command: "{php} {ROADRUNNER_DIR}/worker.php"\n'
+        return (f'version: "3"\nserver:\n  command: "{php} {extension}{ROADRUNNER_DIR}/worker.php"\n'
                 f'http:\n  address: 127.0.0.1:8080\n{http}'
                 f'  pool:\n    num_workers: {workers}\n'
                 'logs:\n  mode: production\n  level: error\n')
@@ -322,6 +328,7 @@ def main():
     parser.add_argument("groups", nargs="*", default=["all"])
     parser.add_argument("--frankenphp", required=True)
     parser.add_argument("--roadrunner")
+    parser.add_argument("--roadrunner-protobuf")
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--laravel")
     parser.add_argument("--respond-before-cleanup", action="store_true")
@@ -355,7 +362,9 @@ def main():
             hamster_configs["fcgi"] = write(os.path.join(directory, "fcgi_fpm.toml"), text)
         text_root(directory)
         caddy = frankenphp_configs(directory, laravel, args.compress)
-        rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php))
+        rr_protobuf = (os.path.abspath(args.roadrunner_protobuf)
+                       if args.roadrunner_protobuf else None)
+        rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php), rr_protobuf)
                       if roadrunner else {})
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
@@ -455,6 +464,7 @@ def main():
                         extra["path"] = arms[arm][2]
                         if group == "worker":
                             extra["php"] = os.path.realpath(args.php)
+                            extra["ext_protobuf"] = rr_protobuf is not None
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)

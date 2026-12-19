@@ -4397,16 +4397,37 @@ static 5-6 / 69-76 / 77-79; worker W1 26 / 102 / 77; worker W4 55-56 / 109-112 /
 8-13 / 89-136 / 80-93. No run of any server returned an unexpected status or an error.
 
 **Findings.**
-- PHP worker cells: Hamster is 3.4x to 4.2x RoadRunner. Part of RoadRunner's cost is in PHP: it sends
-  each request's context as protobuf, and `composer require spiral/roadrunner-http` decodes it with
-  the pure-PHP `google/protobuf` package. Decoding this benchmark's request context that way takes
-  40 µs (measured in PHP, 20,000 decodes of the 150-byte message). The C extension `ext-protobuf`
-  would cut that, but it is not installed here; removing all 40 µs from RoadRunner's 333 µs per
-  `hello` request would still leave Hamster about 3x ahead. INFERENCE: the rest is two hops of Go
-  `net/http` plus goridge framing per request against Hamster's one frame each way.
+- PHP worker cells in the table above: Hamster is 3.4x to 4.2x RoadRunner, but that RoadRunner ran
+  without `ext-protobuf`. It sends each request's context to PHP as protobuf, and without the C
+  extension `composer require spiral/roadrunner-http` decodes it with the pure-PHP `google/protobuf`
+  package: 38.7 µs for this benchmark's 150-byte context, against 0.8 µs with the extension
+  (20,000 decodes in PHP). The rerun below loads the extension and is the comparison to use.
 - Static C32: RoadRunner (Go `net/http`) is 1.28x behind Hamster and 1.58x ahead of FrankenPHP.
   Its CPU per request (33 µs) is close to Hamster's (24 µs).
 - Compress C32: within 7%. Both servers spend nearly all their CPU in zstd at the same level
   (241 against 261 µs per request), so the cell measures the compressor more than the server.
 - Below 1.5x against RoadRunner: static C32 (1.28x), compress C1 (1.45x) and compress C32 (1.07x).
   Against FrankenPHP every cell of this run is above 1.5x.
+
+**Worker cells again, RoadRunner with `ext-protobuf`.** Raw:
+[`three_way_worker_ext_protobuf.jsonl`](../benchmarks/results/roadrunner_20261219/three_way_worker_ext_protobuf.jsonl).
+`ext-protobuf` 5.37.1, the version of the `google/protobuf` package the lock pins, built with
+`phpize` from `php/ext/google/protobuf` of the official protobuf repository at tag `v37.1`, and
+loaded into RoadRunner's workers only (`--roadrunner-protobuf`). Same host, same day, right after
+the run above.
+
+| Cell | Hamster | FrankenPHP | RoadRunner | H/F | H/R | CPU µs/request H / F / R | p99 ms H / F / R |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| worker hello W1 C1 | 11,224 | 5,796 | 5,909 | 1.94x | 1.90x | 66 / 216 / 216 | 0.13 / 0.39 / 0.30 |
+| worker json W1 C1 | 11,789 | 5,203 | 5,666 | 2.27x | 2.08x | 64 / 242 / 226 | 0.13 / 0.46 / 0.33 |
+| worker echo 12 B W1 C1 | 9,801 | 4,488 | 5,062 | 2.18x | 1.94x | 98 / 258 / 250 | 0.18 / 0.60 / 0.41 |
+| worker hello W4 C4 | 28,841 | 16,802 | 13,736 | 1.72x | 2.10x | 68 / 144 / 172 | 0.26 / 0.71 / 0.73 |
+| worker hello W4 C32 | 47,600 | 18,882 | 21,126 | 2.52x | 2.25x | 56 / 131 / 127 | 0.98 / 5.13 / 3.17 |
+
+No unexpected status or error. The extension roughly doubled RoadRunner (W1 `hello` 3,002 to 5,909
+RPS, 396 to 216 µs CPU per request), more than the 38 µs of decoding alone: an estimate made from
+the decode cost before this rerun, that Hamster would stay about 3x ahead, was wrong. With the
+extension, RoadRunner and FrankenPHP are close on worker cells, and Hamster is 1.90x to 2.25x
+RoadRunner. INFERENCE: the remaining gap is RoadRunner's second hop, Go `net/http` to the goridge
+pipe and back, against Hamster's one frame each way, plus the PHP side building a payload per
+response.
