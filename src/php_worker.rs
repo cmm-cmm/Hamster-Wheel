@@ -696,6 +696,8 @@ enum WorkerInput {
 /// The worker's protocol output: its standard output, or a forked worker's
 /// connection.
 enum WorkerOutput {
+    /// Not on Linux, where a spawned worker's stdout is a socket.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Pipe(ChildStdout),
     #[cfg(target_os = "linux")]
     Socket(tokio::net::unix::OwnedReadHalf),
@@ -902,6 +904,12 @@ impl PhpWorker {
                 .await;
         }
         let mut command = worker_command(&self.config);
+        #[cfg(target_os = "linux")]
+        let channel =
+            worker_socket::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
+                executable: self.config.executable.clone(),
+                source,
+            })?;
         let mut child = if let Some(spawn_gate) = spawn_gate {
             let phase = spawn_gate
                 .phase
@@ -920,22 +928,28 @@ impl PhpWorker {
             executable: self.config.executable.clone(),
             source,
         })?;
+        // The command holds the child's ends of its stdio until dropped; the
+        // worker's exit must be the last close, so that it reads as EOF.
+        drop(command);
         let spawned_pid = child.id().ok_or_else(|| {
             PhpWorkerError::Startup("spawned PHP process has no process ID".to_owned())
         })?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdin was not piped".to_owned()))?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned()))?;
         #[cfg(target_os = "linux")]
-        {
-            pipe_capacity::grow(&stdout);
-            pipe_capacity::grow(&stdin);
-        }
+        let (stdin, mut stdout) = channel.into_parent(&mut child).map_err(|error| {
+            PhpWorkerError::Startup(format!(
+                "PHP worker socket could not be registered: {error}"
+            ))
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let (stdin, mut stdout) = {
+            let stdin = child.stdin.take().ok_or_else(|| {
+                PhpWorkerError::Startup("PHP worker stdin was not piped".to_owned())
+            })?;
+            let stdout = child.stdout.take().ok_or_else(|| {
+                PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned())
+            })?;
+            (WorkerInput::Pipe(stdin), WorkerOutput::Pipe(stdout))
+        };
         let stderr = child
             .stderr
             .take()
@@ -992,8 +1006,8 @@ impl PhpWorker {
         };
         self.inner = WorkerSlot::Running(Box::new(RunningWorker {
             child: WorkerProcess::Spawned(child),
-            stdin: WorkerInput::Pipe(stdin),
-            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Pipe(stdout)),
+            stdin,
+            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, stdout),
             stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
@@ -5602,6 +5616,112 @@ mod resident_memory {
         fn reads_this_process() {
             let bytes = super::bytes(std::process::id()).expect("own resident memory");
             assert!(bytes > 1024 * 1024, "{bytes}");
+        }
+    }
+}
+
+/// On Linux a spawned worker's stdout is one end of a Unix socket pair
+/// instead of a pipe; PHP writes to it as to any descriptor and changes
+/// nothing. A pipe moves a large body a page at a time through buffers the
+/// kernel allocates and frees on each write: a 64 KiB write loop measured
+/// 1.5 GB/s through a pipe (2.4 with the pipe grown to 1 MiB) and 5.0 GB/s
+/// through a socket pair on the benchmark host, the reader spending 655, 432
+/// and 167 µs of system time per MiB. A 1 MiB response through four workers
+/// went from 2,292 to 3,095 RPS (doc/BENCHMARKS.md, 2026-12-19).
+///
+/// Only stdout. Moving stdin as well cost a small request about 12 µs of CPU
+/// and 10% of its rate at one connection, while a 1 MiB request body gained
+/// 3%; small writes are cheaper into a pipe, which appends to a page it
+/// already holds. Stdin stays a grown pipe ([`pipe_capacity`]) and stderr a
+/// pipe. Prefork workers talk over a Unix socket in both directions.
+#[cfg(target_os = "linux")]
+mod worker_socket {
+    use std::{io, os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
+
+    use tokio::process::{Child, Command};
+
+    use super::{WorkerInput, WorkerOutput};
+
+    /// What the socket may hold, as the grown pipe did.
+    const BUFFER_BYTES: usize = 256 * 1024;
+
+    /// Hamster's end, until the worker is spawned.
+    pub(super) struct Channel(UnixStream);
+
+    /// Makes a socket pair and sets the worker's end as `command`'s stdout.
+    /// Drop the command after spawning it, or the worker's end stays open in
+    /// Hamster and its exit never reads as end of file.
+    pub(super) fn attach(command: &mut Command) -> io::Result<Channel> {
+        let (parent, child) = UnixStream::pair()?;
+        set_buffer(&child, SO_SNDBUF);
+        set_buffer(&parent, SO_RCVBUF);
+        command.stdout(Stdio::from(OwnedFd::from(child)));
+        Ok(Channel(parent))
+    }
+
+    impl Channel {
+        /// Hamster's ends of the spawned worker's protocol: its stdin pipe,
+        /// grown, and this socket.
+        pub(super) fn into_parent(
+            self,
+            child: &mut Child,
+        ) -> io::Result<(WorkerInput, WorkerOutput)> {
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("PHP worker stdin was not piped"))?;
+            super::pipe_capacity::grow(&stdin);
+            // Only read: the worker's replies come this way, requests go
+            // through the pipe.
+            self.0.shutdown(std::net::Shutdown::Write)?;
+            self.0.set_nonblocking(true)?;
+            let (output, _) = tokio::net::UnixStream::from_std(self.0)?.into_split();
+            Ok((WorkerInput::Pipe(stdin), WorkerOutput::Socket(output)))
+        }
+    }
+
+    const SOL_SOCKET: i32 = 1;
+    const SO_SNDBUF: i32 = 7;
+    const SO_RCVBUF: i32 = 8;
+
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, length: u32) -> i32;
+    }
+
+    /// Best effort: past `net.core.wmem_max` the kernel caps the size, and a
+    /// failure keeps the default, which only costs more round trips.
+    fn set_buffer(socket: &UnixStream, option: i32) {
+        use std::os::fd::AsRawFd;
+        let bytes = i32::try_from(BUFFER_BYTES).unwrap_or(i32::MAX);
+        // SAFETY: `setsockopt` on a descriptor this process owns, with a
+        // pointer to a live `i32` and its size.
+        unsafe {
+            setsockopt(
+                socket.as_raw_fd(),
+                SOL_SOCKET,
+                option,
+                &raw const bytes,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{Read, Write};
+
+        #[test]
+        fn a_socket_pair_carries_bytes_both_ways() {
+            let (mut parent, mut child) = std::os::unix::net::UnixStream::pair().unwrap();
+            super::set_buffer(&parent, super::SO_SNDBUF);
+            child.write_all(b"ready").unwrap();
+            let mut buffer = [0; 5];
+            parent.read_exact(&mut buffer).unwrap();
+            assert_eq!(&buffer, b"ready");
+            parent.write_all(b"req").unwrap();
+            let mut buffer = [0; 3];
+            child.read_exact(&mut buffer).unwrap();
+            assert_eq!(&buffer, b"req");
         }
     }
 }

@@ -4347,3 +4347,43 @@ Callgrind over the server's user space: 4,000 `/page_headers` requests with the 
   - request bodies sent to PHP;
   - header-heavy PHP pages.
 - X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.
+
+### 2026-12-19 — PHP worker stdout over a Unix socket pair (Linux)
+
+Asked for: I/O. A large PHP response was bound by the copy through the
+worker's stdout pipe (a 1 MiB response ran at 0.41x FrankenPHP in the stream
+benchmarks). This compares `dev` (63bf2e2) with a spawned worker whose stdout,
+stdin or both are a Unix socket pair, release builds, 4 vCPU host, four or one
+`fixtures/php-worker/worker.php` workers, oha, runs alternated. CPU is the
+whole process tree. Raw rows:
+`benchmarks/results/worker_socket_ab_20261219.jsonl`.
+
+**Why.** On this host a 64 KiB write loop measured 1.5 GB/s through a default
+pipe, 2.4 GB/s through a 1 MiB pipe and 5.0 GB/s through a socket pair; the
+reader spent 655, 432 and 167 µs of system time per MiB.
+
+| Cell | dev RPS | stdout socket | stdin socket | both | CPU µs dev / stdout |
+|---|---:|---:|---:|---:|---|
+| GET 1 MiB W4 C16 | 2,292 | 3,095 (+35%) | 2,327 | 3,111 (+29%*) | 1,273 / 937 |
+| POST 1 MiB echoed W4 C16 | 1,308 | 1,378 (+5%) | 1,350 | 1,676 (+31%*) | 2,085 / 2,000 |
+| GET 64 KiB W4 C16 (5 runs) | 28,505 | 28,713 (+1%) | | 27,508* | 95 / 93 |
+| hello W1 C1 | 12,424 | 12,544 (+1%) | 11,215 (−10%) | 11,145 (−12%*) | 61 / 61 |
+| json W1 C1 (5 runs) | 11,545 | 11,554 (0%) | | 11,543* | 67 / 66 |
+| hello W4 C32 (5 runs) | 53,765 | 50,887 (−5%) | 50,515 | 48,196 (−11%*) | 50 / 52 |
+
+\* from the first comparison, dev against both directions, whose own dev
+medians were 2,417, 1,276, 26,077, 12,650, 12,070 and 53,949.
+
+- FACT: a socket on stdout takes a 1 MiB response from 2,292 to 3,095 RPS
+  with 26% less CPU per request; the ranges do not overlap.
+- FACT: a socket on stdin costs a small request about 12 µs of CPU and 10%
+  of its rate at one connection, and gains a 1 MiB upload 3%.
+- FACT: with only stdout on a socket, small requests at one connection did
+  not change; at four workers and C32, five runs each put it 5% lower
+  (49,834-51,551 against 51,254-54,705), with 2 µs more CPU, and a second
+  pair of runs read 51,872/54,023 against 54,258/53,782.
+- Decision: stdout only. Large responses gain a third, small ones are at
+  worst a few percent at saturation, where Hamster is 2.2x FrankenPHP.
+- INFERENCE: a 1 MiB response is still below FrankenPHP, whose PHP writes
+  to the client socket from inside the server; the body still crosses one
+  more process boundary here.

@@ -274,7 +274,7 @@ could stay counted as live indefinitely
 (`an_idle_worker_that_dies_is_replaced_without_traffic`). `max_requests` and
 `max_worker_age` work as before.
 
-### Pipe size (Linux)
+### Pipes and socket (Linux)
 
 On Linux the worker's stdout and stdin pipes are grown to 256 KiB with
 `F_SETPIPE_SZ` after spawn. The default 64 KiB pipe made PHP block several
@@ -288,6 +288,18 @@ per-user limit, so both pipes stay at 256 KiB. It is best effort: if the
 kernel refuses (for example over `/proc/sys/fs/pipe-max-size` or
 `pipe-user-pages-soft`), the default pipe is kept and nothing else changes.
 The prefork path talks over a Unix socket and is not affected.
+
+Since 2026-12-19 only stdin is a pipe. The worker's stdout is one end of a Unix
+socket pair, which PHP writes to as to any descriptor. A pipe moves a large
+write through pages the kernel allocates and frees each time; on the
+benchmark host a 64 KiB write loop ran at 1.5 GB/s through a pipe (2.4 with
+the pipe at 1 MiB) and 5.0 GB/s through a socket pair. A 1 MiB response
+through four workers went from 2,292 to 3,095 RPS with 26% less CPU, and a
+small response did not change at one connection. Stdin stays a pipe because a
+socket made each small request cost about 12 µs more CPU and 10% of its rate
+at one connection, for 3% on a 1 MiB upload (doc/BENCHMARKS.md, 2026-12-19).
+A worker's own output still never reaches the client on its own: anything it
+writes to stdout outside a frame is a protocol error, as before.
 
 ## Pool Configuration
 
