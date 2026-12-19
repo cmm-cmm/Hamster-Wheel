@@ -273,18 +273,21 @@ struct RawCertificate {
 
 /// The thread count used when `server.threads` is not set.
 ///
-/// Without PHP workers, one thread per CPU. PHP workers are processes that
-/// need CPUs of their own, and server threads beyond what is left over only
-/// wake each other up: on 4 CPUs with 4 workers, 2 threads served 8 to 15%
-/// more worker requests per second than 4 and used less CPU per request
-/// (doc/BENCHMARKS.md, 2026-12-13). At least 2 remain, so one busy
+/// Without PHP processes on this machine, one thread per CPU. PHP workers,
+/// and the processes behind FastCGI servers reached over loopback or a Unix
+/// domain socket, need CPUs of their own, and server threads beyond what is
+/// left over only wake each other up: on 4 CPUs with 4 workers, 2 threads
+/// served 8 to 15% more worker requests per second than 4 and used less CPU
+/// per request (doc/BENCHMARKS.md, 2026-12-13); with 4 local `php-cgi`
+/// processes, 2 threads served 8 to 13% more FastCGI requests per second at
+/// 4 and 16 connections (2026-12-19). At least 2 remain, so one busy
 /// connection never holds up the rest, unless the machine has a single CPU.
-pub const fn default_runtime_threads(cpus: usize, php_workers: usize) -> usize {
+pub const fn default_runtime_threads(cpus: usize, php_processes: usize) -> usize {
     let cpus = if cpus == 0 { 1 } else { cpus };
-    if php_workers == 0 {
+    if php_processes == 0 {
         return cpus;
     }
-    let left = cpus.saturating_sub(php_workers);
+    let left = cpus.saturating_sub(php_processes);
     let floor = if cpus < 2 { cpus } else { 2 };
     if left < floor { floor } else { left }
 }
@@ -741,8 +744,9 @@ impl RuntimeConfig {
     }
 
     /// How many threads the server runs on: `server.threads` when set,
-    /// otherwise [`default_runtime_threads`] for this machine's CPUs and this
-    /// configuration's PHP workers.
+    /// otherwise [`default_runtime_threads`] for this machine's CPUs, this
+    /// configuration's PHP workers and the processes of its local FastCGI
+    /// servers.
     ///
     /// Decided once at startup. A reload may change the number of PHP
     /// workers but not the threads; `server.threads` itself is part of the
@@ -750,8 +754,13 @@ impl RuntimeConfig {
     pub fn runtime_threads(&self) -> usize {
         self.threads.unwrap_or_else(|| {
             let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-            let php_workers = self.php_pools.iter().map(|pool| pool.worker_count()).sum();
-            default_runtime_threads(cpus, php_workers)
+            let php_workers: usize = self.php_pools.iter().map(|pool| pool.worker_count()).sum();
+            let fastcgi: usize = self
+                .fastcgi_backends
+                .iter()
+                .map(|backend| backend.local_processes())
+                .sum();
+            default_runtime_threads(cpus, php_workers + fastcgi)
         })
     }
 
