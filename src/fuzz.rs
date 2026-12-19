@@ -123,9 +123,9 @@ pub fn fastcgi_response(data: &[u8]) {
 
     if let Some(end) = fastcgi::head_end(data) {
         assert!(end <= data.len());
-        let _ = fastcgi::parse_head(&data[..end]);
+        let _ = fastcgi::parse_head(&bytes::Bytes::copy_from_slice(&data[..end]));
     }
-    let _ = fastcgi::parse_head(data);
+    let _ = fastcgi::parse_head(&bytes::Bytes::copy_from_slice(data));
 }
 
 /// Every record a reader yields, then how it ended: `None` for a clean end of

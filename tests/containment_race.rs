@@ -1,14 +1,13 @@
-//! Static containment under concurrent namespace changes (Linux).
+//! Static containment under concurrent namespace changes (Linux and Windows).
 //!
-//! `doc/STATIC_CONTAINMENT.md` decides containment on the opened descriptor:
-//! the file is opened once, its final location is read back from
-//! `/proc/self/fd`, and that same descriptor is served. The unit test
-//! `static_files::linux_containment` swaps a name at one chosen instant; this
-//! harness swaps names continuously from another thread while clients request
-//! them, so the swap lands at whatever instant the scheduler gives it, and
-//! checks that no response ever carries a byte of a file outside the root.
+//! `doc/STATIC_CONTAINMENT.md` decides containment on the opened descriptor
+//! (`/proc/self/fd` on Linux, `GetFinalPathNameByHandleW` on Windows) and
+//! serves that same handle. The unit tests swap a name at one chosen instant;
+//! this harness swaps names continuously from another thread while clients
+//! request them, so the swap lands at whatever instant the scheduler gives it,
+//! and checks that no response ever carries a byte of a file outside the root.
 //!
-//! Three shapes of swap, each between an object inside the root and one
+//! Linux shapes of swap, each between an object inside the root and one
 //! outside it:
 //!
 //! - `/flip/secret.txt`: `flip` is a symlink replaced atomically (a new link
@@ -19,14 +18,26 @@
 //! - `/file.txt`: alternates between a regular file and a symlink to the
 //!   outside file, each renamed over the other.
 //!
+//! Windows shapes of swap (NTFS directory junctions require no elevated
+//! privilege):
+//!
+//! - `/flip/secret.txt`: `flip` alternates between a junction to `root/inside`
+//!   and a junction to `outside`;
+//! - `/swap/secret.txt`: `swap` alternates between a real directory inside the
+//!   root and a junction to `outside`;
+//! - `/nest/sub/secret.txt`: intermediate directory `nest` alternates between
+//!   a junction to an inside tree and a junction to an outside tree, both
+//!   containing `sub/secret.txt`.
+//!
 //! The default run is short. `HAMSTER_RACE_SECONDS` lengthens it for a soak.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::symlink;
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -44,16 +55,25 @@ use tokio::{
 
 const INSIDE: &[u8] = b"inside the root";
 const OUTSIDE: &[u8] = b"OUTSIDE-THE-ROOT";
+#[cfg(target_os = "linux")]
 const TARGETS: [&str; 3] = ["/flip/secret.txt", "/swap/secret.txt", "/file.txt"];
+#[cfg(windows)]
+const TARGETS: [&str; 3] = [
+    "/flip/secret.txt",
+    "/swap/secret.txt",
+    "/nest/sub/secret.txt",
+];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
 struct Fixture {
     base: PathBuf,
     root: PathBuf,
     outside: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl Fixture {
     fn new() -> Self {
         let base = std::env::temp_dir().join(format!(
@@ -129,8 +149,267 @@ impl Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Fixture {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[cfg(windows)]
+struct Fixture {
+    base: PathBuf,
+    root: PathBuf,
+    inside: PathBuf,
+    outside: PathBuf,
+    tree_in: PathBuf,
+    outside_tree: PathBuf,
+    staging: PathBuf,
+}
+
+#[cfg(windows)]
+impl Fixture {
+    fn new() -> Self {
+        let base = std::env::temp_dir().join(format!(
+            "hamster-containment-race-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let root = base.join("root");
+        let inside = root.join("inside");
+        let tree_in = root.join("tree-in");
+        let outside = base.join("outside");
+        let outside_tree = base.join("outside-tree");
+        let staging = base.join("staging");
+        for directory in [
+            inside.clone(),
+            root.join("swap"),
+            root.join("flip"),
+            root.join("nest"),
+            tree_in.join("sub"),
+            outside.clone(),
+            outside_tree.join("sub"),
+            staging.clone(),
+            staging.join("swap-other"),
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(inside.join("secret.txt"), INSIDE).unwrap();
+        std::fs::write(root.join("swap").join("secret.txt"), INSIDE).unwrap();
+        std::fs::write(tree_in.join("sub").join("secret.txt"), INSIDE).unwrap();
+        std::fs::write(outside.join("secret.txt"), OUTSIDE).unwrap();
+        std::fs::write(outside_tree.join("sub").join("secret.txt"), OUTSIDE).unwrap();
+
+        // Turn `flip`, `nest` and `staging/swap-other` into NTFS directory
+        // junctions via FSCTL_SET_REPARSE_POINT. `flip` and `nest` are then
+        // retargeted atomically in place during the race; `swap` is renamed
+        // back and forth against a real directory.
+        set_junction(&root.join("flip"), &inside).unwrap();
+        set_junction(&root.join("nest"), &tree_in).unwrap();
+        set_junction(&staging.join("swap-other"), &outside).unwrap();
+
+        Self {
+            base,
+            root,
+            inside,
+            outside,
+            tree_in,
+            outside_tree,
+            staging,
+        }
+    }
+
+    /// Retargets `flip` and `nest` atomically in place between inside and
+    /// outside targets, and swaps `swap` between a real directory and an
+    /// outside junction.
+    fn swap_round(&self, round: u64) {
+        let flip_target = if round.is_multiple_of(2) {
+            &self.outside
+        } else {
+            &self.inside
+        };
+        let _ = set_junction(&self.root.join("flip"), flip_target);
+
+        let nest_target = if round.is_multiple_of(2) {
+            &self.outside_tree
+        } else {
+            &self.tree_in
+        };
+        let _ = set_junction(&self.root.join("nest"), nest_target);
+
+        swap_pair(
+            &self.root.join("swap"),
+            &self.staging.join("swap-other"),
+            &self.staging.join("swap-tmp"),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(windows)]
+fn swap_pair(live: &Path, other: &Path, tmp: &Path) {
+    // If a prior round moved `live` to `tmp` and could not finish moving
+    // `other` into `live`, put `other` in place first.
+    if entry_exists(tmp) {
+        if !entry_exists(live) {
+            let _ = std::fs::rename(other, live);
+        }
+        if !entry_exists(other) {
+            let _ = std::fs::rename(tmp, other);
+        }
+        return;
+    }
+    if std::fs::rename(live, tmp).is_ok() {
+        if std::fs::rename(other, live).is_ok() {
+            let _ = std::fs::rename(tmp, other);
+        } else {
+            let _ = std::fs::rename(tmp, live);
+        }
+    }
+}
+
+/// Atomically sets or retargets an NTFS directory junction in place via
+/// `FSCTL_SET_REPARSE_POINT` (no elevated privilege required).
+#[cfg(windows)]
+fn set_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_ALL: u32 = 0x0000_0007;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = -1_isize as *mut std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security: *const std::ffi::c_void,
+            creation: u32,
+            flags: u32,
+            template: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn DeviceIoControl(
+            device: *mut std::ffi::c_void,
+            io_control_code: u32,
+            in_buffer: *const u8,
+            in_size: u32,
+            out_buffer: *mut u8,
+            out_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    let link_wide: Vec<u16> = link
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let print_str = target.to_string_lossy();
+    let print_str = print_str.strip_prefix(r"\\?\").unwrap_or(&print_str);
+    let substitute_str = format!(r"\??\{print_str}");
+
+    let substitute: Vec<u16> = substitute_str.encode_utf16().collect();
+    let print: Vec<u16> = print_str.encode_utf16().collect();
+    let substitute_bytes = (substitute.len() * 2) as u16;
+    let print_bytes = (print.len() * 2) as u16;
+    let print_offset = substitute_bytes + 2;
+    let data_length = 8 + substitute_bytes + 2 + print_bytes + 2;
+
+    let mut buffer = Vec::with_capacity(8 + usize::from(data_length));
+    buffer.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buffer.extend_from_slice(&data_length.to_le_bytes());
+    buffer.extend_from_slice(&0_u16.to_le_bytes());
+    buffer.extend_from_slice(&0_u16.to_le_bytes());
+    buffer.extend_from_slice(&substitute_bytes.to_le_bytes());
+    buffer.extend_from_slice(&print_offset.to_le_bytes());
+    buffer.extend_from_slice(&print_bytes.to_le_bytes());
+    for unit in substitute.into_iter().chain(std::iter::once(0)) {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    for unit in print.into_iter().chain(std::iter::once(0)) {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+
+    let handle = unsafe {
+        CreateFileW(
+            link_wide.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_ALL,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut returned = 0_u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr(),
+            buffer.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = if ok == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+    unsafe {
+        CloseHandle(handle);
+    }
+    match error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn remove_junctions(directory: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            let _ = std::fs::remove_dir(&path);
+        } else if metadata.is_dir() {
+            remove_junctions(&path);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        remove_junctions(&self.base);
         let _ = std::fs::remove_dir_all(&self.base);
     }
 }

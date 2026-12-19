@@ -68,11 +68,7 @@ fn target(root: &Root, uri_path: &str) -> Target {
 
 fn script_of(target: Target) -> (String, String) {
     match target {
-        Target::Script {
-            script_name,
-            path_info,
-            ..
-        } => (script_name, path_info),
+        Target::Script(script) => (script.script_name.clone(), script.path_info.clone()),
         other => panic!("expected a script, got {other:?}"),
     }
 }
@@ -1499,9 +1495,11 @@ fn the_resolution_cache_stays_bounded_whatever_paths_clients_send() {
         keep_connections: true,
         resolve_cache: Duration::from_secs(60),
     });
-    let script = root.path.join("index.php");
+    let Target::Script(script) = target(&root, "/") else {
+        panic!("the front controller");
+    };
     for request in 0..super::RESOLVE_CACHE_ENTRIES + 10 {
-        backend.remember_script(&format!("/{request}"), &script, "/index.php", "");
+        backend.remember_script(&format!("/{request}"), &script);
         assert!(backend.resolved.lock().unwrap().len() <= super::RESOLVE_CACHE_ENTRIES);
     }
     assert!(
@@ -1689,4 +1687,376 @@ async fn records_come_out_whole_however_the_bytes_arrive() {
         }
     };
     assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+// ----- Parameters and heads against the earlier implementation --------------
+
+/// The parameter block as `cgi_params` built it until 2026-12-19, kept as the
+/// reference the allocation-free version must reproduce byte for byte.
+fn reference_cgi_params<B>(
+    document_root: &str,
+    request: &hyper::Request<B>,
+    connection: crate::transport::ConnectionInfo,
+    filename: &Path,
+    script_name: &str,
+    path_info: &str,
+) -> Vec<u8> {
+    use hyper::header;
+    let transport = connection.transport();
+    let uri = request.uri();
+    let request_uri = uri
+        .path_and_query()
+        .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let server_name = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+        .map_or(host, |(name, _)| name);
+    let protocol = match request.version() {
+        hyper::Version::HTTP_10 => "HTTP/1.0",
+        hyper::Version::HTTP_2 => "HTTP/2.0",
+        _ => "HTTP/1.1",
+    };
+    let https = connection.scheme().as_str() == "https";
+
+    let mut out = Vec::new();
+    let mut add =
+        |name: &str, value: &str| super::name_value(name.as_bytes(), value.as_bytes(), &mut out);
+    add("GATEWAY_INTERFACE", "CGI/1.1");
+    add("SERVER_SOFTWARE", crate::config::SERVER_NAME);
+    add("SERVER_PROTOCOL", protocol);
+    add("REQUEST_METHOD", request.method().as_str());
+    add("REQUEST_URI", &request_uri);
+    add("QUERY_STRING", uri.query().unwrap_or_default());
+    add("DOCUMENT_ROOT", document_root);
+    add("SCRIPT_FILENAME", &super::display_path(filename));
+    add("SCRIPT_NAME", script_name);
+    if !path_info.is_empty() {
+        add("PATH_INFO", path_info);
+        add(
+            "PATH_TRANSLATED",
+            &format!(
+                "{}{}",
+                document_root,
+                path_info.replace('/', std::path::MAIN_SEPARATOR_STR)
+            ),
+        );
+    }
+    add("REMOTE_ADDR", &transport.peer_addr().ip().to_string());
+    add("REMOTE_PORT", &transport.peer_addr().port().to_string());
+    add("SERVER_ADDR", &transport.local_addr().ip().to_string());
+    add("SERVER_PORT", &transport.local_addr().port().to_string());
+    add("SERVER_NAME", server_name);
+    add("REQUEST_SCHEME", connection.scheme().as_str());
+    if https {
+        add("HTTPS", "on");
+    }
+    add("REDIRECT_STATUS", "200");
+    if let Some(value) = request.headers().get(header::CONTENT_TYPE) {
+        add("CONTENT_TYPE", &String::from_utf8_lossy(value.as_bytes()));
+    }
+    if let Some(value) = request.headers().get(header::CONTENT_LENGTH) {
+        add("CONTENT_LENGTH", &String::from_utf8_lossy(value.as_bytes()));
+    }
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for (name, value) in request.headers() {
+        if name == header::CONTENT_TYPE
+            || name == header::CONTENT_LENGTH
+            || name.as_str() == "proxy"
+        {
+            continue;
+        }
+        let variable = format!(
+            "HTTP_{}",
+            name.as_str().to_ascii_uppercase().replace('-', "_")
+        );
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        match fields
+            .iter_mut()
+            .find(|(existing, _)| *existing == variable)
+        {
+            Some((_, joined)) => {
+                joined.push_str(if name == header::COOKIE { "; " } else { ", " });
+                joined.push_str(&value);
+            }
+            None => fields.push((variable, value)),
+        }
+    }
+    for (name, value) in &fields {
+        add(name, value);
+    }
+    out
+}
+
+fn connection(
+    peer: &str,
+    local: &str,
+    scheme: crate::transport::Scheme,
+) -> crate::transport::ConnectionInfo {
+    crate::transport::ConnectionInfo::new(
+        crate::transport::TransportInfo::new(peer.parse().unwrap(), local.parse().unwrap()),
+        scheme,
+    )
+}
+
+fn parameter_request(
+    target: &str,
+    version: hyper::Version,
+    headers: &[(&str, &[u8])],
+) -> hyper::Request<()> {
+    let mut request = hyper::Request::builder()
+        .method("POST")
+        .uri(target)
+        .version(version)
+        .body(())
+        .unwrap();
+    for (name, value) in headers {
+        request.headers_mut().append(
+            hyper::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            hyper::header::HeaderValue::from_bytes(value).unwrap(),
+        );
+    }
+    request
+}
+
+/// Request target, headers, expected `PATH_INFO`, version and connection.
+type ParameterCase<'a> = (
+    &'a str,
+    &'a [(&'a str, &'a [u8])],
+    &'a str,
+    hyper::Version,
+    crate::transport::ConnectionInfo,
+);
+
+#[test]
+fn parameters_are_byte_for_byte_what_the_earlier_builder_wrote() {
+    use crate::transport::Scheme;
+    let root = Path::new("/srv/app");
+    let long = vec![b'v'; 300];
+    let browser: &[(&str, &[u8])] = &[
+        ("host", b"example.test:8443"),
+        ("user-agent", b"Mozilla/5.0 (X11; Linux x86_64)"),
+        ("accept", b"text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"),
+        ("accept-language", b"en-US,en;q=0.9,vi;q=0.8"),
+        ("accept-encoding", b"gzip, deflate, br, zstd"),
+        ("cookie", b"a=1"),
+        ("cookie", b"b=2"),
+        ("x-repeat", b"one"),
+        ("x-repeat", b"two"),
+        ("x-repeat", b"three"),
+        ("content-type", b"application/x-www-form-urlencoded"),
+        ("content-length", b"12"),
+        ("proxy", b"http://evil.test"),
+        ("x-latin", b"caf\xe9 cr\xe8me"),
+        ("x-long", &long),
+        ("x-tab", b"a\tb"),
+    ];
+    let underscores: &[(&str, &[u8])] = &[
+        ("host", b"localhost"),
+        ("x-a", b"dash"),
+        ("x_a", b"underscore"),
+        ("cookie", b"c=3"),
+        ("x-b", b"one"),
+        ("x-b", b"two"),
+    ];
+    let cases: [ParameterCase<'_>; 5] = [
+        (
+            "/app.php/extra/path?x=1&y=%20",
+            browser,
+            "/extra/path",
+            hyper::Version::HTTP_11,
+            connection("127.0.0.1:50123", "127.0.0.1:8080", Scheme::Http),
+        ),
+        (
+            "/index.php",
+            browser,
+            "",
+            hyper::Version::HTTP_2,
+            connection(
+                "[2001:db8::7]:443",
+                "[::ffff:192.0.2.1]:8443",
+                Scheme::Https,
+            ),
+        ),
+        (
+            "/",
+            underscores,
+            "",
+            hyper::Version::HTTP_10,
+            connection("10.255.0.9:1", "0.0.0.0:65535", Scheme::Http),
+        ),
+        (
+            "/index.php?q",
+            &[],
+            "",
+            hyper::Version::HTTP_11,
+            connection("192.168.100.200:8", "[::1]:80", Scheme::Https),
+        ),
+        (
+            "/a.php/b/c",
+            underscores,
+            "/b/c",
+            hyper::Version::HTTP_11,
+            connection("1.2.3.4:5", "[fe80::1]:9", Scheme::Http),
+        ),
+    ];
+    for (target, headers, path_info, version, info) in cases {
+        let request = parameter_request(target, version, headers);
+        let rest: Vec<std::borrow::Cow<'_, str>> = path_info
+            .split('/')
+            .skip(1)
+            .map(std::borrow::Cow::Borrowed)
+            .collect();
+        let Target::Script(script) = super::script(root, root.join("app.php"), &rest) else {
+            panic!("a script");
+        };
+        let mut written = Vec::new();
+        super::cgi_params("/srv/app", &request, info, &script, &mut written);
+        let expected = reference_cgi_params(
+            "/srv/app",
+            &request,
+            info,
+            &script.filename,
+            &script.script_name,
+            &script.path_info,
+        );
+        assert_eq!(
+            decode_params(&written),
+            decode_params(&expected),
+            "{target}"
+        );
+        assert_eq!(
+            written, expected,
+            "{target}: the same bytes in the same order"
+        );
+    }
+}
+
+#[test]
+fn a_parameter_block_longer_than_a_record_is_split_into_records() {
+    let root = Root::new(&[("index.php", "front")]);
+    let backend = FastCgiBackend::new(FastCgiConfig {
+        label: Arc::from("test/"),
+        document_root: root.path.clone(),
+        index: "index.php".to_owned(),
+        servers: vec![FastCgiAddress::from(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            9,
+        )))],
+        concurrency: 1,
+        connect_timeout: Duration::from_secs(5),
+        response_timeout: Duration::from_secs(5),
+        keep_connections: true,
+        resolve_cache: Duration::ZERO,
+    });
+    let Target::Script(script) = target(&root, "/") else {
+        panic!("a script");
+    };
+    let info = connection("127.0.0.1:1", "127.0.0.1:2", crate::transport::Scheme::Http);
+    for (size, has_body) in [(10, false), (70_000, true), (200_000, false)] {
+        let value = vec![b'x'; size];
+        let request = parameter_request("/", hyper::Version::HTTP_11, &[("x-big", &value)]);
+        let preamble = super::preamble(&backend, &request, info, &script, has_body);
+        let mut expected = Vec::new();
+        super::cgi_params(
+            &backend.document_root_param,
+            &request,
+            info,
+            &script,
+            &mut expected,
+        );
+
+        let mut at = 0;
+        let mut records = Vec::new();
+        while at < preamble.len() {
+            let header = &preamble[at..at + 8];
+            let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
+            assert_eq!(header[6], 0, "no padding");
+            records.push((header[1], preamble[at + 8..at + 8 + length].to_vec()));
+            at += 8 + length;
+        }
+        assert_eq!(at, preamble.len());
+        assert_eq!(records[0].0, BEGIN_REQUEST);
+        assert_eq!(records[0].1[2], KEEP_CONN);
+        let params: Vec<_> = records[1..]
+            .iter()
+            .take_while(|(kind, _)| *kind == PARAMS)
+            .collect();
+        assert!(params.iter().all(|(_, content)| content.len() <= 65_535));
+        assert!(params.last().unwrap().1.is_empty(), "the stream ends empty");
+        assert_eq!(
+            params
+                .iter()
+                .filter(|(_, content)| content.is_empty())
+                .count(),
+            1
+        );
+        let joined: Vec<u8> = params
+            .iter()
+            .flat_map(|(_, content)| content.clone())
+            .collect();
+        assert_eq!(joined, expected, "{size}");
+        let after = &records[1 + params.len()..];
+        if has_body {
+            assert!(after.is_empty(), "the body brings its own STDIN");
+        } else {
+            assert_eq!(after, [(STDIN, Vec::new())], "an empty body ends at once");
+        }
+    }
+}
+
+/// The blank line search as it was written until 2026-12-19.
+fn reference_head_end(head: &[u8]) -> Option<usize> {
+    let crlf = head
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|at| at + 4);
+    let lf = head
+        .windows(2)
+        .position(|window| window == b"\n\n")
+        .map(|at| at + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+#[test]
+fn the_head_ends_where_the_earlier_search_found_it() {
+    // Every string of up to 8 bytes over the alphabet that matters, and a
+    // long pseudo-random sample of longer ones.
+    let alphabet = *b"\r\na:";
+    for length in 0..=8_u32 {
+        for mut code in 0..4_usize.pow(length) {
+            let mut head = Vec::new();
+            for _ in 0..length {
+                head.push(alphabet[code % 4]);
+                code /= 4;
+            }
+            assert_eq!(
+                super::head_end(&head),
+                reference_head_end(&head),
+                "{head:?}"
+            );
+        }
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for _ in 0..20_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let length = (state % 64) as usize;
+        let head: Vec<u8> = (0..length)
+            .map(|index| alphabet[((state >> (index % 60)) % 4) as usize])
+            .collect();
+        assert_eq!(
+            super::head_end(&head),
+            reference_head_end(&head),
+            "{head:?}"
+        );
+    }
 }

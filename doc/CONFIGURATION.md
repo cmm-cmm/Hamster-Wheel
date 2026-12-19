@@ -128,6 +128,7 @@ off unless configured:
 ```toml
 compress = ["zstd", "br", "gzip"]   # server's order of preference
 compress_min_length = 512            # optional; smaller known-length bodies go as is
+compress_cache = 8388608             # optional, static only; 0 keeps no copies
 ```
 
 Only textual media types are compressed, never a response that already has a
@@ -137,6 +138,13 @@ weak `ETag` and no `Accept-Ranges`. The rules, the levels, the cost and the
 BREACH caveat are in `doc/COMPRESSION.md`. Unknown or repeated encodings, an
 empty list, `compress_min_length` without `compress`, and `compress` on
 `not_found` are configuration errors.
+
+A `static` location with `compress` keeps the compressed copy of each file it
+serves whole, up to `compress_cache` bytes of copies (default 8 MiB, at most
+1 GiB, 0 for none), and sends it again until the file changes. Files over
+1 MiB are compressed as they stream, every time. The cache works on Unix only;
+`doc/COMPRESSION.md`, "Cache", says why and how a change is noticed.
+`compress_cache` without `compress`, or on any other handler, is an error.
 
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:
@@ -691,11 +699,15 @@ not imply an equivalent OS containment mechanism.
 `server.listen` and `server.tls.listen` must be numeric IP socket addresses.
 `threads` is the number of threads that run connections, TLS and the I/O of
 PHP workers (valid range 1-1024). When it is absent, Hamster uses one per CPU
-without PHP workers. With PHP workers it uses the CPUs they leave over, at
-least 2 (1 on a single CPU): 4 CPUs and 4 workers give 2 threads. Worker
-processes need CPUs of their own, and threads beyond what is left over spend
-their time waking each other up; doc/BENCHMARKS.md (2026-12-13) has the
-measurement. The count is fixed when the server starts: a reload that changes
+when no PHP runs on this machine. Otherwise it uses the CPUs left over by the
+PHP processes: every PHP worker, plus `concurrency` for every FastCGI server
+reached over a loopback address or a Unix domain socket (a busy exchange is a
+local PHP process running a script). At least 2 remain (1 on a single CPU):
+4 CPUs and 4 workers, or 4 CPUs and one local `php-cgi` server with
+`concurrency = 4`, give 2 threads. FastCGI servers on other hosts do not
+count. PHP processes need CPUs of their own, and threads beyond what is left
+over spend their time waking each other up; doc/BENCHMARKS.md (2026-12-13 for
+workers, 2026-12-19 for FastCGI) has the measurements. The count is fixed when the server starts: a reload that changes
 the number of PHP workers does not change it, and a reload that changes
 `threads` itself is refused.
 

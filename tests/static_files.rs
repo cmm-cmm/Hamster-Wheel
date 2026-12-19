@@ -1015,3 +1015,56 @@ async fn runtime_compression_of_static_files() {
         server.stop().await;
     }
 }
+
+/// The compression cache keys on the file's change time and inode, not on
+/// its modification time: a file rewritten with the same length and its old
+/// modification time put back (as archives and reproducible builds do) is
+/// compressed afresh, never answered with the copy of its old content.
+#[cfg(unix)]
+#[tokio::test]
+async fn compressed_copies_follow_the_file_not_its_dates() {
+    let root = TestRoot::new();
+    let path = root.path.join("page.html");
+    let first = "<p>The first version of this page, repeated.</p>\n".repeat(100);
+    let second = first.replace("first", "other");
+    assert_eq!(first.len(), second.len());
+    std::fs::write(&path, &first).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let accept = "Accept-Encoding: gzip\r\n";
+
+    for io in IO_MODES {
+        let server =
+            TestServer::start_with_options(root.path.clone(), io, "compress = ['gzip']\n").await;
+        std::fs::write(&path, &first).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        for _ in 0..2 {
+            let (head, body) = exchange(&server, get("GET", "/page.html", accept)).await;
+            assert_eq!(header(&head, "content-encoding"), Some("gzip"), "{io}");
+            assert_eq!(gunzip(&dechunk(&head, &body)), first.as_bytes(), "{io}");
+        }
+
+        std::fs::write(&path, &second).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        let (head, body) = exchange(&server, get("GET", "/page.html", accept)).await;
+        assert_eq!(
+            gunzip(&dechunk(&head, &body)),
+            second.as_bytes(),
+            "{io}: the rewritten file is served, not the cached copy"
+        );
+        server.stop().await;
+    }
+}

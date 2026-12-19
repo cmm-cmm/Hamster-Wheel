@@ -30,8 +30,8 @@ max_body_memory = 67108864
 # HTTP/1 read and write buffer ceiling per connection, which also bounds the
 # largest request head. Default 65536, 8192-1048576. restart.
 http1_max_buffer_size = 65536
-# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers run.
-# restart.
+# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers or
+# local FastCGI servers run. restart.
 threads = 4
 
 # Windows only: a local named pipe for `--control status|ping|stop|reload|
@@ -127,6 +127,8 @@ precompressed = ["br", "gzip"]   # serve file.br / file.gz sidecars when accepte
 compress = ["zstd", "br", "gzip"]  # compress at request time (doc/COMPRESSION.md);
                                    # absent: off. Valid on every handler but not_found.
 compress_min_length = 512        # bytes; smaller known-length bodies go as is
+compress_cache = 8388608         # static only: bytes of compressed copies kept per
+                                 # file version (Unix); absent: 8 MiB, 0: none
 
 # Set on every response from this location, replacing the handler's or the
 # application's value. Names the server manages (Content-Length, Vary,

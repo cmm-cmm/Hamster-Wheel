@@ -10,7 +10,7 @@ use hyper::{
 use crate::body_budget::BodyBudget;
 use crate::{
     access::AccessPolicy,
-    compression::Compression,
+    compression::{CompressCache, Compression},
     config::SERVER_NAME,
     content_coding::Precompressed,
     fastcgi::FastCgiBackend,
@@ -54,6 +54,9 @@ pub enum Handler {
         /// Decided once per generation by [`StaticIo::runs_inline`].
         inline: bool,
         precompressed: Precompressed,
+        /// Whole-file responses carry their file's version, for a
+        /// compression cache wrapped around this handler.
+        versioned: bool,
     },
     Simple {
         status: StatusCode,
@@ -77,6 +80,8 @@ pub enum Handler {
     Compressed {
         inner: Box<Handler>,
         compression: Compression,
+        /// Compressed copies of a static location's files (`compress_cache`).
+        cache: Option<Arc<CompressCache>>,
     },
     /// Any handler above, with the location's own response headers set on
     /// every response it gives.
@@ -137,6 +142,7 @@ impl Handler {
             access,
             inline,
             precompressed,
+            versioned: false,
         }
     }
 
@@ -195,6 +201,26 @@ impl Handler {
         Self::Compressed {
             inner: Box::new(inner),
             compression,
+            cache: None,
+        }
+    }
+
+    /// [`Self::compressed`] keeping up to `cache_bytes` of compressed copies
+    /// when `inner` serves static files; any other handler, or zero bytes,
+    /// keeps none.
+    pub fn compressed_with_cache(inner: Self, compression: Compression, cache_bytes: u64) -> Self {
+        let mut inner = inner;
+        let cache = match &mut inner {
+            Self::Static { versioned, .. } if cache_bytes > 0 => {
+                *versioned = true;
+                Some(Arc::new(CompressCache::new(cache_bytes)))
+            }
+            _ => None,
+        };
+        Self::Compressed {
+            inner: Box::new(inner),
+            compression,
+            cache,
         }
     }
 
@@ -259,6 +285,7 @@ impl Handler {
                 access,
                 inline,
                 precompressed,
+                versioned,
             } => {
                 static_files::serve(
                     request,
@@ -266,6 +293,7 @@ impl Handler {
                     access,
                     *inline,
                     *precompressed,
+                    *versioned,
                 )
                 .await
             }
@@ -280,11 +308,15 @@ impl Handler {
                 }
                 Ok(response)
             }
-            Self::Compressed { inner, compression } => {
+            Self::Compressed {
+                inner,
+                compression,
+                cache,
+            } => {
                 let negotiated = compression.negotiate(request.method(), request.headers());
                 let response =
                     Box::pin(inner.serve(request, connection, body_read_timeout)).await?;
-                Ok(negotiated.apply(response).await)
+                Ok(negotiated.apply(response, cache.as_deref()).await)
             }
             Self::PhpWorker {
                 pool,

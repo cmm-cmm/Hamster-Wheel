@@ -119,7 +119,26 @@ the pathname after validation, taking HEAD metadata from the pathname, the old
 canonicalize-then-open model, and a string-prefix containment check each fail
 at least one of them.
 
-Performance: see `benchmarks/results/static_containment_20260921.md`.
+Raced on Windows (2026-12-15): `tests/containment_race.rs` races three NTFS
+shapes against eight concurrent clients under both `static_io = "inline"` and
+`"blocking_pool"`: `/flip/secret.txt` (junction retargeted atomically in place
+via `FSCTL_SET_REPARSE_POINT` between an inside directory and an outside
+directory), `/nest/sub/secret.txt` (intermediate junction retargeted atomically
+in place between an inside tree and an outside tree), and `/swap/secret.txt`
+(real directory renamed back and forth against an outside junction). Every
+response must be `200` with the inside bytes, `403`, or `404`, and both
+served and refused outcomes must occur. A 60-second release run per mode
+served 436,986 requests across 22,517 swap rounds inline and 505,561 requests
+across 21,540 swap rounds on the blocking pool (942,547 requests total) with
+zero bytes from outside. Checked against a pathname-model mutant
+(`std::fs::canonicalize(&candidate)` instead of `final_path_of(&file)`): both
+`tests/containment_race.rs` (0.10 s, serving outside bytes on `/flip` and
+`/nest`) and `sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`
+(0.01 s, racing an atomic in-place junction under `lookup_within`) fail
+immediately.
+
+Performance: see `benchmarks/results/static_containment_20260921.md` and
+`doc/BENCHMARKS.md` (Windows `static_io` A/B and saturation sweep, 2026-12-15).
 
 ## Linux
 
