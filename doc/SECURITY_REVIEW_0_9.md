@@ -612,31 +612,45 @@ Three standing items from the sections above were closed:
    advisories), HTTP/2 enabled by default with TLS, and the tracked third-party
    binary `ssl/legacy.dll` removed from the repository.
 
-## Containment race harness (Linux, 2026-12-14)
+## Containment race harness (Linux 2026-12-14, Windows 2026-12-15)
 
 The standing item "no race harness against the containment property" is
-closed for Linux. `tests/containment_race.rs` races three kinds of name swap
-(an atomically replaced symlink, a directory replaced by a symlink, a file
-replaced by a symlink) between inside and outside the root against eight
-concurrent clients, under `static_io = "inline"` and `"blocking_pool"`, and
-fails on any response carrying a byte of the outside file or any status other
-than 200 (inside bytes), 403 or 404. It also requires both outcomes to occur,
-so a run where the swaps never met a request does not pass. A 60-second
-release run per mode served 3.4 million requests with no escape. A mutant
-that validates the opened name instead of the opened descriptor fails it in
-under two seconds, as does the same mutant in `lookup_within` against
-`sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`.
+closed for both Linux and Windows.
+
+- **Linux (2026-12-14):** `tests/containment_race.rs` races three kinds of
+  name swap (an atomically replaced symlink, a directory replaced by a
+  symlink, a file replaced by a symlink) between inside and outside the root
+  against eight concurrent clients, under `static_io = "inline"` and
+  `"blocking_pool"`, and fails on any response carrying a byte of the outside
+  file or any status other than 200 (inside bytes), 403 or 404. It also
+  requires both outcomes to occur, so a run where the swaps never met a
+  request does not pass. A 60-second release run per mode served 3.4 million
+  requests with no escape. A mutant that validates the opened name instead of
+  the opened descriptor fails it in under two seconds, as does the same
+  mutant in `lookup_within` against
+  `sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`.
+- **Windows (2026-12-15):** the same `tests/containment_race.rs` races three
+  NTFS shapes against eight concurrent clients under both `static_io` modes:
+  a directory junction retargeted atomically in place via
+  `FSCTL_SET_REPARSE_POINT`, an intermediate directory junction retargeted
+  atomically in place, and a real directory renamed back and forth against an
+  outside junction. A 60-second release run per mode served 942,547 requests
+  across 44,057 swap rounds (436,986 inline, 505,561 blocking pool) with no
+  escape. The same pathname-model mutant (`canonicalize(&candidate)` instead
+  of `GetFinalPathNameByHandleW`) fails `tests/containment_race.rs` in 0.10 s
+  and `sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`
+  in 0.01 s by serving bytes from outside the root.
+
 Details: `doc/STATIC_CONTAINMENT.md`.
 
-Still not covered: Windows (no harness run; the property rests on
-`GetFinalPathNameByHandleW`), other Unix targets (pathname model, not
-qualified), and hard links, which no path-based containment can see.
+Still not covered: other Unix targets (pathname model, not qualified) and
+hard links, which no path-based containment can see.
 
 ## What this review did not do
 
-- No race harness on Windows (Linux has one since 2026-12-14), no
-  penetration test and no third-party review. Fuzzing
-  is one first pass of twenty minutes per target (`doc/FUZZING.md`).
+- No penetration test and no third-party review (both Linux and Windows now
+  have containment race harnesses). Fuzzing is one first pass of twenty
+  minutes per target (`doc/FUZZING.md`).
 - The dependency audit covers the Rust tree only, and only as pinned in
   `Cargo.lock`. Nothing checks PHP, the WinSW wrapper or the operator's own
   application dependencies.

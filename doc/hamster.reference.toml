@@ -30,8 +30,8 @@ max_body_memory = 67108864
 # HTTP/1 read and write buffer ceiling per connection, which also bounds the
 # largest request head. Default 65536, 8192-1048576. restart.
 http1_max_buffer_size = 65536
-# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers run.
-# restart.
+# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers or
+# local FastCGI servers run. restart.
 threads = 4
 
 # Windows only: a local named pipe for `--control status|ping|stop|reload|

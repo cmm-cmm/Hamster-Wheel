@@ -674,11 +674,15 @@ not imply an equivalent OS containment mechanism.
 `server.listen` and `server.tls.listen` must be numeric IP socket addresses.
 `threads` is the number of threads that run connections, TLS and the I/O of
 PHP workers (valid range 1-1024). When it is absent, Hamster uses one per CPU
-without PHP workers. With PHP workers it uses the CPUs they leave over, at
-least 2 (1 on a single CPU): 4 CPUs and 4 workers give 2 threads. Worker
-processes need CPUs of their own, and threads beyond what is left over spend
-their time waking each other up; doc/BENCHMARKS.md (2026-12-13) has the
-measurement. The count is fixed when the server starts: a reload that changes
+when no PHP runs on this machine. Otherwise it uses the CPUs left over by the
+PHP processes: every PHP worker, plus `concurrency` for every FastCGI server
+reached over a loopback address or a Unix domain socket (a busy exchange is a
+local PHP process running a script). At least 2 remain (1 on a single CPU):
+4 CPUs and 4 workers, or 4 CPUs and one local `php-cgi` server with
+`concurrency = 4`, give 2 threads. FastCGI servers on other hosts do not
+count. PHP processes need CPUs of their own, and threads beyond what is left
+over spend their time waking each other up; doc/BENCHMARKS.md (2026-12-13 for
+workers, 2026-12-19 for FastCGI) has the measurements. The count is fixed when the server starts: a reload that changes
 the number of PHP workers does not change it, and a reload that changes
 `threads` itself is refused.
 
