@@ -49,7 +49,8 @@ existing `Vary` is kept and `Accept-Encoding` is added once.
 
 - `Content-Encoding` names the encoding.
 - `Content-Length`: a buffered body (PHP worker responses, small static files
-  read in one piece) is compressed in one pass and keeps an exact length. A
+  read in one piece, and any static file served from or into the cache below)
+  is compressed in one pass and keeps an exact length. A
   streamed body (larger static files, FastCGI, the reverse proxy) is
   compressed frame by frame and sent without a length: chunked on HTTP/1.1,
   DATA frames on HTTP/2. Each frame is flushed, so a client receives what the
@@ -73,10 +74,45 @@ once, ahead of time, with `precompressed`.
 ## Cost and placement
 
 Compression runs on the connection's I/O thread, and a large static file is
-compressed in 128 KiB frames there. For static assets that do not change,
-`precompressed` sidecars cost nothing per request and are the better choice;
-runtime compression is for dynamic output. Measured costs and the comparison
+compressed in 128 KiB frames there. A static file up to 1 MiB is compressed
+once per version and then served from the cache (below). For static assets
+that do not change, `precompressed` sidecars still cost nothing, not even the
+first compression, and allow the highest levels; runtime compression is for
+dynamic output and for assets nobody precompressed. Measured costs and the comparison
 with FrankenPHP's `encode` are in `doc/BENCHMARKS.md` (2026-12-13 entry).
+
+## Cache
+
+A `static` location that compresses keeps what it compressed:
+
+```toml
+compress = ["zstd", "br", "gzip"]
+compress_cache = 8388608   # bytes of compressed copies; absent: 8 MiB, 0: none
+```
+
+- **What is kept**: the compressed copy of a file served whole by `GET`, per
+  encoding, for files up to 1 MiB. A range, a `HEAD`, a 304, a precompressed
+  sidecar and a larger file are handled as without a cache.
+- **How a change is noticed**: a copy belongs to one version of the file,
+  named by the opened handle's device, inode, status change time and length.
+  The next request opens the file as it would anyway; if any of those differ,
+  the file is compressed again. Writing the file, truncating it, or renaming
+  another file over its name changes them. The modification time is not
+  used: archives, `touch` and reproducible builds set it back, but nothing can
+  set the change time back. A test rewrites a file with the same length and
+  restores its modification time, and the new content is served.
+- **Bounds**: at most `compress_cache` bytes of compressed output per location.
+  A copy larger than a quarter of that is not kept. When a new copy does not
+  fit, the least recently used copies leave first. Copies of files that
+  changed or disappeared are never found again and leave the same way.
+- **Unix only**: Windows has no change time in Rust's standard library, and
+  its last-write time can be set back, so on Windows nothing is cached and
+  each response is compressed as before.
+- **Where it applies**: static locations only. Other handlers have no file
+  version to key on; `compress_cache` on them is a configuration error.
+
+Measured effect: `doc/BENCHMARKS.md`, 2026-12-19, "Compressed copies of static
+files".
 
 ## Security
 

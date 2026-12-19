@@ -1,6 +1,6 @@
 # Fuzzing
 
-Six cargo-fuzz targets drive Hamster's parsers and its whole connection path
+Seven cargo-fuzz targets drive Hamster's parsers and its whole connection path
 with arbitrary bytes. They live in `fuzz/`, a crate with its own workspace, so
 `cargo build`, `cargo test` and `cargo clippy` at the top level never compile
 libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
@@ -16,6 +16,7 @@ libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
 | `http1_connection` | the bytes of one cleartext HTTP/1.1 connection | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source |
 | `http2_connection` | the frames of one HTTP/2 connection after the client preface | the same as `http1_connection` |
 | `worker_stream` | bytes a PHP worker writes for one response, read as the server reads them: the RESPONSE frame, then a body sent in part frames, piece by piece | a panic; a piece that is empty or larger than the read size; more bytes read than the limit (added 2026-12-13) |
+| `http3_connection` | an HTTP/3 client's control stream and up to 16 request streams, each a 16-bit length and its bytes, over an in-memory QUIC transport (`src/fuzz/memory_quic.rs`) | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source (added 2026-12-19) |
 
 The two connection targets serve a fixed configuration from a temporary
 directory (`src/fuzz.rs`, `fixture`): static files with ranges, precompressed
@@ -227,8 +228,39 @@ FACT: the counts libFuzzer printed. Coverage is above the morning run (1,923
 edges) because inputs up to 70,000 bytes reach the buffer growth path. The
 rate is lower because each input is read twice and inputs are larger.
 
+## Results, 2026-12-19
+
+Two new paths: HTTP/3 (`claude/http3`) and the compressed-copy cache
+(`claude/compress-cache`). Linux, 4 vCPU, nightly 1.103.0 (2026-12-11),
+cargo-fuzz 0.13.2, debug assertions, started from the committed seeds.
+
+| Target | Tree | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http3_connection` | `claude/http3` | 1,200 | 810,949 | 675 | 6,799 | 1,245 | one fixed (below) |
+| `http3_connection`, after the fix, from the corpus | `claude/http3` | 600 | 386,879 | 643 | 6,835 | 1,027 | none; no log line |
+| `http1_connection` | #56 + #58 + #59 merged locally | 900 | 1,406,877 | 1,561 | 7,792 | 2,577 | none |
+
+`http3_connection` drives the real h3 server, Hamster's HTTP/3 request
+path and the same router and fixture as the other connection targets; the
+transport underneath is a stub, so QUIC packet handling and TLS (quinn,
+rustls) are not reached. In `http1_connection` the fixture's `/text`
+location compresses at request time and, on the merged tree, keeps its
+copies in the compressed-copy cache at its default size.
+
+### Finding 4, fixed: every HTTP/3 connection's end was logged
+
+The first build logged each HTTP/3 connection's end with its error at debug
+level, and the server writes debug lines when `[server.log]` is absent. Every
+client ends a connection with some code, and malformed input ends it with
+another, so a peer could turn connections into stderr writes: the HTTP/2
+finding 2 again. The fuzzer's output showed it at once. The end of a
+connection is no longer logged (`src/http3.rs`); a rerun of
+`http3_connection` from its corpus wrote no such line (below).
+
 ## Not covered
 
+- QUIC packet handling: `http3_connection` starts above it, at quinn's
+  streams; quinn is fuzzed upstream.
 - TLS: the targets start above it. rustls is fuzzed upstream; Hamster's TLS
   code is the certificate selection and reload around it, which a byte
   stream cannot reach.

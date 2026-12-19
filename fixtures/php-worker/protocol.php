@@ -29,6 +29,22 @@ const HAMSTER_PART_BYTES = HAMSTER_MAX_FRAME - 1;
 const HAMSTER_ZYGOTE_READY = 10;
 const HAMSTER_FORK = 11;
 const HAMSTER_FORKED = 12;
+// A streamed response, for a body of unknown length sent as it is made (SSE,
+// token streaming): STREAM_HEAD carries the RESPONSE fields with any first
+// bytes as its body, then STREAM_CHUNK frames (kind, u64 request ID, data) of
+// any number and one STREAM_END (kind, u64 request ID), sent once the worker
+// is ready for its next request. Each frame must follow the last within the
+// server's php.request_timeout. The server sends CANCEL (kind, u64 request
+// ID) when the client has gone; the worker may stop early but still ends the
+// stream. See hamster_stream_start().
+const HAMSTER_STREAM_HEAD = 13;
+const HAMSTER_STREAM_CHUNK = 14;
+const HAMSTER_STREAM_END = 15;
+const HAMSTER_CANCEL = 16;
+/** The most data one STREAM_CHUNK carries: the frame less kind and ID. */
+const HAMSTER_STREAM_CHUNK_BYTES = HAMSTER_MAX_FRAME - 9;
+/** How often, at most, a stream write looks for a CANCEL: 20 ms. */
+const HAMSTER_CANCEL_CHECK_NS = 20_000_000;
 // Only when the server set HAMSTER_BODY_FD (Linux): a RESPONSE, or a
 // RESPONSE_BEFORE_CLEANUP, whose fields end at the body length; the body is
 // written at the start of that descriptor, an in-memory file the server
@@ -120,6 +136,19 @@ function hamster_write_all($stream, string $bytes): void
 }
 
 function hamster_read_frame($stream): ?string
+{
+    while (true) {
+        $payload = hamster_read_one_frame($stream);
+        // A CANCEL that crossed the stream's end on the pipe is stale: the
+        // stream it names is over, so the next frame is the one wanted.
+        if ($payload === null || ord($payload[0]) !== HAMSTER_CANCEL) {
+            return $payload;
+        }
+        hamster_check_cancel($payload);
+    }
+}
+
+function hamster_read_one_frame($stream): ?string
 {
     $prefix = hamster_read_exact($stream, 4);
     if ($prefix === null) {
@@ -322,6 +351,7 @@ function hamster_decode_request(string $payload): array
         1 => 'HTTP/1.0',
         2 => 'HTTP/1.1',
         3 => 'HTTP/2.0',
+        4 => 'HTTP/3.0',
         default => throw new RuntimeException("unsupported HTTP version {$httpVersionCode}"),
     };
     // The scheme of the client's connection, established by the Hamster
@@ -522,6 +552,128 @@ function hamster_encode_response_head(array $response): string
         $payload .= pack('n', strlen($name)) . $name . pack('N', strlen($value)) . $value;
     }
     return $payload . pack('N', strlen($response['body'] ?? ''));
+}
+
+/**
+ * Starts a streamed response for request $id: the head, and $first as the
+ * first bytes of the body, go to the client at once. Follow it with
+ * hamster_stream_write() for each piece and hamster_stream_end() once done.
+ * The server sends the body chunked (HTTP/1.1) or as DATA frames, so
+ * Content-Length and Transfer-Encoding are not allowed in $headers.
+ */
+function hamster_stream_start($stdout, int $id, int $status, array $headers, string $first = ''): void
+{
+    $state = hamster_stream_state();
+    $state->cancelled = false;
+    $state->checkedAt = 0;
+    $inline = strlen($first) <= HAMSTER_STREAM_CHUNK_BYTES - 4096 ? $first : '';
+    $head = hamster_encode_response_head([
+        'id' => $id,
+        'status' => $status,
+        'headers' => $headers,
+        'body' => $inline,
+    ]);
+    $head[0] = chr(HAMSTER_STREAM_HEAD);
+    if (strlen($head) + strlen($inline) > HAMSTER_MAX_FRAME) {
+        throw new RuntimeException('stream head too large');
+    }
+    hamster_write_frame($stdout, "{$head}{$inline}");
+    if ($inline === '' && $first !== '') {
+        hamster_stream_send($stdout, $id, $first);
+    }
+}
+
+/**
+ * Sends $data as the next piece of request $id's streamed body and returns
+ * whether the client is still there. After false the rest is dropped by the
+ * server, so a long stream (SSE) can stop: call hamster_stream_end() next.
+ * $stdin is the worker's request stream, read only for a CANCEL. On Windows
+ * pipes cannot be polled, so there it always returns true and the server
+ * drops what the worker writes after the client left.
+ */
+function hamster_stream_write($stdin, $stdout, int $id, string $data): bool
+{
+    if (hamster_stream_cancelled($stdin, $id)) {
+        return false;
+    }
+    hamster_stream_send($stdout, $id, $data);
+    return true;
+}
+
+/** Writes $data as STREAM_CHUNK frames, without copying a piece that fits one. */
+function hamster_stream_send($stdout, int $id, string $data): void
+{
+    $length = strlen($data);
+    for ($offset = 0; $offset < $length; $offset += HAMSTER_STREAM_CHUNK_BYTES) {
+        $size = min(HAMSTER_STREAM_CHUNK_BYTES, $length - $offset);
+        $piece = $size === $length ? $data : substr($data, $offset, $size);
+        $prefix = pack('N', $size + 9) . chr(HAMSTER_STREAM_CHUNK) . hamster_pack_u64($id);
+        if ($size < HAMSTER_SPLIT_WRITE_BYTES) {
+            hamster_write_all($stdout, $prefix . $piece);
+            continue;
+        }
+        hamster_write_all($stdout, $prefix);
+        hamster_write_all($stdout, $piece);
+    }
+}
+
+/** Ends request $id's streamed body. Send it once the request is cleaned up. */
+function hamster_stream_end($stdout, int $id): void
+{
+    hamster_write_frame($stdout, chr(HAMSTER_STREAM_END) . hamster_pack_u64($id));
+}
+
+/** Whether the server has said that request $id's client has gone. */
+function hamster_stream_cancelled($stdin, int $id): bool
+{
+    $state = hamster_stream_state();
+    if ($state->cancelled || PHP_OS_FAMILY === 'Windows') {
+        return $state->cancelled;
+    }
+    // Look at most every HAMSTER_CANCEL_CHECK_NS: a burst of small events
+    // then costs one poll, not one per event.
+    $now = hrtime(true);
+    if ($now - $state->checkedAt < HAMSTER_CANCEL_CHECK_NS) {
+        return false;
+    }
+    $state->checkedAt = $now;
+    // The server writes nothing else while a stream is open, so anything
+    // readable is a CANCEL. stream_select() counts data already in PHP's
+    // read buffer too.
+    $read = [$stdin];
+    $write = null;
+    $except = null;
+    while (@stream_select($read, $write, $except, 0) > 0) {
+        $frame = hamster_read_one_frame($stdin);
+        if ($frame === null) {
+            throw new RuntimeException('the server closed stdin during a stream');
+        }
+        if (hamster_check_cancel($frame) === $id) {
+            $state->cancelled = true;
+            break;
+        }
+        $read = [$stdin];
+    }
+    return $state->cancelled;
+}
+
+/** Validates a CANCEL frame and returns the request ID it names. */
+function hamster_check_cancel(string $frame): int
+{
+    if (strlen($frame) !== 9 || ord($frame[0]) !== HAMSTER_CANCEL) {
+        throw new RuntimeException('expected a CANCEL frame during a stream, received kind ' . ord($frame[0]));
+    }
+    $offset = 1;
+    return hamster_u64($frame, $offset);
+}
+
+function hamster_stream_state(): object
+{
+    static $state = null;
+    return $state ??= new class {
+        public bool $cancelled = false;
+        public int $checkedAt = 0;
+    };
 }
 
 /**

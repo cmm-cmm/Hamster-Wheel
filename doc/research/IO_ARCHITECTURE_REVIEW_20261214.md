@@ -120,9 +120,16 @@ và số lần đánh thức process mà nó gây ra.
 
 Trong 0.9.x, theo thứ tự:
 
-1. **Static trên Windows (cần máy Windows).**
-   - Chạy capture ETW C4/C8 theo `doc/WINDOWS_STATIC_PROFILING.md`.
-   - Chạy A/B `static_io = "inline"` so với mặc định bằng `benchmarks/static_http.ps1`. Đường đọc file lớn inline mới (mục 4) cũng áp dụng khi chọn `inline` trên Windows.
+1. **Static trên Windows.**
+   - **Đã đo A/B `static_io = "inline"` so với mặc định `blocking_pool` (15/12/2026)** bằng `benchmarks/static_http.ps1` (22 B, 64 KiB, 65 KiB, 1 MiB) và quét bão hòa `benchmarks/windows_saturation.ps1` trên Windows 11 Pro (i5-12400 6C/12T, Defender bật; số liệu ở `doc/BENCHMARKS.md`, dữ liệu thô ở `benchmarks/results/windows_static_io_ab_20261215.jsonl` và `windows_saturation_20261215.jsonl`):
+     - FACT: `inline` giảm CPU 22–30% và tăng RPS ở C1 (+26,9% ở 22 B, +36,9% ở 64 KiB, +36,4% ở 65 KiB) cũng như 1 MiB C32 (+23,0%, RSS đỉnh giảm 20,5 → 14,0 MiB).
+     - FACT: ở file nhỏ, cả `blocking_pool` và `inline` đều chạm trần tại ~15–16k RPS ở C8 (`16.208` vs `16.022` RPS) — xác nhận nút thắt nằm ở đường mở file/NTFS/minifilter của Windows, không phải bước chuyển sang Tokio blocking pool.
+     - FACT: `inline` bị tụt mạnh ở `1 MiB C1` (`1.172 → 756` RPS, p99 vọt từ `1,38 → 15,27` ms) và có p99 sau bão hòa tệ hơn ở C64–C256 (`36,87` vs `26,52` ms ở C256), củng cố việc giữ `blocking_pool` làm mặc định trên Windows.
+   - **Đã chạy capture ETW C4/C8 (15/12/2026)** theo `doc/WINDOWS_STATIC_PROFILING.md` (`wpr -start GeneralProfile -start FileIO -start Minifilter`, phân tích bằng `xperf` + `ntkrnlmp.pdb`; số liệu đầy đủ ở `doc/BENCHMARKS.md`, "Windows static ETW profile"):
+     - FACT: **0 disk I/O vật lý** trên `index.html`; mỗi request 22 B phát sinh **8 `FileIo` IRP** (`1 Create`, `2 FileNameInformation` + `1 FileNormalizedNameInformation` bên trong một lần gọi `GetFinalPathNameByHandleW`, `1 FileAllInformation` từ `file.metadata()`, `1 Read`, `1 Cleanup`, `1 Close`) và **24 minifilter callback** qua 5 minifilter trên ổ `D:` (`UCPD`, `WdFilter`, `bfs`, `Wof`, `FileInfo`).
+     - FACT: `MsMpEng.exe` (Microsoft Defender) tiêu tốn **9,7% (C4) và 8,2% (C8)** CPU không rảnh toàn hệ thống dù file nằm gọn trong cache.
+     - FACT: từ C4 lên C8, các luồng blocking bị **lock convoy** trên khóa kernel `Executive` (số lần chờ ×3,0, thời gian chờ trung bình `21,4 → 119,4 µs`) và `WrResource` (số lần chờ ×5,8, trung bình `20,6 → 119,3 µs`); số lượt `hw-blocking → hw-blocking` đánh thức nhau tăng ×3,6 (`20.560 → 73.319` trong 2 s), làm thời gian từng `FileIo` IRP tăng 1,5–4,8×, trong khi handoff Tokio (`hw-async → hw-blocking`) giữ nguyên ở ~1,14 lần/request.
+     - Kết luận: nút thắt trần ~16k RPS là tranh chấp khóa NTFS/Filter Manager trên cùng FCB và chi phí 8 IRP/24 callback mỗi request; tối ưu tiếp (giảm `QueryInfo` IRP hoặc cache handle giữ containment) giữ ở nhóm R&D sau 1.0.
 2. **Pipe của PHP worker trên Linux: đã làm (14/12).**
    - Stdin của worker giờ được nâng lên 256 KiB, bằng stdout.
    - FACT: POST 1 MiB tăng từ 2.109 lên 2.544 RPS (+21%), CPU phía Hamster giảm 17%. Số `write` trên 500 request giảm từ 9.485 xuống 2.972.
@@ -140,7 +147,6 @@ Sau 1.0 (R&D, không hứa phiên bản):
 
 ## 7. Chưa xác minh
 
-- Windows: không có máy Windows trong đợt đo này.
 - Ổ chậm thật.
 - File lớn qua HTTP/2 và qua TLS.
 - Đường prefork với payload lớn.

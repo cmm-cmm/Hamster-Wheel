@@ -323,3 +323,60 @@ Proxy counters at cycle 43: `failovers_total` 112, `connect_failures_total` 112,
 - **Containment:** when the soak driver was terminated externally at minute 43,
   Windows's kill-on-close Job Object reclaimed all four PHP worker processes
   immediately with zero orphan processes left running.
+
+# Soak run, Linux, HTTP/3 with the 2026-12-19 changes together (2026-12-19)
+
+The first run with HTTP/3 under load, on one tree holding the three changes
+of that day that touch the request path: FastCGI parameters without copies
+(#56), the compressed-copy cache (#58) and HTTP/3 (#59), merged locally for
+this run only. Raw data:
+[`soak_linux_http3_20261219.jsonl`](../benchmarks/results/soak_linux_http3_20261219.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 20 --cycle 60 --full --http3 --oha oha-1.17.0-http3`
+
+- **Binary:** release build of `claude/http3` (d65f47a) merged with
+  `claude/compress-cache` (58c56b2) and `claude/fastcgi-params-threads`
+  (b136793); the one conflict, in `src/fastcgi.rs`, was a function signature.
+- **Host:** 4 vCPU Xeon 2.10 GHz, kernel 6.18. oha 1.17.0 built with
+  `--features http3`, for every client.
+- **Configuration:** the `--full` stack (rotating server and access logs,
+  request ids, a compressed 16 KiB page with `compress_cache` at its default
+  8 MiB, PHP worker pool with `prefork`, PHP-FPM over a Unix socket) plus
+  `server.tls.http3 = true`.
+- **Six clients per cycle:** the five `--full` ones and `h3_static`
+  (4 HTTP/3 connections to `/`). SIGUSR1 and SIGHUP every fifth cycle.
+- Part of the run shared the CPUs with a fuzzer and two builds, which is why
+  rates vary by about a factor of two between cycles.
+
+## Result
+
+FACT: 20 cycles, **29,679,961 requests, 0 non-200 responses, 0 client
+errors**, 4 configuration and 4 certificate reloads, `/ready` 200 after every
+cycle, exit code 0 on SIGTERM.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 11,574,761 | 5,483 / 12,652 |
+| h1_churn | 3,552,146 | 1,710 / 3,767 |
+| h2_static | 8,548,695 | 4,104 / 9,492 |
+| worker (4 prefork workers) | 2,538,640 | 1,237 / 2,738 |
+| h3_static | 1,980,712 | 1,005 / 2,106 |
+| fpm | 1,485,007 | 721 / 1,588 |
+
+- **Server RSS** after each cycle (KiB): 16,976, 17,336, 17,448, 17,544,
+  17,672, 18,232 (x4), 18,308, 19,016 (x4), 19,076, 19,244, 19,280 (x3),
+  19,292. It rose by 2.3 MiB, mostly in the first eleven minutes, and by
+  0.3 MiB over the last nine.
+- **Descriptors** 29-32, **threads** 8, **worker processes** 5 (four workers
+  and the prefork parent) in every sample.
+- **Logs:** 63 server log lines: 33 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline, as in earlier runs), 8 reload,
+  10 certificate and 4 worker lines. None about HTTP/3.
+
+INFERENCE: twenty minutes is long enough to show that HTTP/3 and the
+compressed-copy cache do not fail under steady mixed load, and short of what
+a slow leak needs. The rise flattening after minute 11 fits caches and
+allocator arenas filling (the compressed-copy cache holds one 16 KiB page in
+three codings). A 60-minute run, like the earlier ones, is still to do.

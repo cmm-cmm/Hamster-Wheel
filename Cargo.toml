@@ -29,6 +29,11 @@ h2 = "0.4.21"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# HTTP/3 (`server.tls.http3`, doc/HTTP3.md): QUIC from quinn over the same
+# rustls/aws-lc-rs provider as the TCP listener, HTTP/3 framing from h3.
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
+quinn = { version = "0.11.9", default-features = false, features = ["rustls-aws-lc-rs", "runtime-tokio"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12"] }

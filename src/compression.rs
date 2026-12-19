@@ -12,10 +12,17 @@
 //! files, FastCGI, the reverse proxy) is compressed frame by frame, each
 //! frame flushed so the client receives what the backend has produced, and
 //! is sent without `Content-Length`.
+//!
+//! A static location may also keep what it compressed (`compress_cache`): a
+//! whole-file response carries its file's [`FileVersion`], and the copy
+//! compressed for that version and encoding is reused until the file changes
+//! or the bounded cache evicts it.
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
     pin::Pin,
+    sync::Mutex,
     task::{Context, Poll},
 };
 
@@ -32,12 +39,101 @@ use hyper::{
 
 use crate::{
     content_coding::{Encoding, Precompressed},
-    handler::HandlerResponse,
+    handler::{HandlerResponse, simple_response},
     response_body::ResponseBody,
+    static_files::FileVersion,
 };
 
 /// The smallest body compressed when the length is known in advance.
 pub const DEFAULT_MIN_LENGTH: u64 = 512;
+
+/// `compress_cache` when a static location with `compress` leaves it out.
+pub const DEFAULT_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest `compress_cache`.
+pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Largest file whose compressed copy is kept. A larger one is compressed as
+/// it streams, every time, as without a cache.
+pub const CACHE_FILE_LIMIT: u64 = 1024 * 1024;
+
+/// Compressed copies of a static location's files, by file version and
+/// encoding, at most `capacity` bytes of compressed output in all.
+///
+/// A copy is found only for the exact version it was made from, so a file
+/// that changes is compressed afresh and its old copy simply ages out. When a
+/// new copy does not fit, the least recently used copies leave first. A copy
+/// larger than a quarter of the capacity is not kept.
+#[derive(Debug)]
+pub struct CompressCache {
+    capacity: usize,
+    state: Mutex<CacheState>,
+}
+
+#[derive(Debug, Default)]
+struct CacheState {
+    entries: HashMap<(FileVersion, Encoding), CacheEntry>,
+    used: usize,
+    clock: u64,
+}
+
+#[derive(Debug)]
+struct CacheEntry {
+    body: Bytes,
+    used_at: u64,
+}
+
+impl CompressCache {
+    pub fn new(capacity: u64) -> Self {
+        Self {
+            capacity: usize::try_from(capacity).unwrap_or(usize::MAX),
+            state: Mutex::new(CacheState::default()),
+        }
+    }
+
+    fn get(&self, key: &(FileVersion, Encoding)) -> Option<Bytes> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.clock += 1;
+        let now = state.clock;
+        let entry = state.entries.get_mut(key)?;
+        entry.used_at = now;
+        Some(entry.body.clone())
+    }
+
+    fn insert(&self, key: (FileVersion, Encoding), body: Bytes) {
+        if body.len() > self.capacity / 4 {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(previous) = state.entries.remove(&key) {
+            state.used -= previous.body.len();
+        }
+        while state.used + body.len() > self.capacity {
+            let Some(oldest) = state
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used_at)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(evicted) = state.entries.remove(&oldest) {
+                state.used -= evicted.body.len();
+            }
+        }
+        state.clock += 1;
+        let used_at = state.clock;
+        state.used += body.len();
+        state.entries.insert(key, CacheEntry { body, used_at });
+    }
+
+    /// Bytes of compressed output held, for tests.
+    #[cfg(test)]
+    fn used(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .used
+    }
+}
 
 /// gzip level: zlib's scale, 1 (fast) to 9 (small).
 const GZIP_LEVEL: u32 = 5;
@@ -91,7 +187,11 @@ pub(crate) struct Negotiated {
 impl Negotiated {
     /// Compresses `response` if every condition holds; otherwise returns it
     /// unchanged apart from `Vary`.
-    pub(crate) async fn apply(self, response: HandlerResponse) -> HandlerResponse {
+    pub(crate) async fn apply(
+        self,
+        response: HandlerResponse,
+        cache: Option<&CompressCache>,
+    ) -> HandlerResponse {
         let (mut parts, body) = response.into_parts();
         if !compressible_status(parts.status)
             || parts.headers.contains_key(CONTENT_ENCODING)
@@ -126,6 +226,46 @@ impl Negotiated {
         if self.head {
             parts.headers.remove(CONTENT_LENGTH);
             return HandlerResponse::from_parts(parts, body);
+        }
+        if let Some(cache) = cache
+            && let Some(version) = parts.extensions.get::<FileVersion>().copied()
+            && known.is_some_and(|length| length <= CACHE_FILE_LIMIT)
+        {
+            let key = (version, encoding);
+            let compressed = match cache.get(&key) {
+                // The file's own body is dropped unread.
+                Some(compressed) => compressed,
+                None => {
+                    let plain = match body.collect().await {
+                        Ok(collected) => collected.to_bytes(),
+                        // The file failed while being read; nothing is sent
+                        // yet, so the client gets an error, not a short body.
+                        Err(_) => {
+                            return simple_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Internal Server Error",
+                            );
+                        }
+                    };
+                    match compress_all(encoding, &plain) {
+                        Ok(compressed) => {
+                            cache.insert(key, compressed.clone());
+                            compressed
+                        }
+                        Err(_) => {
+                            restore_identity(&mut parts.headers, plain.len());
+                            return HandlerResponse::from_parts(
+                                parts,
+                                ResponseBody::buffered(plain),
+                            );
+                        }
+                    }
+                }
+            };
+            parts
+                .headers
+                .insert(CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+            return HandlerResponse::from_parts(parts, ResponseBody::buffered(compressed));
         }
         match body {
             ResponseBody::Buffered(full) => {
@@ -502,7 +642,7 @@ mod tests {
         response: HandlerResponse,
     ) -> (hyper::http::response::Parts, Bytes) {
         let negotiated = settings().negotiate(&method, &request(accept));
-        let (parts, body) = negotiated.apply(response).await.into_parts();
+        let (parts, body) = negotiated.apply(response, None).await.into_parts();
         let bytes = body.collect().await.expect("body").to_bytes();
         (parts, bytes)
     }
@@ -704,5 +844,72 @@ mod tests {
     fn settings_reject_empty_and_repeated_lists() {
         assert!(Compression::new(&[], 0).is_none());
         assert!(Compression::new(&[Encoding::Gzip, Encoding::Gzip], 0).is_none());
+    }
+
+    fn versioned(body: &str, inode: u64) -> HandlerResponse {
+        let mut response = html(body);
+        response
+            .extensions_mut()
+            .insert(FileVersion::for_test(inode));
+        response
+    }
+
+    async fn served(response: HandlerResponse, cache: &CompressCache) -> (HeaderMap, Vec<u8>) {
+        let negotiated = settings().negotiate(&Method::GET, &request(Some("zstd")));
+        let (parts, body) = negotiated.apply(response, Some(cache)).await.into_parts();
+        let compressed = body.collect().await.unwrap().to_bytes();
+        (parts.headers, compressed.to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_file_version_is_compressed_once_and_its_copy_reused() {
+        let cache = CompressCache::new(DEFAULT_CACHE_BYTES);
+        let first = page();
+        let (headers, compressed) = served(versioned(&first, 1), &cache).await;
+        assert_eq!(headers[CONTENT_ENCODING], "zstd");
+        assert_eq!(headers[CONTENT_LENGTH], compressed.len().to_string());
+        assert_eq!(decode(Encoding::Zstd, &compressed), first.as_bytes());
+        assert_eq!(cache.used(), compressed.len());
+
+        // The same version again: the cached copy is sent, whatever the body
+        // handed over says, so the body was not compressed a second time.
+        let other = first.replace("again", "AGAIN");
+        let (headers, again) = served(versioned(&other, 1), &cache).await;
+        assert_eq!(again, compressed);
+        assert_eq!(headers[CONTENT_LENGTH], compressed.len().to_string());
+
+        // Another version of the file is compressed from its own body.
+        let (_, changed) = served(versioned(&other, 2), &cache).await;
+        assert_eq!(decode(Encoding::Zstd, &changed), other.as_bytes());
+
+        // A response without a version (any handler but a static one with a
+        // cache) is compressed every time and never cached.
+        let used = cache.used();
+        let (_, plain) = served(html(&first), &cache).await;
+        assert_eq!(decode(Encoding::Zstd, &plain), first.as_bytes());
+        assert_eq!(cache.used(), used);
+    }
+
+    #[test]
+    fn the_cache_keeps_to_its_capacity_and_drops_the_least_recent_first() {
+        let cache = CompressCache::new(400);
+        let key = |inode| (FileVersion::for_test(inode), Encoding::Gzip);
+        cache.insert(key(1), Bytes::from(vec![1; 100]));
+        cache.insert(key(2), Bytes::from(vec![2; 100]));
+        cache.insert(key(3), Bytes::from(vec![3; 100]));
+        assert!(cache.get(&key(1)).is_some(), "touch 1, so 2 is the oldest");
+        cache.insert(key(4), Bytes::from(vec![4; 100]));
+        assert_eq!(cache.used(), 400);
+        cache.insert(key(5), Bytes::from(vec![5; 100]));
+        assert_eq!(cache.used(), 400);
+        assert!(cache.get(&key(2)).is_none(), "the least recently used left");
+        assert!(cache.get(&key(1)).is_some());
+        // More than a quarter of the capacity is never kept.
+        cache.insert(key(6), Bytes::from(vec![6; 101]));
+        assert!(cache.get(&key(6)).is_none());
+        assert_eq!(cache.used(), 400);
+        // The same key replaces its copy and its size.
+        cache.insert(key(5), Bytes::from(vec![5; 10]));
+        assert_eq!(cache.used(), 310);
     }
 }

@@ -28,6 +28,7 @@ fn compile(pki: &Pki, options: TlsOptions, ocsp: Option<&Path>) -> TlsListener {
         listen: "127.0.0.1:0".parse().expect("address"),
         handshake_timeout: Duration::from_secs(5),
         http2: false,
+        http3: false,
         options,
         certificates: vec![certificate],
     })
@@ -278,6 +279,7 @@ fn client_auth_reports_an_unusable_ca_file() {
         listen: "127.0.0.1:0".parse().expect("address"),
         handshake_timeout: Duration::from_secs(5),
         http2: false,
+        http3: false,
         options: TlsOptions {
             client_ca: Some(empty),
             ..TlsOptions::default()
@@ -335,6 +337,7 @@ fn a_pem_file_is_not_accepted_as_an_ocsp_response() {
         listen: "127.0.0.1:0".parse().expect("address"),
         handshake_timeout: Duration::from_secs(5),
         http2: false,
+        http3: false,
         options: TlsOptions::default(),
         certificates: vec![certificate],
     })
@@ -409,6 +412,7 @@ fn an_oversized_file_is_not_accepted_as_an_ocsp_response() {
         listen: "127.0.0.1:0".parse().expect("address"),
         handshake_timeout: Duration::from_secs(5),
         http2: false,
+        http3: false,
         options: TlsOptions::default(),
         certificates: vec![certificate],
     })

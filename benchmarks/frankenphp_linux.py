@@ -5,16 +5,18 @@ Each cell runs both servers three times in the order H F F H H F, a fresh
 server per run, with the measurement method of linux_http.py (oha, CPU from
 /proc for the whole process tree, RSS at the end of the run). The FrankenPHP
 configuration and worker script are written to a temporary directory; the
-worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
-does.
+worker answers /hello, /json, /echo, /sse and /stream exactly as
+fixtures/php-worker/worker.php does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--laravel APP] [--respond-before-cleanup] [--compress] [--prefork]
-      [--fpm PATH] [GROUP ...]
+      [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
+      [--compress] [--prefork] [--fpm PATH] [GROUP ...]
 
-GROUP is static, worker, classic, compress, laravel, rows or all (the
+GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
-one run takes several minutes). The compress group serves a 32 KiB HTML page
+one run takes several minutes). The stream group sends responses of unknown
+length piece by piece: Hamster's worker with STREAM frames, FrankenPHP's with
+echo and flush(). The compress group serves a 32 KiB HTML page
 (the start of doc/CONFIGURATION.md) compressed at request time: Hamster with
 `compress = ["zstd", "br", "gzip"]`, FrankenPHP with `encode zstd br gzip`,
 both asked with Chrome's `Accept-Encoding: gzip, deflate, br, zstd`, so both
@@ -39,6 +41,23 @@ The rows group runs laravel_rows.py on the application first and measures
 GET /rows: one million database rows rendered by Blade into one 140 MB page,
 with no pagination. Use a FrankenPHP whose PHP matches php/8.5/php so both
 servers run the same PHP. Build release first. Ports 8080 and 9101 must be free.
+
+--roadrunner names a RoadRunner `rr` binary (the official release archive) and
+adds it as a third arm wherever it can serve the same thing: the static,
+worker and compress groups. Its workers run benchmarks/roadrunner/worker.php
+with the PHP Hamster's workers use (--php), through spiral/roadrunner-http's
+HttpWorker; run `composer install` in benchmarks/roadrunner first. RoadRunner
+serves a directory request to PHP, so its static cells ask for /index.html,
+the file the other two serve for /. Its compress cells use the `compression`
+middleware of RoadRunner 3.5 or later in front of `static`. RoadRunner runs no
+per-request CGI scripts (it accepts FastCGI but does not call it), so the
+classic group has no RoadRunner arm; the laravel and rows groups have none
+either, since they would need an Octane application built for RoadRunner.
+With three arms each cell runs H F R R F H H F R.
+RoadRunner sends each request's context to PHP as protobuf. Without the C
+extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
+2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
+RoadRunner's workers only, and its rows record it.
 """
 import argparse
 import json
@@ -82,6 +101,24 @@ $handler = static function () use (&$requestCount): void {
             header('X-Repeat: one');
             header('X-Repeat: two', false);
             echo file_get_contents('php://input');
+            break;
+        case '/sse':
+        case '/stream':
+            // The streamed routes: ?chunks=N pieces, each flushed as written;
+            // /sse as events after an opening comment, /stream as ?bytes=N.
+            $sse = $path === '/sse';
+            header($sse ? 'Content-Type: text/event-stream' : 'Content-Type: text/plain; charset=utf-8');
+            header('Cache-Control: no-cache');
+            if ($sse) {
+                echo ": open\n\n";
+                flush();
+            }
+            $bytes = (int) ($query['bytes'] ?? 0);
+            $piece = $bytes > 0 ? substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes) : '';
+            for ($index = 0, $chunks = (int) ($query['chunks'] ?? 3); $index < $chunks; $index++) {
+                echo $bytes > 0 ? $piece : ($sse ? "data: event {$index}\n\n" : "chunk {$index}\n");
+                flush();
+            }
             break;
         default:
             header('Content-Type: text/plain; charset=utf-8');
@@ -175,6 +212,38 @@ def frankenphp_configs(directory, laravel, compress):
             "\t\t\tresolve_root_symlink\n\t\t}\n\t}\n")
     return {name: write(os.path.join(directory, f"{name}.Caddyfile"), text)
             for name, text in paths.items()}
+
+
+ROADRUNNER_DIR = f"{REPO}/benchmarks/roadrunner"
+
+
+def roadrunner_configs(directory, php, protobuf=None):
+    """RoadRunner .rr.yaml files for the cells it can serve, by config name."""
+    extension = f"-d extension={protobuf} " if protobuf else ""
+
+    def rr(workers, http=""):
+        return (f'version: "3"\nserver:\n  command: "{php} {extension}{ROADRUNNER_DIR}/worker.php"\n'
+                f'http:\n  address: 127.0.0.1:8080\n{http}'
+                f'  pool:\n    num_workers: {workers}\n'
+                'logs:\n  mode: production\n  level: error\n')
+    static = '  static:\n    dir: "{}"\n    forbid: [".php"]\n'
+    texts = {
+        "static": rr(1, '  middleware: ["static"]\n' + static.format(f"{REPO}/public")),
+        "compress_static": rr(1, '  middleware: ["compression", "static"]\n'
+                              + static.format(os.path.join(directory, "text"))),
+        "worker_w1": rr(1),
+        "worker_w4": rr(4),
+    }
+    return {name: write(os.path.join(directory, f"rr_{name}.yaml"), text)
+            for name, text in texts.items()}
+
+
+# RoadRunner's config and request path for each cell it serves.
+ROADRUNNER_CELLS = {
+    "static": ("static", {"/": "/index.html"}),
+    "worker": (None, {}),
+    "compress": ("compress_static", {}),
+}
 
 
 def hamster_compress_config(directory):
@@ -278,6 +347,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("groups", nargs="*", default=["all"])
     parser.add_argument("--frankenphp", required=True)
+    parser.add_argument("--roadrunner")
+    parser.add_argument("--roadrunner-protobuf")
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--laravel")
     parser.add_argument("--respond-before-cleanup", action="store_true")
@@ -288,10 +359,13 @@ def main():
     parser.add_argument("--php", default=f"{REPO}/php/8.5/php")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
+    roadrunner = os.path.abspath(args.roadrunner) if args.roadrunner else None
+    if roadrunner and not os.path.isdir(os.path.join(ROADRUNNER_DIR, "vendor")):
+        parser.error(f"run `composer install` in {ROADRUNNER_DIR} first")
     laravel = os.path.abspath(args.laravel) if args.laravel else None
     groups = args.groups
     if "all" in groups:
-        groups = ["static", "worker", "classic", "compress"] + (["laravel"] if laravel else [])
+        groups = ["static", "worker", "stream", "classic", "compress"] + (["laravel"] if laravel else [])
     if ("laravel" in groups or "rows" in groups) and not laravel:
         parser.error("the laravel and rows groups need --laravel")
     if "rows" in groups:
@@ -308,6 +382,10 @@ def main():
             hamster_configs["fcgi"] = write(os.path.join(directory, "fcgi_fpm.toml"), text)
         text_root(directory)
         caddy = frankenphp_configs(directory, laravel, args.compress)
+        rr_protobuf = (os.path.abspath(args.roadrunner_protobuf)
+                       if args.roadrunner_protobuf else None)
+        rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php), rr_protobuf)
+                      if roadrunner else {})
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
         if laravel:
@@ -334,6 +412,9 @@ def main():
         def franken(name):
             return [frankenphp, "run", "--config", caddy[name]]
 
+        def road(name):
+            return [roadrunner, "serve", "-c", rr_configs[name], "-w", directory]
+
         # group, cell, Hamster config, FrankenPHP config, path, requests, concurrency,
         # status, method, body
         plan = [
@@ -345,6 +426,12 @@ def main():
              "POST", "hello world!"),
             ("worker", "worker hello W4 C4", "php_w4", "worker_w4", "/hello", 50000, 4, 200),
             ("worker", "worker hello W4 C32", "php_w4", "worker_w4", "/hello", 50000, 32, 200),
+            ("stream", "stream sse 20 events W4 C16", "php_w4", "worker_w4", "/sse?chunks=20",
+             20000, 16, 200),
+            ("stream", "stream sse 20 events W4 C64", "php_w4", "worker_w4", "/sse?chunks=20",
+             20000, 64, 200),
+            ("stream", "stream 1 MiB in 64 KiB pieces W4 C16", "php_w4", "worker_w4",
+             "/stream?chunks=16&bytes=65536", 3000, 16, 200),
             ("classic", "classic hello 4 C1", "fcgi", "classic", "/bench.php", 5000, 1, 200),
             ("classic", "classic json 4 C16", "fcgi", "classic", "/bench.php?workload=json",
              10000, 16, 200),
@@ -369,12 +456,18 @@ def main():
                 frankenphp_environment = laravel_environment if laravel_like else None
                 headers = ((ACCEPT,) if group == "compress"
                            or (laravel_like and args.compress) else ())
-                arms = {"hamster": (hamster(ham), None),
-                        "frankenphp": (franken(fr), frankenphp_environment)}
+                arms = {"hamster": (hamster(ham), None, path),
+                        "frankenphp": (franken(fr), frankenphp_environment, path)}
+                order = ("hamster", "frankenphp", "frankenphp", "hamster", "hamster", "frankenphp")
+                if roadrunner and group in ROADRUNNER_CELLS:
+                    rr_name, rr_paths = ROADRUNNER_CELLS[group]
+                    arms["roadrunner"] = (road(rr_name or fr), None, rr_paths.get(path, path))
+                    order = ("hamster", "frankenphp", "roadrunner", "roadrunner", "frankenphp",
+                             "hamster", "hamster", "frankenphp", "roadrunner")
                 rows = {arm: [] for arm in arms}
-                for arm in ("hamster", "frankenphp", "frankenphp", "hamster", "hamster", "frankenphp"):
-                    command, environment = arms[arm]
-                    rows[arm].append(measure(args.oha, command, environment, path, requests,
+                for arm in order:
+                    command, environment, arm_path = arms[arm]
+                    rows[arm].append(measure(args.oha, command, environment, arm_path, requests,
                                              concurrency,
                                              expected, method, body,
                                              group == "classic" and arm == "hamster", warmup,
@@ -393,6 +486,11 @@ def main():
                             extra["php"] = os.path.realpath(args.php)
                     if arm == "hamster" and group == "classic":
                         extra["backend"] = "php-fpm unix" if fpm else "php-cgi tcp"
+                    if arm == "roadrunner":
+                        extra["path"] = arms[arm][2]
+                        if group == "worker":
+                            extra["php"] = os.path.realpath(args.php)
+                            extra["ext_protobuf"] = rr_protobuf is not None
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)

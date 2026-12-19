@@ -34,7 +34,11 @@ are all exercised. Requests in flight on the killed origin may fail; the
 proxy client's non-200 responses and errors are counted apart, per cycle,
 together with whether that cycle killed the origin.
 
-  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full] [--proxy]
+With `--http3` the TLS listener also serves HTTP/3 (`server.tls.http3`) and a
+client (4 connections) runs on it over QUIC; `--oha` must then name an oha
+built with `--features http3`.
+
+  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full] [--proxy] [--http3]
 
 Build release first. Ports 8080, 8443 and 9090 must be free. Prints one JSON
 line per cycle and a summary line.
@@ -209,7 +213,7 @@ def proxy_counters():
     return counters
 
 
-def config(directory, cert, key, php, full=None, proxy=False):
+def config(directory, cert, key, php, full=None, proxy=False, http3=False):
     server_extra, locations_extra, static_extra = full or ("", "", "")
     if proxy:
         locations_extra += proxy_location()
@@ -223,6 +227,7 @@ listen = "127.0.0.1:9090"
 [server.tls]
 listen = "127.0.0.1:8443"
 http2 = true
+http3 = {"true" if http3 else "false"}
 
 [[server.tls.certificates]]
 cert = "{cert}"
@@ -266,7 +271,8 @@ def content_encodings():
     return answers
 
 
-def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=None):
+def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=None,
+        http3=False):
     command = [binary, "--no-tui", "--output-format", "json", "-z", f"{seconds}s",
                "-c", str(connections)]
     if encoding:
@@ -275,6 +281,8 @@ def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=N
         command.append("--insecure")
     if streams:
         command += ["--http2", "-p", str(streams)]
+    if http3:
+        command += ["--http-version", "3"]
     if not keepalive:
         command.append("--disable-keepalive")
     if url.startswith("http://"):
@@ -339,6 +347,8 @@ def main():
                         help="add a proxy location over two Hamster origins with a health "
                              "check, and kill and restart one origin now and then")
     parser.add_argument("--origin-restart-every", type=int, default=3)
+    parser.add_argument("--http3", action="store_true",
+                        help="serve HTTP/3 on the TLS listener and add an HTTP/3 client")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as directory:
@@ -353,7 +363,8 @@ def main():
             origin_root = origin_site(directory)
             for port in ORIGIN_PORTS:
                 origins[port] = start_origin(directory, args.bin, origin_root, port)
-        path = config(directory, cert, key, os.path.realpath(args.php), full, args.proxy)
+        path = config(directory, cert, key, os.path.realpath(args.php), full, args.proxy,
+                      args.http3)
         log = open(os.path.join(directory, "server.log"), "w")
         server = subprocess.Popen([args.bin, "--config", path], stdout=log, stderr=log)
         totals = dict(cycles=0, requests=0, non_200=0, errors=0, reloads=0)
@@ -382,6 +393,9 @@ def main():
                     "h2_static": oha(args.oha, "https://localhost:8443/", args.cycle, 2, 8),
                     "worker": oha(args.oha, "http://127.0.0.1:8080/hello", args.cycle, 8),
                 }
+                if args.http3:
+                    clients["h3_static"] = oha(args.oha, "https://localhost:8443/", args.cycle,
+                                               4, http3=True)
                 if args.full:
                     clients["fpm"] = oha(args.oha, "http://127.0.0.1:8080/fpm/", args.cycle, 4)
                 kill_origin = args.proxy and cycle % args.origin_restart_every == 0
