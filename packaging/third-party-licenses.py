@@ -30,6 +30,14 @@ SAME_REPOSITORY_LICENSE = {
     "alloc-stdlib": "alloc-no-stdlib",
 }
 
+# Crates that carry their license grant and copyright in a file whose name
+# does not start with one of LICENSE_PREFIXES.
+OWN_LICENSE_FILE = {
+    # r-efi (UEFI only, through getrandom 0.4 from quinn-proto): its AUTHORS
+    # file holds the copyright lines and the MIT, Apache-2.0 and LGPL grants.
+    "r-efi": "AUTHORS",
+}
+
 
 def lock_hash():
     with open(os.path.join(REPO, "Cargo.lock"), "rb") as f:
@@ -90,6 +98,11 @@ def render(packages_by_id, linked):
         label = f'{package["name"]} {package["version"]}'
         files = license_files(package)
         note = ""
+        if not files and package["name"] in OWN_LICENSE_FILE:
+            name = OWN_LICENSE_FILE[package["name"]]
+            path = os.path.join(os.path.dirname(package["manifest_path"]), name)
+            if os.path.isfile(path):
+                files = [(name, path)]
         if not files and package["name"] in SAME_REPOSITORY_LICENSE:
             source = by_name[SAME_REPOSITORY_LICENSE[package["name"]]]
             files = license_files(source)
