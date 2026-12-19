@@ -190,6 +190,59 @@ pub(crate) struct ResolvedFile {
     /// Set when the location's [`StaticIo`] runs inline: an opened handle is
     /// then streamed by reads on the connection's thread as well.
     pub(crate) inline: bool,
+    /// Which version of the file's content this is, when a cache keyed on it
+    /// may hold a transformed copy (the compression cache). A whole-file `GET`
+    /// response then carries it as an extension.
+    pub(crate) version: Option<FileVersion>,
+}
+
+/// One version of one file's content, as the opened handle's metadata names
+/// it, for caches of transformed copies (doc/COMPRESSION.md, "Cache").
+///
+/// It is the device and inode, which name the file, with its status change
+/// time and length. Writing the file, truncating it or renaming another file
+/// over its name changes the change time or the inode, and no program can set
+/// the change time back, unlike the modification time that archives, `touch`
+/// and reproducible builds set. Unix only: Windows exposes no change time
+/// through the standard library, and its last-write time can be set back, so
+/// there a file has no version and nothing is cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileVersion {
+    device: u64,
+    inode: u64,
+    changed: i64,
+    changed_nanos: i64,
+    length: u64,
+}
+
+impl FileVersion {
+    #[cfg(unix)]
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed: metadata.ctime(),
+            changed_nanos: metadata.ctime_nsec(),
+            length: metadata.len(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn of(_metadata: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+    /// A version told apart by `inode` alone, for tests.
+    #[cfg(test)]
+    pub(crate) const fn for_test(inode: u64) -> Self {
+        Self {
+            device: 0,
+            inode,
+            changed: 0,
+            changed_nanos: 0,
+            length: 0,
+        }
+    }
 }
 
 /// A precompressed sidecar found next to the requested file, not yet served:
@@ -212,6 +265,7 @@ pub async fn serve(
     access: &AccessPolicy,
     inline: bool,
     precompressed: Precompressed,
+    versioned: bool,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
@@ -230,6 +284,7 @@ pub async fn serve(
         access,
         inline,
         precompressed,
+        versioned,
     )
     .await)
 }
@@ -237,6 +292,7 @@ pub async fn serve(
 /// GET and HEAD share one resolution, so they reach the same containment
 /// decision for the same object. HEAD drops the validated handle after its
 /// metadata has produced the headers; GET streams that same handle.
+#[allow(clippy::too_many_arguments)]
 async fn respond(
     method: &Method,
     headers: &HeaderMap,
@@ -245,6 +301,7 @@ async fn respond(
     access: &AccessPolicy,
     inline: bool,
     precompressed: Precompressed,
+    versioned: bool,
 ) -> Response<ResponseBody> {
     // Only a plain GET takes the read-it-whole fast path: a conditional or
     // ranged request may need none of the file, or only part of it.
@@ -257,7 +314,12 @@ async fn respond(
         Ok((_, Some(sidecar))) if !denied(&sidecar.path) => {
             opened_response(method, headers, sidecar.file, vary)
         }
-        Ok((file, _)) => opened_response(method, headers, file, vary),
+        Ok((mut file, _)) => {
+            if !versioned {
+                file.version = None;
+            }
+            opened_response(method, headers, file, vary)
+        }
         Err(error) => error_response(error),
     }
 }
@@ -320,6 +382,12 @@ fn representation_response(
             let mut response = file_response(&file.path, body, file.length);
             insert_validators(&mut response, &validators);
             insert_encoding(&mut response, file.encoding);
+            if method == Method::GET
+                && file.encoding.is_none()
+                && let Some(version) = file.version
+            {
+                response.extensions_mut().insert(version);
+            }
             return response;
         }
         RangeDecision::Unsatisfiable => {
@@ -452,8 +520,9 @@ fn open_and_read(
 ) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let (path, file, metadata) = open_contained(document_root, relative)?;
     let sidecar = find_sidecar(document_root, &path, candidates, read_small)?;
+    let version = FileVersion::of(&metadata);
     // The requested file is only read when it is the one likely served.
-    let file = loaded(
+    let mut file = loaded(
         path,
         file,
         metadata.len(),
@@ -461,6 +530,7 @@ fn open_and_read(
         None,
         read_small && sidecar.is_none(),
     )?;
+    file.version = version;
     Ok((file, sidecar))
 }
 
@@ -520,6 +590,7 @@ fn loaded(
             modified,
             encoding,
             inline: false,
+            version: None,
         });
     }
     Ok(ResolvedFile {
@@ -529,6 +600,7 @@ fn loaded(
         modified,
         encoding,
         inline: false,
+        version: None,
     })
 }
 

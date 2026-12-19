@@ -128,6 +128,7 @@ off unless configured:
 ```toml
 compress = ["zstd", "br", "gzip"]   # server's order of preference
 compress_min_length = 512            # optional; smaller known-length bodies go as is
+compress_cache = 8388608             # optional, static only; 0 keeps no copies
 ```
 
 Only textual media types are compressed, never a response that already has a
@@ -137,6 +138,13 @@ weak `ETag` and no `Accept-Ranges`. The rules, the levels, the cost and the
 BREACH caveat are in `doc/COMPRESSION.md`. Unknown or repeated encodings, an
 empty list, `compress_min_length` without `compress`, and `compress` on
 `not_found` are configuration errors.
+
+A `static` location with `compress` keeps the compressed copy of each file it
+serves whole, up to `compress_cache` bytes of copies (default 8 MiB, at most
+1 GiB, 0 for none), and sends it again until the file changes. Files over
+1 MiB are compressed as they stream, every time. The cache works on Unix only;
+`doc/COMPRESSION.md`, "Cache", says why and how a change is noticed.
+`compress_cache` without `compress`, or on any other handler, is an error.
 
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:

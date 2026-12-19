@@ -353,6 +353,7 @@ struct RawLocation {
     precompressed: Option<Vec<String>>,
     compress: Option<Vec<String>>,
     compress_min_length: Option<u64>,
+    compress_cache: Option<u64>,
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
@@ -1043,6 +1044,7 @@ fn builtin_raw_config() -> RawConfig {
                     precompressed: None,
                     compress: None,
                     compress_min_length: None,
+                    compress_cache: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -1057,6 +1059,7 @@ fn builtin_raw_config() -> RawConfig {
                     precompressed: None,
                     compress: None,
                     compress_min_length: None,
+                    compress_cache: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -1196,6 +1199,8 @@ struct ValidatedLocation {
     path: String,
     handler: ValidatedHandler,
     compression: Option<Compression>,
+    /// `compress_cache` in bytes, for a static location that compresses.
+    compress_cache: u64,
     headers: Option<crate::handler::LocationHeaders>,
 }
 
@@ -1505,6 +1510,12 @@ pub(crate) fn validate_raw(
                 &location.handler,
                 location.compress.as_deref(),
                 location.compress_min_length,
+            )?;
+            let compress_cache = validate_compress_cache(
+                &context,
+                &location.handler,
+                compression.is_some(),
+                location.compress_cache,
             )?;
             let handler = match location.handler.as_str() {
                 "redirect" => {
@@ -1879,6 +1890,7 @@ pub(crate) fn validate_raw(
                 path,
                 handler,
                 compression,
+                compress_cache,
                 headers,
             });
         }
@@ -2764,7 +2776,9 @@ pub(crate) fn compile_validated_from(
                 }
             };
             let handler = match location.compression {
-                Some(compression) => Handler::compressed(handler, compression),
+                Some(compression) => {
+                    Handler::compressed_with_cache(handler, compression, location.compress_cache)
+                }
                 None => handler,
             };
             let handler = match location.headers {
@@ -3275,6 +3289,41 @@ fn validate_compress(
     )
     .map(Some)
     .ok_or_else(|| ConfigError::Validation(format!("{context}.compress lists an encoding twice")))
+}
+
+/// `compress_cache`: bytes of compressed copies a static location with
+/// `compress` keeps (doc/COMPRESSION.md, "Cache"). Absent: the default there;
+/// 0: none. Refused without `compress` and on any other handler.
+fn validate_compress_cache(
+    context: &str,
+    handler: &str,
+    compresses: bool,
+    value: Option<u64>,
+) -> Result<u64, ConfigError> {
+    let Some(value) = value else {
+        return Ok(if compresses && handler == "static" {
+            compression::DEFAULT_CACHE_BYTES
+        } else {
+            0
+        });
+    };
+    if !compresses {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache needs {context}.compress"
+        )));
+    }
+    if handler != "static" {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache is only for handler \"static\": other responses are not files with a version to key on"
+        )));
+    }
+    if value > compression::MAX_CACHE_BYTES {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache must be at most {} bytes",
+            compression::MAX_CACHE_BYTES
+        )));
+    }
+    Ok(value)
 }
 
 /// `precompressed = ["br", "zstd", "gzip"]`: the sidecar suffixes a static
@@ -4249,6 +4298,60 @@ listen = \"127.0.0.1:8080\"{hosts}"
         assert!(matches!(
             compile_str(not_found, Path::new("unused")),
             Err(ConfigError::Validation(message)) if message.contains("compress is not valid for handler \"not_found\"")
+        ));
+    }
+
+    #[test]
+    fn compress_cache_defaults_on_for_static_compression_and_is_bounded() {
+        let current = env::current_dir().unwrap();
+        let with = |extra: &str| {
+            minimal(&current).replace(
+                "handler = \"static\"",
+                &format!("handler = \"static\"\n{extra}"),
+            )
+        };
+        let cached = |source: &str| {
+            let runtime = compile_str(source, Path::new("unused")).unwrap();
+            let router = runtime.router_arc();
+            match router.route(&localhost(), "/").unwrap() {
+                Handler::Compressed { cache, inner, .. } => {
+                    let versioned = matches!(
+                        **inner,
+                        Handler::Static {
+                            versioned: true,
+                            ..
+                        }
+                    );
+                    assert_eq!(cache.is_some(), versioned, "{source}");
+                    cache.is_some()
+                }
+                other => panic!("not compressed: {:?}", other.kind()),
+            }
+        };
+        assert!(cached(&with("compress = [\"gzip\"]")), "on by default");
+        assert!(cached(&with(
+            "compress = [\"gzip\"]\ncompress_cache = 1024"
+        )));
+        assert!(!cached(&with("compress = [\"gzip\"]\ncompress_cache = 0")));
+        for (extra, error) in [
+            ("compress_cache = 1024", "compress_cache needs"),
+            (
+                "compress = [\"gzip\"]\ncompress_cache = 1073741825",
+                "compress_cache must be at most 1073741824 bytes",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    compile_str(&with(extra), Path::new("unused")),
+                    Err(ConfigError::Validation(ref message)) if message.contains(error)
+                ),
+                "{extra}"
+            );
+        }
+        let proxy = "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"proxy\"\ncompress = [\"gzip\"]\ncompress_cache = 1024\n[hosts.locations.proxy]\nupstream = \"http://127.0.0.1:9\"\n";
+        assert!(matches!(
+            compile_str(proxy, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("compress_cache is only for handler \"static\"")
         ));
     }
 

@@ -1164,6 +1164,7 @@ async fn serve_target(
                     modified,
                     encoding: None,
                     inline: false,
+                    version: None,
                 },
             )
         }

@@ -203,6 +203,7 @@ impl Sendfile {
             modified,
             encoding: None,
             inline: self.inline,
+            version: None,
         })
     }
 
