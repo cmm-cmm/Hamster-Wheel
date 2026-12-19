@@ -29,6 +29,17 @@ const HAMSTER_PART_BYTES = HAMSTER_MAX_FRAME - 1;
 const HAMSTER_ZYGOTE_READY = 10;
 const HAMSTER_FORK = 11;
 const HAMSTER_FORKED = 12;
+// Only when the server set HAMSTER_BODY_FD (Linux): a RESPONSE, or a
+// RESPONSE_BEFORE_CLEANUP, whose fields end at the body length; the body is
+// written at the start of that descriptor, an in-memory file the server
+// reads it back from. hamster_write_frame() sends a HamsterLargeResponse
+// this way by itself.
+const HAMSTER_RESPONSE_SHARED = 17;
+const HAMSTER_RESPONSE_SHARED_BEFORE_CLEANUP = 18;
+/** Bodies of this size, up to HAMSTER_SHARED_BODY_MAX, use the shared body file. */
+const HAMSTER_SHARED_BODY_MIN = 64 * 1024;
+/** The server reads a shared body in one call, so it stays short: 2 MiB. */
+const HAMSTER_SHARED_BODY_MAX = 2 * 1024 * 1024;
 
 /** @return resource */
 function hamster_open_worker_stdin()
@@ -160,6 +171,13 @@ final class HamsterLargeResponse
 function hamster_write_frame($stream, string|HamsterLargeResponse $payload): void
 {
     if ($payload instanceof HamsterLargeResponse) {
+        if (hamster_write_shared($stream, $payload)) {
+            return;
+        }
+        if ($payload->length() <= HAMSTER_MAX_FRAME) {
+            hamster_write_frame($stream, "{$payload->head}{$payload->body}");
+            return;
+        }
         hamster_write_parts($stream, $payload);
         return;
     }
@@ -476,9 +494,13 @@ function hamster_encode_response_frame(array $response): string|HamsterLargeResp
 {
     $head = hamster_encode_response_head($response);
     $body = $response['body'] ?? '';
-    if (strlen($head) + strlen($body) <= HAMSTER_MAX_FRAME) {
+    $fits = strlen($head) + strlen($body) <= HAMSTER_MAX_FRAME;
+    $shareable = strlen($body) >= HAMSTER_SHARED_BODY_MIN && strlen($body) <= HAMSTER_SHARED_BODY_MAX;
+    if ($fits && (! $shareable || hamster_shared_body_file() === null)) {
         return "{$head}{$body}";
     }
+    // Kept apart: hamster_write_frame() sends it through the shared body
+    // file, or as one frame, or in parts.
     return new HamsterLargeResponse($head, $body);
 }
 
@@ -500,6 +522,64 @@ function hamster_encode_response_head(array $response): string
         $payload .= pack('n', strlen($name)) . $name . pack('N', strlen($value)) . $value;
     }
     return $payload . pack('N', strlen($response['body'] ?? ''));
+}
+
+/**
+ * Sends $response with its body through the shared body file, when the
+ * server gave one and the body is between HAMSTER_SHARED_BODY_MIN and
+ * HAMSTER_SHARED_BODY_MAX; returns false, having sent nothing, otherwise. The body is written
+ * into pages the file already holds, a memory copy, where a pipe or socket
+ * allocates kernel buffers for every write.
+ */
+function hamster_write_shared($stream, HamsterLargeResponse $response): bool
+{
+    $length = strlen($response->body);
+    if ($length < HAMSTER_SHARED_BODY_MIN || $length > HAMSTER_SHARED_BODY_MAX) {
+        return false;
+    }
+    $kind = match (ord($response->head[0])) {
+        HAMSTER_RESPONSE => HAMSTER_RESPONSE_SHARED,
+        HAMSTER_RESPONSE_BEFORE_CLEANUP => HAMSTER_RESPONSE_SHARED_BEFORE_CLEANUP,
+        default => null,
+    };
+    $file = $kind === null ? null : hamster_shared_body_file();
+    if ($file === null) {
+        return false;
+    }
+    if (fseek($file, 0) !== 0) {
+        throw new RuntimeException('cannot seek the shared body file');
+    }
+    $written = fwrite($file, $response->body);
+    $offset = 0;
+    while (true) {
+        if ($written === false || $written === 0) {
+            throw new RuntimeException('shared body write failed');
+        }
+        $offset += $written;
+        if ($offset >= $length) {
+            break;
+        }
+        $written = fwrite($file, substr($response->body, $offset));
+    }
+    $head = $response->head;
+    $head[0] = chr($kind);
+    hamster_write_frame($stream, $head);
+    return true;
+}
+
+/** @return resource|null The shared body file, opened once. */
+function hamster_shared_body_file()
+{
+    static $file = false;
+    if ($file === false) {
+        $file = null;
+        $fd = getenv('HAMSTER_BODY_FD');
+        if (is_string($fd) && ctype_digit($fd)) {
+            $opened = @fopen("php://fd/{$fd}", 'r+b');
+            $file = $opened === false ? null : $opened;
+        }
+    }
+    return $file;
 }
 
 function hamster_respond_before_cleanup(): bool

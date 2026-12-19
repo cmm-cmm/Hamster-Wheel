@@ -5179,3 +5179,62 @@ async fn without_sendfile_root_the_header_passes_through() {
     );
     server.stop().await;
 }
+
+/// On Linux a large body goes through the worker's shared body file
+/// (RESPONSE_SHARED): every size around its bounds arrives exactly, before
+/// cleanup too, and the worker is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn bodies_through_the_shared_body_file_arrive_exactly() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    let shared = server.request(&close_request("/shared-body")).await;
+    assert_eq!(split_response(&shared).1, b"yes");
+    let pattern = b"0123456789abcdef";
+    for (path, bytes) in [
+        ("/big", 65_535),
+        ("/big", 65_536),
+        ("/big", 2_097_152),
+        ("/big", 2_097_153),
+        ("/big", 8_000_000),
+        ("/big", 100_000),
+        ("/early-big", 2_000_000),
+        ("/big", 9_000_000),
+        ("/big", 70_000),
+    ] {
+        let response = server
+            .request(&close_request(&format!("{path}?bytes={bytes}")))
+            .await;
+        let (head, body) = split_response(&response);
+        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+        assert!(
+            head.starts_with("http/1.1 200 ok\r\n"),
+            "{path} {bytes}: {head}"
+        );
+        assert!(
+            head.contains(&format!("content-length: {bytes}\r\n")),
+            "{head}"
+        );
+        assert_eq!(body.len(), bytes, "{path} {bytes}");
+        assert!(
+            body.iter()
+                .enumerate()
+                .all(|(index, byte)| *byte == pattern[index % 16]),
+            "{path} {bytes}: a stale or torn body"
+        );
+    }
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}

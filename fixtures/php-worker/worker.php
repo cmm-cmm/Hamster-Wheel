@@ -174,6 +174,9 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         case '/delay':
             $response['body'] = 'delayed';
             break;
+        case '/shared-body':
+            $response['body'] = hamster_shared_body_file() === null ? 'no' : 'yes';
+            break;
         case '/exit-after-response':
             $response['body'] = 'exiting';
             break;
@@ -200,7 +203,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     // the finished cleanup in requestCount so /state can prove ordering.
     $early = str_starts_with($request['path'], '/early') && $request['path'] !== '/early-mode';
     if ($early && hamster_respond_before_cleanup()) {
-        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response($response)));
+        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response_frame($response)));
         usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
         if ($request['path'] === '/early-then-exit') {
             exit(43);
@@ -214,7 +217,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
     }
 
-    hamster_write_frame($stdout, hamster_encode_response($response));
+    hamster_write_frame($stdout, hamster_encode_response_frame($response));
     if ($request['path'] === '/exit-after-response') {
         exit(0);
     }

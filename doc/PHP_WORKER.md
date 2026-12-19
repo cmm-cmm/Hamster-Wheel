@@ -471,6 +471,10 @@ Message kinds are:
 - `FORK (11)`: socket path (`u16 + bytes`). Asks the prefork parent to fork one
   worker that connects to that Unix socket.
 - `FORKED (12)`: worker PID `u32`, or `0` when the fork failed.
+- `RESPONSE_SHARED (17)` and `RESPONSE_SHARED_BEFORE_CLEANUP (18)`: the
+  fields of `RESPONSE` up to and including the body length, with no body
+  bytes; the body is that many bytes at the start of the worker's shared body
+  file (see "Shared body file").
 
 ### Responses larger than a frame
 
@@ -508,6 +512,34 @@ complete-looking response, and the generation is retired. With
 before. A response that fits in one frame is read and sent whole, its body a
 view into the frame. The version stays 3: only a worker sends
 the new kinds, and a worker that never sends them is unchanged.
+
+### Shared body file (Linux)
+
+A spawned worker on Linux gets an anonymous in-memory file (`memfd_create`)
+as descriptor 3, and `HAMSTER_BODY_FD=3` in its environment. A body from 64
+KiB to 2 MiB can be written there, from offset 0, and announced with
+`RESPONSE_SHARED` (or `RESPONSE_SHARED_BEFORE_CLEANUP`), a response head
+without its body bytes. Hamster reads the body back with `pread` before the
+worker's next request. The worker writes into pages the file already holds,
+which costs a memory copy; through a pipe or socket every write allocates
+kernel buffers. On the benchmark host a 1 MiB response went from 3,017 to
+3,633 RPS against the socket alone, with 20% less CPU (doc/BENCHMARKS.md,
+2026-12-19).
+
+`hamster_write_frame()` does this by itself for a `HamsterLargeResponse`,
+which `hamster_encode_response_frame()` now returns for a body in that range
+when the file is there, so the bundled adapters and any worker that uses the
+frame encoder change nothing. A worker that never opens descriptor 3 sends
+bodies in frames as before.
+
+Limits: the server reads a shared body in one call on the connection's
+thread, so a `RESPONSE_SHARED` may declare at most 2 MiB (and never more than
+`max_response_size`); larger bodies keep using frames or parts. After a body
+over 1 MiB the file is cut back to 1 MiB, so a worker keeps at most 1 MiB of
+it between responses, counted in its shared memory. A file shorter than the
+declared length fails the request with `502` and retires the generation, as
+any protocol error. Prefork workers, Windows and a file the kernel refuses
+(no `memfd_create`) use frames. The version stays 3.
 
 ### Responding before cleanup (opt-in)
 

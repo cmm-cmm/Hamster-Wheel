@@ -39,6 +39,16 @@ const ZYGOTE_READY: u8 = 10;
 const FORK: u8 = 11;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const FORKED: u8 = 12;
+/// A RESPONSE whose body is not in the frame: its fields end at the body
+/// length, and the body is that many bytes at the start of the worker's
+/// shared body file (Linux; see `php_worker::shared_body`).
+const RESPONSE_SHARED: u8 = 17;
+/// RESPONSE_SHARED sent before cleanup, as RESPONSE_BEFORE_CLEANUP.
+const RESPONSE_SHARED_BEFORE_CLEANUP: u8 = 18;
+/// The largest body a RESPONSE_SHARED may declare. Hamster reads it in one
+/// call on the connection's thread, about 0.2 ms at this size; larger
+/// bodies come in frames.
+pub(crate) const SHARED_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
@@ -337,6 +347,15 @@ const HEAD_CHUNK: usize = 64 * 1024;
 pub(crate) enum ResponseStart {
     /// A response that fitted in one frame, read and decoded whole.
     Whole(WorkerResponse, ResponseCommit),
+    /// A RESPONSE_SHARED: the head, with an empty body, and the length of
+    /// the body waiting in the worker's shared body file. Only a Linux
+    /// worker has the file; elsewhere it is refused as a protocol error.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Shared {
+        head: WorkerResponse,
+        commit: ResponseCommit,
+        length: usize,
+    },
     /// A response sent in parts: its head, with an empty body, the first
     /// bytes of the body, and the rest still in the pipe behind `rest`.
     Parts {
@@ -364,6 +383,34 @@ where
     R: AsyncRead + Unpin,
 {
     let (kind, rest) = read_frame_start(reader).await?;
+    if kind == RESPONSE_SHARED || kind == RESPONSE_SHARED_BEFORE_CLEANUP {
+        let mut payload = Vec::with_capacity(rest + 1);
+        payload.push(kind);
+        read_appending(reader, &mut payload, rest).await?;
+        let mut decoder = Decoder::new(&payload);
+        let commit = if allow_before_cleanup && kind == RESPONSE_SHARED_BEFORE_CLEANUP {
+            decoder.expect_kind(
+                RESPONSE_SHARED_BEFORE_CLEANUP,
+                "RESPONSE_SHARED_BEFORE_CLEANUP",
+            )?;
+            ResponseCommit::CleanupPending
+        } else {
+            decoder.expect_kind(RESPONSE_SHARED, "RESPONSE_SHARED")?;
+            ResponseCommit::Complete
+        };
+        let (head, length) = decode_response_head(&mut decoder)?;
+        decoder.finish()?;
+        let limit = limit.min(SHARED_BODY_LIMIT);
+        if length > limit {
+            return Err(ProtocolError::MessageTooLarge { length, limit });
+        }
+        let payload = Bytes::from(payload);
+        return Ok(ResponseStart::Shared {
+            head: head.with_body(&payload, Bytes::new()),
+            commit,
+            length,
+        });
+    }
     if kind != PART && kind != LAST_PART {
         let mut payload = Vec::with_capacity(rest + 1);
         payload.push(kind);
@@ -1203,7 +1250,50 @@ mod tests {
                     body,
                 })
             }
+            ResponseStart::Shared { .. } => {
+                Err(ProtocolError::Invalid("unexpected shared body".to_owned()))
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn a_shared_response_is_its_head_and_the_length_of_its_body() {
+        let mut payload = large_response(3, 0);
+        payload.truncate(payload.len() - 4);
+        payload.extend_from_slice(&200_000_u32.to_be_bytes());
+        payload[0] = RESPONSE_SHARED;
+        let wire = framed(payload[0], &payload[1..]);
+        let ResponseStart::Shared {
+            head,
+            commit,
+            length,
+        } = read_response(&mut &wire[..], 1 << 20, false).await.unwrap()
+        else {
+            panic!("RESPONSE_SHARED is a shared response");
+        };
+        assert_eq!((head.request_id, head.status, length), (3, 200, 200_000));
+        assert!(head.body.is_empty());
+        assert_eq!(commit, ResponseCommit::Complete);
+        assert!(matches!(
+            read_response(&mut &wire[..], 100_000, false).await,
+            Err(ProtocolError::MessageTooLarge { .. })
+        ));
+
+        payload[0] = RESPONSE_SHARED_BEFORE_CLEANUP;
+        let wire = framed(payload[0], &payload[1..]);
+        assert!(read_response(&mut &wire[..], 1 << 20, false).await.is_err());
+        let Ok(ResponseStart::Shared { commit, .. }) =
+            read_response(&mut &wire[..], 1 << 20, true).await
+        else {
+            panic!("allowed before cleanup");
+        };
+        assert_eq!(commit, ResponseCommit::CleanupPending);
+
+        // A body inside the frame is not a shared response.
+        let mut payload = large_response(3, 5);
+        payload[0] = RESPONSE_SHARED;
+        let wire = framed(payload[0], &payload[1..]);
+        assert!(read_response(&mut &wire[..], 1 << 20, false).await.is_err());
     }
 
     fn large_response(id: u64, body_len: usize) -> Vec<u8> {
