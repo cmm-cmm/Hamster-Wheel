@@ -459,6 +459,14 @@ Message kinds are:
 - `FORK (11)`: socket path (`u16 + bytes`). Asks the prefork parent to fork one
   worker that connects to that Unix socket.
 - `FORKED (12)`: worker PID `u32`, or `0` when the fork failed.
+- `STREAM_HEAD (13)`: the same fields as `RESPONSE`; its body is the first
+  bytes of a streamed body of unknown length (see "Streamed responses").
+- `STREAM_CHUNK (14)`: request ID `u64`, then the next bytes of that body
+  (the rest of the frame, no length field).
+- `STREAM_END (15)`: request ID `u64`. Ends the streamed body; the worker
+  sends it once it is ready for its next request.
+- `CANCEL (16)`, server to worker: request ID `u64`. Sent at most once during
+  a stream, when its client has gone.
 
 ### Responses larger than a frame
 
@@ -496,6 +504,58 @@ complete-looking response, and the generation is retired. With
 before. A response that fits in one frame is read and sent whole, its body a
 view into the frame. The version stays 3: only a worker sends
 the new kinds, and a worker that never sends them is unchanged.
+
+### Streamed responses
+
+A response whose length is not known when it starts, such as Server-Sent
+Events, token-by-token AI output or a large export written as it is read,
+goes as one `STREAM_HEAD`, any number of `STREAM_CHUNK` frames and one
+`STREAM_END`. Hamster sends the head to the client as soon as it has read
+it, with no `Content-Length`: chunked on HTTP/1.1, to the close on HTTP/1.0,
+DATA frames on HTTP/2. Each chunk goes to the client as it arrives, and a
+location with `compress` flushes the compressor after each one, so an event
+is never held back for the next. A worker that sets `Content-Length` or
+`Transfer-Encoding` itself is refused as before.
+
+`protocol.php` has the three calls:
+
+```php
+hamster_stream_start($stdout, $request['id'], 200, [['content-type', 'text/event-stream']]);
+foreach ($events as $event) {
+    if (!hamster_stream_write($stdin, $stdout, $request['id'], "data: {$event}\n\n")) {
+        break; // the client has gone
+    }
+}
+hamster_stream_end($stdout, $request['id']);
+```
+
+`hamster_stream_write()` splits a piece larger than a frame by itself.
+
+**Timeouts.** `php.request_timeout` applies to each frame instead of the
+whole response: a stream may run as long as its worker keeps writing (an SSE
+endpoint sends a comment line as a heartbeat), while one that writes nothing
+for that long is cut and its generation retired. The cut never looks
+complete: the chunked body has no last chunk, the HTTP/2 stream is reset.
+
+**Backpressure.** Between the worker task and the client sit at most 8
+chunks. A worker that writes faster than its client reads waits for it, so a
+stream that lasts for hours holds a few chunks, not all of them. A client
+that reads nothing for `request_timeout` counts as gone.
+
+**Cancellation.** When the client leaves, or stalls as above, Hamster sends
+`CANCEL` once and from then on reads and drops what the worker writes until
+`STREAM_END`, so the pipe stays in step and the worker keeps serving.
+`hamster_stream_write()` looks for `CANCEL` at most every 20 ms (a
+non-blocking `stream_select()` on stdin) and returns `false` once it has
+come; the script then stops producing and ends the stream. A `CANCEL` that
+arrives after the stream ended is skipped by `hamster_read_frame()`. On
+Windows a pipe cannot be polled, so there `hamster_stream_write()` always
+returns `true` and the worker learns nothing; Hamster still drops the rest.
+
+A worker that dies or sends a wrong frame inside a stream cuts the client's
+body short and retires its generation, as with a response in parts. The
+version stays 3: only a worker sends the stream kinds, and `CANCEL` comes only
+during a stream, which an older worker never starts.
 
 ### Responding before cleanup (opt-in)
 
@@ -763,9 +823,10 @@ task whose lifetime is independent of the HTTP request. See
 
 ### Other limitations
 
-Workers still use buffered messages, fixed timeout and size limits, and simple
-stderr diagnostics. There is no health polling, cancellation frame, streaming,
-or adaptive sizing. FastCGI remains separate later work.
+Workers use fixed timeout and size limits and simple stderr diagnostics.
+There is no health polling or adaptive sizing. Streaming exists for
+responses (see "Streamed responses"), not yet for request bodies: an upload
+reaches the worker whole, up to `max_request_body`.
 
 ### Laravel worker limitations (0.4)
 

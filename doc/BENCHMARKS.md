@@ -4726,3 +4726,46 @@ HTTP/1.1, oha `-n`:
   for hyper; that copied the request state once more (+665 instructions per
   request in `memcpy`) and C1 cells were 3.6–4.2% slower with ranges apart.
   The future is now returned as is.
+
+### 2026-12-19 — Streamed PHP responses against FrankenPHP (Linux)
+
+Asked for: streaming. A PHP worker can now send a response of unknown length
+piece by piece (`STREAM_HEAD`/`STREAM_CHUNK`/`STREAM_END`, doc/PHP_WORKER.md,
+"Streamed responses"). The `stream` group of `benchmarks/frankenphp_linux.py`
+compares it with FrankenPHP's worker writing the same pieces with `echo` and
+`flush()`.
+
+**Setup.** Same 4 vCPU host as the entries above, FrankenPHP 1.14.1, four
+workers each, order H F F H H F, a fresh server per run. `/sse?chunks=20` is
+an opening comment and 20 events of 16 bytes, each flushed;
+`/stream?chunks=16&bytes=65536` is 1 MiB in 16 flushed pieces. Raw rows:
+`benchmarks/results/frankenphp_linux_stream_20261219.jsonl`.
+
+| Cell | Hamster RPS (runs) | FrankenPHP RPS (runs) | H/F | p99 ms H / F | CPU µs per request H / F |
+|---|---|---|---:|---|---|
+| SSE 20 events W4 C16 | 22,406 / 24,235 / 25,492 | 12,413 / 12,441 / 12,690 | 1.95 | 1.09 / 3.70 | 108 / 200 |
+| SSE 20 events W4 C64 | 23,095 / 23,669 / 25,089 | 10,778 / 13,468 / 14,211 | 1.76 | 3.74 / 12.17 | 107 / 180 |
+| 1 MiB in 64 KiB pieces W4 C16 | 1,910 / 1,940 / 2,108 | 4,445 / 4,719 / 4,764 | 0.41 | 10.9 / 8.4 | 1,503 / 523 |
+
+- FACT: event streams run at 1.76-1.95x FrankenPHP, with a third of its p99
+  and about half its CPU per request; the ranges do not overlap.
+- FACT: a stream of large pieces runs at 0.41x. So does a large response that
+  is not streamed: `GET /big?bytes=1048576` on the same pool gave about 1,700
+  RPS at C16. The stream is not the cause.
+- FACT: per 1 MiB response, the server process spent about 720 µs of system
+  time and the PHP worker about 330 µs; FrankenPHP spent about 320 µs of
+  system time in all. FrankenPHP's PHP runs inside the server and writes to
+  the socket once; Hamster's worker writes the body into a pipe, the server
+  reads it out and then writes it to the socket.
+- FACT: on this host one GiB through a pipe with `dd` costs 0.77 s of system
+  time, about 750 µs per MiB for the writer and reader together. A small
+  Python copy loop of 64 KiB writes measured 1.5 GB/s through a default pipe,
+  2.4 GB/s through a 1 MiB pipe and 5.0 GB/s through a Unix socket pair, with
+  the reader spending 655, 432 and 167 µs of system time per MiB.
+- FACT: the same 1 MiB stream through a pool with `prefork = true`, whose
+  workers talk over a Unix socket, gave 2,621 RPS against 2,020 for the pipe
+  pool, with 620 against 850 µs of server system time.
+- INFERENCE: large bodies are bound by the copy between processes. Moving
+  workers from pipes to a Unix socket pair is the next I/O change to try;
+  it narrows the gap but does not close it, because the body still crosses
+  one more process boundary than in FrankenPHP.

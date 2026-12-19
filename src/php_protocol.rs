@@ -39,6 +39,16 @@ const ZYGOTE_READY: u8 = 10;
 const FORK: u8 = 11;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const FORKED: u8 = 12;
+/// A response whose body follows in STREAM_CHUNK frames of any number, ended
+/// by STREAM_END: the head, with any first bytes of the body, goes to the
+/// client at once and each chunk as it arrives (SSE, token streaming). Only
+/// a worker sends these, so the version stays 3.
+const STREAM_HEAD: u8 = 13;
+const STREAM_CHUNK: u8 = 14;
+const STREAM_END: u8 = 15;
+/// Server to worker, only during a streamed response: the client has gone,
+/// so the worker may stop producing. It still ends with STREAM_END.
+const CANCEL: u8 = 16;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
@@ -350,6 +360,9 @@ pub(crate) enum ResponseStart {
         body_length: usize,
         rest: PartReader,
     },
+    /// A STREAM_HEAD: the head, with an empty body, and the first bytes of
+    /// a body of unknown length whose chunks are still to come.
+    Stream { head: WorkerResponse, first: Bytes },
 }
 
 /// Reads a response. One that fits in one frame is read and decoded whole,
@@ -368,6 +381,20 @@ where
     R: AsyncRead + Unpin,
 {
     let (kind, rest) = read_frame_start(reader).await?;
+    if kind == STREAM_HEAD {
+        let mut payload = Vec::with_capacity(rest + 1);
+        payload.push(kind);
+        read_appending(reader, &mut payload, rest).await?;
+        let mut decoder = Decoder::new(&payload);
+        decoder.expect_kind(STREAM_HEAD, "STREAM_HEAD")?;
+        let (head, body) = decode_response_fields(decoder)?;
+        let payload = Bytes::from(payload);
+        let first = payload.slice(body);
+        return Ok(ResponseStart::Stream {
+            head: head.with_body(&payload, Bytes::new()),
+            first,
+        });
+    }
     if kind != PART && kind != LAST_PART {
         let mut payload = Vec::with_capacity(rest + 1);
         payload.push(kind);
@@ -826,6 +853,55 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
     ))
 }
 
+/// What follows a STREAM_HEAD.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StreamFrame {
+    Chunk(Bytes),
+    End,
+}
+
+/// Reads the next frame of a streamed response for `request_id`: a
+/// STREAM_CHUNK, whose data is a view into the frame, or STREAM_END.
+/// Anything else, or another request's ID, is a protocol error.
+pub(crate) async fn read_stream_frame<R>(
+    reader: &mut R,
+    request_id: u64,
+) -> Result<StreamFrame, ProtocolError>
+where
+    R: AsyncRead + Unpin,
+{
+    let (kind, rest) = read_frame_start(reader).await?;
+    if kind != STREAM_CHUNK && kind != STREAM_END {
+        return Err(ProtocolError::Invalid(format!(
+            "expected STREAM_CHUNK or STREAM_END, received {kind}"
+        )));
+    }
+    let mut payload = Vec::with_capacity(rest + 1);
+    payload.push(kind);
+    read_appending(reader, &mut payload, rest).await?;
+    let mut decoder = Decoder::new(&payload);
+    decoder.position = 1;
+    let id = decoder.u64()?;
+    if id != request_id {
+        return Err(ProtocolError::Invalid(format!(
+            "stream frame for request {id} during request {request_id}"
+        )));
+    }
+    if kind == STREAM_END {
+        decoder.finish()?;
+        return Ok(StreamFrame::End);
+    }
+    let start = decoder.position;
+    Ok(StreamFrame::Chunk(Bytes::from(payload).slice(start..)))
+}
+
+pub(crate) fn encode_cancel(request_id: u64) -> [u8; 9] {
+    let mut frame = [0_u8; 9];
+    frame[0] = CANCEL;
+    frame[1..].copy_from_slice(&request_id.to_be_bytes());
+    frame
+}
+
 pub(crate) fn encode_shutdown() -> [u8; 1] {
     [SHUTDOWN]
 }
@@ -1208,7 +1284,60 @@ mod tests {
                     body,
                 })
             }
+            ResponseStart::Stream { .. } => {
+                Err(ProtocolError::Invalid("unexpected stream".to_owned()))
+            }
         }
+    }
+
+    fn stream_frame(kind: u8, id: u64, data: &[u8]) -> Vec<u8> {
+        let mut payload = id.to_be_bytes().to_vec();
+        payload.extend_from_slice(data);
+        framed(kind, &payload)
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_its_head_with_first_bytes_then_chunks_until_its_end() {
+        let mut head = large_response(6, 7);
+        head[0] = STREAM_HEAD;
+        let mut wire = framed(head[0], &head[1..]);
+        wire.extend(stream_frame(STREAM_CHUNK, 6, b"data: 1\n\n"));
+        wire.extend(stream_frame(STREAM_CHUNK, 6, b""));
+        wire.extend(stream_frame(STREAM_END, 6, b""));
+        let mut reader = &wire[..];
+
+        let ResponseStart::Stream { head, first } =
+            read_response(&mut reader, 1 << 20, false).await.unwrap()
+        else {
+            panic!("a STREAM_HEAD starts a stream");
+        };
+        assert_eq!((head.request_id, head.status), (6, 200));
+        assert!(head.body.is_empty());
+        assert_eq!(&first[..], &(0..7).map(|i| i as u8).collect::<Vec<_>>()[..]);
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::Chunk(Bytes::from_static(b"data: 1\n\n"))
+        );
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::Chunk(Bytes::new())
+        );
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::End
+        );
+        assert!(reader.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stream_frame_for_another_request_or_of_another_kind_is_an_error() {
+        let wire = stream_frame(STREAM_CHUNK, 7, b"x");
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        let wire = framed(RESPONSE, &large_response(6, 1)[1..]);
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        let wire = stream_frame(STREAM_END, 6, b"extra");
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        assert_eq!(encode_cancel(0x0102), [CANCEL, 0, 0, 0, 0, 0, 0, 1, 2]);
     }
 
     fn large_response(id: u64, body_len: usize) -> Vec<u8> {
