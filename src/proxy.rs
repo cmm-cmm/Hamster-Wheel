@@ -11,7 +11,7 @@
 //! Ownership of one exchange:
 //!
 //! ```text
-//! downstream Incoming -> RequestBody (progress deadline) -> SendRequest
+//! downstream ClientBody -> RequestBody (progress deadline) -> SendRequest
 //!                                                   upstream driver task
 //! upstream Incoming -> ProxyBody (progress deadline, owns Lease) -> downstream
 //! ```
@@ -61,6 +61,7 @@ use tokio::{
 
 use crate::{
     handler::{HandlerResponse, simple_response},
+    request_body::RequestBody as ClientBody,
     response_body::ResponseBody,
     server::error_chain_has_io_kind,
     transport::ConnectionInfo,
@@ -767,12 +768,12 @@ impl RequestProgress {
     }
 }
 
-/// The body Hamster sends upstream: the downstream `Incoming`, unchanged and
+/// The body Hamster sends upstream: the downstream `ClientBody`, unchanged and
 /// uncopied, behind a progress deadline for the downstream client.
 enum RequestBody {
     Empty,
     Stream {
-        inner: Incoming,
+        inner: ClientBody,
         deadline: ProgressDeadline,
         progress: Arc<RequestProgress>,
     },
@@ -982,7 +983,7 @@ enum HeadOutcome {
 /// Proxies one request. Returns a synthetic response only before commit.
 pub(crate) async fn serve(
     group: &Arc<UpstreamGroup>,
-    request: Request<Incoming>,
+    request: Request<ClientBody>,
     connection: ConnectionInfo,
 ) -> HandlerResponse {
     if request.method() == Method::CONNECT {
@@ -1083,7 +1084,7 @@ pub(crate) async fn serve(
 /// `Upgrade: websocket`. Anything else takes the ordinary path, where
 /// `Upgrade` is stripped. HTTP/2 connections carry no slot (RFC 8441 is not
 /// implemented), so they never qualify.
-fn websocket_request(request: &Request<Incoming>) -> Option<TunnelSlot> {
+fn websocket_request(request: &Request<ClientBody>) -> Option<TunnelSlot> {
     if request.version() != Version::HTTP_11
         || request.method() != Method::GET
         || !request.body().is_end_stream()
@@ -1116,7 +1117,7 @@ async fn serve_websocket<'a>(
     group: &'a UpstreamGroup,
     mut candidates: Candidates<'a>,
     mut upstream: &'a Arc<Upstream>,
-    mut request: Request<Incoming>,
+    mut request: Request<ClientBody>,
     connection: ConnectionInfo,
     slot: TunnelSlot,
 ) -> HandlerResponse {
@@ -1401,7 +1402,7 @@ type UpstreamRequest = (Request<RequestBody>, Option<Arc<RequestProgress>>);
 /// Builds the upstream request from the downstream one.
 fn rewrite_request(
     config: &ProxyConfig,
-    request: Request<Incoming>,
+    request: Request<ClientBody>,
     connection: ConnectionInfo,
 ) -> Result<UpstreamRequest, (StatusCode, &'static str)> {
     let (mut parts, body) = request.into_parts();

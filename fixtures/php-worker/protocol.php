@@ -333,6 +333,7 @@ function hamster_decode_request(string $payload): array
         1 => 'HTTP/1.0',
         2 => 'HTTP/1.1',
         3 => 'HTTP/2.0',
+        4 => 'HTTP/3.0',
         default => throw new RuntimeException("unsupported HTTP version {$httpVersionCode}"),
     };
     // The scheme of the client's connection, established by the Hamster

@@ -73,6 +73,8 @@ pub(crate) const MAX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// over TLS is only ever negotiated (RFC 9113 section 3.2).
 pub(crate) const HTTP_1_1: &[u8] = b"http/1.1";
 pub(crate) const H2: &[u8] = b"h2";
+/// HTTP/3's ALPN token. Only the QUIC listener offers it (RFC 9114 section 3.1).
+pub(crate) const H3: &[u8] = b"h3";
 
 /// A handshake failure is peer-controlled, so it is reported at a rate the
 /// peer cannot influence, exactly like the body budget's refusals.
@@ -304,6 +306,8 @@ pub(crate) struct TlsSource {
     pub(crate) handshake_timeout: Duration,
     /// Offer `h2` in ALPN, ahead of `http/1.1`.
     pub(crate) http2: bool,
+    /// Also serve HTTP/3 over QUIC on the same address, UDP.
+    pub(crate) http3: bool,
     pub(crate) options: TlsOptions,
     pub(crate) certificates: Vec<CertificateSource>,
 }
@@ -317,6 +321,10 @@ pub struct TlsListener {
     reload_gate: Arc<Mutex<()>>,
     handshake_timeout: Duration,
     http2: bool,
+    http3: bool,
+    /// The QUIC endpoint, once `bind_http3` has bound it. A certificate
+    /// reload hands it the new set.
+    quic: std::sync::OnceLock<QuicEndpoint>,
     options: TlsOptions,
     resumption: Arc<Resumption>,
     stats: HandshakeStats,
@@ -327,6 +335,8 @@ pub struct TlsListener {
 /// One generation of keys, SNI selection, Host scopes and rustls settings.
 struct CertificateSet {
     acceptor: TlsAcceptor,
+    /// The same keys and settings for QUIC: TLS 1.3 only, ALPN `h3`.
+    quic: Option<Arc<quinn::crypto::rustls::QuicServerConfig>>,
     resolver: Arc<CertificateResolver>,
     reports: Arc<[CertificateReport]>,
 }
@@ -352,6 +362,7 @@ impl fmt::Debug for TlsListener {
             .field("address", &self.address)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("http2", &self.http2)
+            .field("http3", &self.http3)
             .field("certificates", &self.certificates().len())
             .finish_non_exhaustive()
     }
@@ -369,7 +380,10 @@ impl TlsListener {
         let current = compile_set(
             &source.certificates,
             Arc::clone(&provider),
-            source.http2,
+            Protocols {
+                http2: source.http2,
+                http3: source.http3,
+            },
             &source.options,
             &resumption,
         )?;
@@ -381,6 +395,8 @@ impl TlsListener {
             reload_gate: Arc::new(Mutex::new(())),
             handshake_timeout: source.handshake_timeout,
             http2: source.http2,
+            http3: source.http3,
+            quic: std::sync::OnceLock::new(),
             options: source.options,
             resumption,
             stats: HandshakeStats::new(),
@@ -395,7 +411,10 @@ impl TlsListener {
         let gate = Arc::clone(&self.reload_gate).lock_owned().await;
         let source = self.source.to_vec();
         let provider = Arc::clone(&self.provider);
-        let http2 = self.http2;
+        let protocols = Protocols {
+            http2: self.http2,
+            http3: self.http3,
+        };
         let options = self.options.clone();
         let shared = Arc::clone(&self.resumption);
         // Cancellation cannot stop a queued/running blocking filesystem job.
@@ -412,12 +431,19 @@ impl TlsListener {
             } else {
                 shared
             };
-            compile_set(&source, provider, http2, &options, &resumption)
+            compile_set(&source, provider, protocols, &options, &resumption)
                 .map(|replacement| (replacement, gate))
         })
         .await
         .map_err(|error| format!("TLS certificate reload task failed: {error}"))??;
         let reports = Arc::clone(&replacement.reports);
+        // New QUIC handshakes take the new set at once; connections already
+        // established keep the keys they were made with, as TCP ones do.
+        if let (Some(endpoint), Some(crypto)) = (self.quic.get(), &replacement.quic) {
+            endpoint
+                .endpoint
+                .set_server_config(Some(endpoint.server_config(Arc::clone(crypto))));
+        }
         let previous = {
             let mut current = self.current.write().expect("TLS snapshot lock");
             std::mem::replace(&mut *current, Arc::new(replacement))
@@ -465,6 +491,83 @@ impl TlsListener {
 
     pub const fn http2(&self) -> bool {
         self.http2
+    }
+
+    /// Whether `server.tls.http3` is on.
+    pub const fn http3(&self) -> bool {
+        self.http3
+    }
+
+    /// Binds the QUIC endpoint on this listener's address, UDP. Called once,
+    /// with the other listeners, before anything is served.
+    pub(crate) fn bind_http3(&self, transport: Arc<quinn::TransportConfig>) -> std::io::Result<()> {
+        let crypto = self
+            .snapshot()
+            .quic
+            .clone()
+            .ok_or_else(|| std::io::Error::other("HTTP/3 is not enabled on this listener"))?;
+        let endpoint = quinn::Endpoint::server(
+            QuicEndpoint::config(crypto, Arc::clone(&transport)),
+            self.address,
+        )?;
+        let alt_svc = crate::http3::alt_svc(endpoint.local_addr()?.port());
+        let endpoint = QuicEndpoint {
+            endpoint,
+            transport,
+            alt_svc,
+        };
+        self.quic
+            .set(endpoint)
+            .map_err(|_| std::io::Error::other("the HTTP/3 endpoint is already bound"))
+    }
+
+    /// The QUIC endpoint, if `bind_http3` bound one.
+    pub(crate) fn http3_endpoint(&self) -> Option<&quinn::Endpoint> {
+        self.quic.get().map(|quic| &quic.endpoint)
+    }
+
+    /// The `Alt-Svc` value TCP responses carry once HTTP/3 is being served.
+    pub(crate) fn alt_svc(&self) -> Option<hyper::header::HeaderValue> {
+        self.quic.get().map(|quic| quic.alt_svc.clone())
+    }
+
+    /// Completes one QUIC handshake within `deadline`, then selects the
+    /// certificate scope by SNI exactly as a TCP handshake does.
+    pub(crate) async fn quic_handshake(
+        &self,
+        incoming: quinn::Incoming,
+        deadline: tokio::time::Instant,
+    ) -> Option<(quinn::Connection, Arc<CertificateScope>)> {
+        let connecting = match incoming.accept() {
+            Ok(connecting) => connecting,
+            Err(error) => {
+                self.stats.record_quic(&self.address, &error);
+                return None;
+            }
+        };
+        match tokio::time::timeout_at(deadline, connecting).await {
+            Ok(Ok(connection)) => {
+                let name = connection
+                    .handshake_data()
+                    .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+                    .and_then(|data| data.server_name);
+                let scope = self
+                    .snapshot()
+                    .resolver
+                    .select(name.as_deref())
+                    .map(|entry| Arc::clone(&entry.scope))?;
+                Some((connection, scope))
+            }
+            Ok(Err(error)) => {
+                self.stats.record_quic(&self.address, &error);
+                None
+            }
+            Err(_) => {
+                self.stats
+                    .record_timeout(&self.address, self.handshake_timeout);
+                None
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -532,10 +635,43 @@ impl TlsListener {
     }
 }
 
+/// The QUIC endpoint of a listener and the transport settings every new
+/// server configuration it is given must keep.
+struct QuicEndpoint {
+    endpoint: quinn::Endpoint,
+    transport: Arc<quinn::TransportConfig>,
+    alt_svc: hyper::header::HeaderValue,
+}
+
+impl QuicEndpoint {
+    fn config(
+        crypto: Arc<quinn::crypto::rustls::QuicServerConfig>,
+        transport: Arc<quinn::TransportConfig>,
+    ) -> quinn::ServerConfig {
+        let mut config = quinn::ServerConfig::with_crypto(crypto);
+        config.transport_config(transport);
+        config
+    }
+
+    fn server_config(
+        &self,
+        crypto: Arc<quinn::crypto::rustls::QuicServerConfig>,
+    ) -> quinn::ServerConfig {
+        Self::config(crypto, Arc::clone(&self.transport))
+    }
+}
+
+/// Which HTTP versions a listener offers beyond HTTP/1.1.
+#[derive(Clone, Copy)]
+struct Protocols {
+    http2: bool,
+    http3: bool,
+}
+
 fn compile_set(
     certificates: &[CertificateSource],
     provider: Arc<CryptoProvider>,
-    http2: bool,
+    protocols: Protocols,
     options: &TlsOptions,
     resumption: &Resumption,
 ) -> Result<CertificateSet, String> {
@@ -569,32 +705,54 @@ fn compile_set(
         reports.push(report);
     }
     let resolver = Arc::new(resolver);
-    let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_protocol_versions(options.min_version.versions())
-        .map_err(|error| format!("server.tls: {error}"))?;
-    let builder = match &options.client_ca {
-        None => builder.with_no_client_auth(),
-        Some(path) => builder.with_client_cert_verifier(client_verifier(path, provider)?),
+    let verifier = match &options.client_ca {
+        None => None,
+        Some(path) => Some(client_verifier(path, Arc::clone(&provider))?),
     };
-    let mut config =
-        builder.with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
-    config.session_storage = Arc::clone(&resumption.storage);
-    if let Some(ticketer) = &resumption.ticketer {
-        config.ticketer = Arc::clone(ticketer);
-    } else if options.session_cache == 0 {
-        // Without a cache or a ticketer a TLS 1.3 ticket could never be
-        // redeemed, so do not send any.
-        config.send_tls13_tickets = 0;
-    }
+    let server_config = |versions: &[&'static SupportedProtocolVersion]| {
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(versions)
+            .map_err(|error| format!("server.tls: {error}"))?;
+        let builder = match &verifier {
+            None => builder.with_no_client_auth(),
+            Some(verifier) => builder.with_client_cert_verifier(Arc::clone(verifier)),
+        };
+        let mut config =
+            builder.with_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+        config.session_storage = Arc::clone(&resumption.storage);
+        if let Some(ticketer) = &resumption.ticketer {
+            config.ticketer = Arc::clone(ticketer);
+        } else if options.session_cache == 0 {
+            // Without a cache or a ticketer a TLS 1.3 ticket could never be
+            // redeemed, so do not send any.
+            config.send_tls13_tickets = 0;
+        }
+        Ok::<_, String>(config)
+    };
+    let mut config = server_config(options.min_version.versions())?;
     // The server's preference order: rustls picks the first of ours the
     // client also offers. A client that offers no ALPN still gets HTTP/1.1.
-    config.alpn_protocols = if http2 {
+    config.alpn_protocols = if protocols.http2 {
         vec![H2.to_vec(), HTTP_1_1.to_vec()]
     } else {
         vec![HTTP_1_1.to_vec()]
     };
+    // QUIC is TLS 1.3 only (RFC 9001). 0-RTT stays off: early data can be
+    // replayed, and every request here may reach application code.
+    let quic = if protocols.http3 {
+        let mut quic = server_config(&[&rustls::version::TLS13])?;
+        quic.alpn_protocols = vec![H3.to_vec()];
+        quic.max_early_data_size = 0;
+        Some(Arc::new(
+            quinn::crypto::rustls::QuicServerConfig::try_from(quic)
+                .map_err(|error| format!("server.tls.http3: {error}"))?,
+        ))
+    } else {
+        None
+    };
     Ok(CertificateSet {
         acceptor: TlsAcceptor::from(Arc::new(config)),
+        quic,
         resolver,
         reports: reports.into(),
     })
@@ -892,6 +1050,26 @@ impl HandshakeStats {
             std::io::ErrorKind::InvalidData => {
                 self.rejected.fetch_add(1, Ordering::Relaxed);
                 self.report(address, format_args!("{error}"));
+            }
+            _ => {
+                self.abandoned.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// A QUIC handshake that did not complete. A protocol or TLS failure on
+    /// our side is a rejection, the idle timer a timeout, anything the peer
+    /// ended an abandonment, matching how a TCP handshake is counted.
+    fn record_quic(&self, address: &SocketAddr, error: &quinn::ConnectionError) {
+        use quinn::ConnectionError;
+        match error {
+            ConnectionError::TimedOut => {
+                self.timed_out.fetch_add(1, Ordering::Relaxed);
+                self.report(address, format_args!("QUIC: {error}"));
+            }
+            ConnectionError::TransportError(_) | ConnectionError::VersionMismatch => {
+                self.rejected.fetch_add(1, Ordering::Relaxed);
+                self.report(address, format_args!("QUIC: {error}"));
             }
             _ => {
                 self.abandoned.fetch_add(1, Ordering::Relaxed);
