@@ -33,12 +33,12 @@ use crate::{
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
     php_protocol::{
-        MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, WorkerHttpVersion,
-        WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready, decode_shutdown_ack,
-        encode_request_frame, encode_shutdown, read_frame, read_response, write_frame,
-        write_request_frame_tracked,
+        MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, StreamFrame,
+        WorkerHttpVersion, WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready,
+        decode_shutdown_ack, encode_cancel, encode_request_frame, encode_shutdown, read_frame,
+        read_response, read_stream_frame, write_frame, write_request_frame_tracked,
     },
-    response_body::{ResponseBody, WorkerBody, WorkerBodySender},
+    response_body::{ResponseBody, WorkerBody, WorkerBodySender, WorkerStreamSender},
     transport::ConnectionInfo,
 };
 
@@ -509,17 +509,24 @@ pub(crate) struct Begun {
     pub pending_cleanup: Option<PendingCleanup>,
 }
 
-/// The rest of a response sent in parts, which the worker task passes on to
-/// the client's body as it reads it.
-pub(crate) struct PendingBody {
-    sender: WorkerBodySender,
-    first: bytes::Bytes,
-    rest: PartReader,
-    body_length: usize,
-    deadline: Instant,
-    /// Whether the worker is free once the body is read, or still owes
-    /// CLEANUP_DONE.
-    complete: bool,
+/// The rest of a response that the worker task passes on to the client's
+/// body as it reads it: one sent in parts, or a stream.
+pub(crate) enum PendingBody {
+    Parts {
+        sender: WorkerBodySender,
+        first: bytes::Bytes,
+        rest: PartReader,
+        body_length: usize,
+        deadline: Instant,
+        /// Whether the worker is free once the body is read, or still owes
+        /// CLEANUP_DONE.
+        complete: bool,
+    },
+    Stream {
+        sender: WorkerStreamSender,
+        first: bytes::Bytes,
+        request_id: u64,
+    },
 }
 
 /// The most read from the pipe into one piece of a streamed body.
@@ -1043,19 +1050,24 @@ impl PhpWorker {
     ) -> Result<WorkerResponse, PhpWorkerError> {
         let mut begun = self.begin(request).await?;
         if let Some(body) = begun.pending_body {
-            self.finish_body(body).await?;
-            // Nobody reads the body while it is pumped here, so all of it
-            // waits in the channel; join it so tests see one buffer.
+            // The body is read while it is pumped: a stream's channel is
+            // bounded, so it would otherwise wait for a reader forever. Join
+            // it so tests see one buffer.
             let mut stream = begun.response.stream.take().expect("a streamed body");
-            let mut joined = Vec::new();
-            while let Some(frame) = stream.frame().await {
-                let data = frame
-                    .map_err(|error| PhpWorkerError::Request(error.to_string()))?
-                    .into_data()
-                    .expect("worker bodies only contain data");
-                joined.extend_from_slice(&data);
-            }
-            begun.response.body = joined.into();
+            let drain = async {
+                let mut joined = Vec::new();
+                while let Some(frame) = stream.frame().await {
+                    let data = frame
+                        .map_err(|error| PhpWorkerError::Request(error.to_string()))?
+                        .into_data()
+                        .expect("worker bodies only contain data");
+                    joined.extend_from_slice(&data);
+                }
+                Ok::<_, PhpWorkerError>(joined)
+            };
+            let (pumped, joined) = tokio::join!(self.finish_body(body), drain);
+            pumped?;
+            begun.response.body = joined?.into();
         }
         if let Some(pending) = begun.pending_cleanup {
             self.finish_cleanup(pending).await?;
@@ -1170,7 +1182,9 @@ impl PhpWorker {
                 let start = read_response(&mut worker.stdout, limit, allow_before_cleanup).await?;
                 let response_id = match &start {
                     ResponseStart::Whole(response, _) => response.request_id,
-                    ResponseStart::Parts { head, .. } => head.request_id,
+                    ResponseStart::Parts { head, .. } | ResponseStart::Stream { head, .. } => {
+                        head.request_id
+                    }
                 };
                 if response_id != request_id {
                     return Err(ProtocolError::Invalid(format!(
@@ -1227,7 +1241,7 @@ impl PhpWorker {
                 head.stream = Some(body);
                 Ok(Begun {
                     response: head,
-                    pending_body: Some(PendingBody {
+                    pending_body: Some(PendingBody::Parts {
                         sender,
                         first,
                         rest,
@@ -1238,8 +1252,148 @@ impl PhpWorker {
                     pending_cleanup: cleanup(commit),
                 })
             }
+            Ok(ResponseStart::Stream { mut head, first }) => {
+                // The head goes to the client now, without a length; the
+                // chunks follow as the worker writes them.
+                let (sender, body) = WorkerBody::stream();
+                head.stream = Some(body);
+                Ok(Begun {
+                    response: head,
+                    pending_body: Some(PendingBody::Stream {
+                        sender,
+                        first,
+                        request_id: sent.request_id,
+                    }),
+                    pending_cleanup: None,
+                })
+            }
             Err(failure) => Err(self.fail_transaction(failure).await),
         }
+    }
+
+    /// Reads the rest of a response that is still in the pipe and passes it
+    /// to the client's body.
+    pub(crate) async fn finish_body(&mut self, pending: PendingBody) -> Result<(), PhpWorkerError> {
+        match pending {
+            PendingBody::Parts {
+                sender,
+                first,
+                rest,
+                body_length,
+                deadline,
+                complete,
+            } => {
+                self.finish_parts(sender, first, rest, body_length, deadline, complete)
+                    .await
+            }
+            PendingBody::Stream {
+                sender,
+                first,
+                request_id,
+            } => self.finish_stream(sender, first, request_id).await,
+        }
+    }
+
+    /// Passes a streamed response's chunks to the client until STREAM_END.
+    ///
+    /// Each chunk must arrive within the request timeout of the one before
+    /// it, so a stream may last as long as its worker keeps writing (SSE
+    /// with a heartbeat) while a worker that stops writing is caught. The
+    /// channel to the client is bounded: a worker that writes faster than its
+    /// client reads waits for it, up to the same timeout, after which the
+    /// client counts as gone and its response is cut. A client that leaves is told to the worker with CANCEL,
+    /// once; the worker still ends the stream, and the chunks it writes until
+    /// then are read and dropped, so the pipe stays in step.
+    async fn finish_stream(
+        &mut self,
+        sender: WorkerStreamSender,
+        first: bytes::Bytes,
+        request_id: u64,
+    ) -> Result<(), PhpWorkerError> {
+        let idle = self.timeouts.request;
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            let _ = sender.try_send(Err(io::Error::other("PHP worker stopped mid-response")));
+            return Err(PhpWorkerError::Request(
+                "worker stopped before finishing its response".to_owned(),
+            ));
+        };
+        enum Next {
+            Frame(Result<Result<StreamFrame, ProtocolError>, tokio::time::error::Elapsed>),
+            ClientGone,
+        }
+        // `None` once the client has gone, or stalled for the idle timeout:
+        // the rest of the stream is then read and dropped.
+        let mut sender = Some(sender);
+        if !first.is_empty() {
+            deliver(&mut sender, first, idle).await;
+        }
+        let mut cancelled = false;
+        let failure = loop {
+            if sender.as_ref().is_none_or(mpsc::Sender::is_closed) {
+                sender = None;
+                if !cancelled {
+                    cancelled = true;
+                    if let Err(error) =
+                        write_frame(&mut worker.stdin, &encode_cancel(request_id)).await
+                    {
+                        break PhpWorkerError::Request(format!(
+                            "telling the worker its client left failed: {error}"
+                        ));
+                    }
+                }
+            }
+            let next = tokio::select! {
+                frame = tokio::time::timeout(idle, read_stream_frame(&mut worker.stdout, request_id)) => {
+                    Next::Frame(frame)
+                }
+                () = async {
+                    match &sender {
+                        Some(sender) => sender.closed().await,
+                        None => std::future::pending().await,
+                    }
+                } => Next::ClientGone,
+            };
+            match next {
+                Next::ClientGone => sender = None,
+                Next::Frame(Err(_)) => {
+                    break PhpWorkerError::ExecutionTimeout(format!(
+                        "streamed response sent nothing for {} ms",
+                        idle.as_millis()
+                    ));
+                }
+                Next::Frame(Ok(Err(error))) => {
+                    break PhpWorkerError::Request(format!(
+                        "reading the streamed response failed: {error}"
+                    ));
+                }
+                Next::Frame(Ok(Ok(StreamFrame::End))) => {
+                    worker.state = WorkerState::Ready;
+                    // The end goes after the chunks still queued for the
+                    // client; the worker need not wait for them.
+                    if let Some(sender) = sender
+                        && let Err(mpsc::error::TrySendError::Full(end)) =
+                            sender.try_send(Ok(bytes::Bytes::new()))
+                    {
+                        tokio::spawn(async move {
+                            let _ = sender.send(end).await;
+                        });
+                    }
+                    return Ok(());
+                }
+                Next::Frame(Ok(Ok(StreamFrame::Chunk(chunk)))) => {
+                    if !chunk.is_empty() {
+                        deliver(&mut sender, chunk, idle).await;
+                    }
+                }
+            }
+        };
+        if let Some(sender) = sender {
+            // A full channel drops the error with the sender, which ends the
+            // body as an error all the same.
+            let _ = sender.try_send(Err(io::Error::other(failure.to_string())));
+        }
+        fail_worker(&mut self.inner, &failure.to_string()).await;
+        Err(failure)
     }
 
     /// Reads the rest of a response sent in parts and passes each piece to
@@ -1251,15 +1405,15 @@ impl PhpWorker {
     /// of the response is still in the pipe and is read and dropped, so the
     /// worker stays in step. The request's execution timeout covers the body
     /// as it covers the rest of the response.
-    pub(crate) async fn finish_body(&mut self, pending: PendingBody) -> Result<(), PhpWorkerError> {
-        let PendingBody {
-            sender,
-            first,
-            mut rest,
-            body_length,
-            deadline,
-            complete,
-        } = pending;
+    async fn finish_parts(
+        &mut self,
+        sender: WorkerBodySender,
+        first: bytes::Bytes,
+        mut rest: PartReader,
+        body_length: usize,
+        deadline: Instant,
+        complete: bool,
+    ) -> Result<(), PhpWorkerError> {
         let WorkerSlot::Running(worker) = &mut self.inner else {
             let _ = sender.send(Err(io::Error::other("PHP worker stopped mid-response")));
             return Err(PhpWorkerError::Request(
@@ -4285,6 +4439,21 @@ fn reserved_response_header(name: &HeaderName) -> bool {
             | "transfer-encoding"
             | "upgrade"
     )
+}
+
+/// Passes one chunk of a streamed response to its client, waiting while the
+/// client reads up to `idle`. A client gone, or one that read nothing for
+/// that long, is let go: dropping the sender ends its body as an error.
+async fn deliver(sender: &mut Option<WorkerStreamSender>, chunk: bytes::Bytes, idle: Duration) {
+    let Some(current) = sender else {
+        return;
+    };
+    if !matches!(
+        tokio::time::timeout(idle, current.send(Ok(chunk))).await,
+        Ok(Ok(()))
+    ) {
+        *sender = None;
+    }
 }
 
 #[cfg(test)]

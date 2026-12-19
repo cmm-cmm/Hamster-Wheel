@@ -5,16 +5,18 @@ Each cell runs both servers three times in the order H F F H H F, a fresh
 server per run, with the measurement method of linux_http.py (oha, CPU from
 /proc for the whole process tree, RSS at the end of the run). The FrankenPHP
 configuration and worker script are written to a temporary directory; the
-worker answers /hello, /json and /echo exactly as fixtures/php-worker/worker.php
-does.
+worker answers /hello, /json, /echo, /sse and /stream exactly as
+fixtures/php-worker/worker.php does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
       [--laravel APP] [--respond-before-cleanup] [--compress] [--prefork]
       [--fpm PATH] [GROUP ...]
 
-GROUP is static, worker, classic, compress, laravel, rows or all (the
+GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
-one run takes several minutes). The compress group serves a 32 KiB HTML page
+one run takes several minutes). The stream group sends responses of unknown
+length piece by piece: Hamster's worker with STREAM frames, FrankenPHP's with
+echo and flush(). The compress group serves a 32 KiB HTML page
 (the start of doc/CONFIGURATION.md) compressed at request time: Hamster with
 `compress = ["zstd", "br", "gzip"]`, FrankenPHP with `encode zstd br gzip`,
 both asked with Chrome's `Accept-Encoding: gzip, deflate, br, zstd`, so both
@@ -82,6 +84,24 @@ $handler = static function () use (&$requestCount): void {
             header('X-Repeat: one');
             header('X-Repeat: two', false);
             echo file_get_contents('php://input');
+            break;
+        case '/sse':
+        case '/stream':
+            // The streamed routes: ?chunks=N pieces, each flushed as written;
+            // /sse as events after an opening comment, /stream as ?bytes=N.
+            $sse = $path === '/sse';
+            header($sse ? 'Content-Type: text/event-stream' : 'Content-Type: text/plain; charset=utf-8');
+            header('Cache-Control: no-cache');
+            if ($sse) {
+                echo ": open\n\n";
+                flush();
+            }
+            $bytes = (int) ($query['bytes'] ?? 0);
+            $piece = $bytes > 0 ? substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes) : '';
+            for ($index = 0, $chunks = (int) ($query['chunks'] ?? 3); $index < $chunks; $index++) {
+                echo $bytes > 0 ? $piece : ($sse ? "data: event {$index}\n\n" : "chunk {$index}\n");
+                flush();
+            }
             break;
         default:
             header('Content-Type: text/plain; charset=utf-8');
@@ -291,7 +311,7 @@ def main():
     laravel = os.path.abspath(args.laravel) if args.laravel else None
     groups = args.groups
     if "all" in groups:
-        groups = ["static", "worker", "classic", "compress"] + (["laravel"] if laravel else [])
+        groups = ["static", "worker", "stream", "classic", "compress"] + (["laravel"] if laravel else [])
     if ("laravel" in groups or "rows" in groups) and not laravel:
         parser.error("the laravel and rows groups need --laravel")
     if "rows" in groups:
@@ -345,6 +365,12 @@ def main():
              "POST", "hello world!"),
             ("worker", "worker hello W4 C4", "php_w4", "worker_w4", "/hello", 50000, 4, 200),
             ("worker", "worker hello W4 C32", "php_w4", "worker_w4", "/hello", 50000, 32, 200),
+            ("stream", "stream sse 20 events W4 C16", "php_w4", "worker_w4", "/sse?chunks=20",
+             20000, 16, 200),
+            ("stream", "stream sse 20 events W4 C64", "php_w4", "worker_w4", "/sse?chunks=20",
+             20000, 64, 200),
+            ("stream", "stream 1 MiB in 64 KiB pieces W4 C16", "php_w4", "worker_w4",
+             "/stream?chunks=16&bytes=65536", 3000, 16, 200),
             ("classic", "classic hello 4 C1", "fcgi", "classic", "/bench.php", 5000, 1, 200),
             ("classic", "classic json 4 C16", "fcgi", "classic", "/bench.php?workload=json",
              10000, 16, 200),

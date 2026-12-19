@@ -60,6 +60,44 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         exit(42);
     }
 
+    // Streamed responses: ?chunks=N pieces ?ms apart (?bytes=N each, else a
+    // numbered line). /sse sends them as events; /stream-exit dies after the
+    // first; ?cancel_marker=FILE records where the client was found gone.
+    if (str_starts_with($request['path'], '/stream') || $request['path'] === '/sse') {
+        $sse = $request['path'] === '/sse';
+        $chunks = min(100_000, max(0, (int) ($query['chunks'] ?? 3)));
+        $pause = min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000;
+        $bytes = (int) ($query['bytes'] ?? 0);
+        hamster_stream_start($stdout, $request['id'], 200, [
+            ['content-type', $sse ? 'text/event-stream' : 'text/plain; charset=utf-8'],
+            ['cache-control', 'no-cache'],
+        ], $sse ? ": open\n\n" : '');
+        for ($index = 0; $index < $chunks; $index++) {
+            if ($index > 0 && $pause > 0) {
+                usleep($pause);
+            }
+            $piece = match (true) {
+                $bytes > 0 => substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes),
+                $sse => "data: event {$index}\n\n",
+                default => "chunk {$index}\n",
+            };
+            if (!hamster_stream_write($stdin, $stdout, $request['id'], $piece)) {
+                if (isset($query['cancel_marker'])) {
+                    file_put_contents((string) $query['cancel_marker'], "cancelled at {$index}", LOCK_EX);
+                }
+                break;
+            }
+            if ($request['path'] === '/stream-exit') {
+                exit(45);
+            }
+        }
+        if ($request['path'] === '/stream-stall') {
+            usleep(min(10_000, max(0, (int) ($query['stall_ms'] ?? 0))) * 1000);
+        }
+        hamster_stream_end($stdout, $request['id']);
+        continue;
+    }
+
     $response = [
         'id' => $request['id'],
         'status' => 200,
