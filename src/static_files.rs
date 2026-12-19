@@ -1476,6 +1476,7 @@ mod windows_containment_tests {
             &crate::access::AccessPolicy::default(),
             false,
             Precompressed::default(),
+            false,
         )
         .await;
         let status = response.status();
