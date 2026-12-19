@@ -623,6 +623,9 @@ struct RunningWorker {
     pid: u32,
     next_request_id: u64,
     state: WorkerState,
+    /// The worker's shared body file, for RESPONSE_SHARED (Linux).
+    #[cfg(target_os = "linux")]
+    shared_body: Option<std::fs::File>,
 }
 
 impl RunningWorker {
@@ -837,6 +840,8 @@ impl PhpWorker {
             child: WorkerProcess::Forked(forked.process),
             stdin: WorkerInput::Socket(stdin),
             stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Socket(stdout)),
+            #[cfg(target_os = "linux")]
+            shared_body: None,
             stderr_task: None,
             pid: forked.pid,
             next_request_id: 1,
@@ -912,6 +917,8 @@ impl PhpWorker {
                 .await;
         }
         let mut command = worker_command(&self.config);
+        #[cfg(target_os = "linux")]
+        let shared_body = shared_body::attach(&mut command);
         #[cfg(target_os = "linux")]
         let channel =
             worker_socket::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
@@ -1016,6 +1023,8 @@ impl PhpWorker {
             child: WorkerProcess::Spawned(child),
             stdin,
             stdout: BufReader::with_capacity(WORKER_READ_BUFFER, stdout),
+            #[cfg(target_os = "linux")]
+            shared_body,
             stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
@@ -1195,7 +1204,20 @@ impl PhpWorker {
             let request_id = sent.request_id;
             let read = async {
                 let start = read_response(&mut worker.stdout, limit, allow_before_cleanup).await?;
+                #[cfg(target_os = "linux")]
+                let start = match start {
+                    ResponseStart::Shared {
+                        mut head,
+                        commit,
+                        length,
+                    } => {
+                        head.body = shared_body::read(worker.shared_body.as_ref(), length)?;
+                        ResponseStart::Whole(head, commit)
+                    }
+                    other => other,
+                };
                 let response_id = match &start {
+                    ResponseStart::Shared { head, .. } => head.request_id,
                     ResponseStart::Whole(response, _) => response.request_id,
                     ResponseStart::Parts { head, .. } | ResponseStart::Stream { head, .. } => {
                         head.request_id
@@ -1243,6 +1265,13 @@ impl PhpWorker {
                     pending_cleanup: cleanup(commit),
                 })
             }
+            Ok(ResponseStart::Shared { .. }) => Err(self
+                .fail_transaction(TransactionFailure {
+                    started: true,
+                    timed_out: false,
+                    message: "RESPONSE_SHARED from a worker without a shared body file".to_owned(),
+                })
+                .await),
             Ok(ResponseStart::Parts {
                 mut head,
                 commit,
@@ -1744,6 +1773,7 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
+        .env_remove(SHARED_BODY_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -5787,6 +5817,119 @@ mod resident_memory {
         fn reads_this_process() {
             let bytes = super::bytes(std::process::id()).expect("own resident memory");
             assert!(bytes > 1024 * 1024, "{bytes}");
+        }
+    }
+}
+
+/// Names the descriptor of a worker's shared body file; see [`shared_body`].
+const SHARED_BODY_ENV: &str = "HAMSTER_BODY_FD";
+
+/// A spawned worker on Linux gets an anonymous in-memory file (`memfd`) as
+/// descriptor 3, named by `HAMSTER_BODY_FD`. A worker may write a large body
+/// there, from offset 0, and send RESPONSE_SHARED, a RESPONSE head without
+/// its body bytes. The worker writes into pages the file already holds,
+/// which costs a plain memory copy, and Hamster reads them back with
+/// `pread`; a pipe or socket allocates and frees kernel buffers for every
+/// write. The file keeps the size of the largest body written to it.
+#[cfg(target_os = "linux")]
+mod shared_body {
+    use std::{
+        fs::File,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::fs::FileExt,
+        },
+    };
+
+    use bytes::Bytes;
+    use tokio::process::Command;
+
+    use crate::php_protocol::ProtocolError;
+
+    use super::SHARED_BODY_ENV as ENV;
+    const CHILD_FD: i32 = 3;
+    const MFD_CLOEXEC: u32 = 1;
+    const F_SETFD: i32 = 2;
+
+    unsafe extern "C" {
+        fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+
+    /// Creates the file and arranges for the worker to receive it as
+    /// descriptor 3. Best effort: without it the worker sends bodies in
+    /// frames, as before.
+    pub(super) fn attach(command: &mut Command) -> Option<File> {
+        // SAFETY: a NUL-terminated name and flags; returns a new descriptor
+        // or -1.
+        let fd = unsafe { memfd_create(c"hamster-body".as_ptr(), MFD_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: `fd` was just created and is owned by nobody else.
+        let file = unsafe { File::from_raw_fd(fd) };
+        let raw = file.as_raw_fd();
+        // SAFETY: runs in the forked child before exec, and calls only
+        // async-signal-safe functions.
+        unsafe {
+            command.pre_exec(move || {
+                if raw == CHILD_FD {
+                    if fcntl(CHILD_FD, F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if dup2(raw, CHILD_FD) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.env(ENV, CHILD_FD.to_string());
+        Some(file)
+    }
+
+    /// The first `length` bytes of the worker's shared body file. A file
+    /// shorter than that is the worker's error, not a crash.
+    pub(super) fn read(file: Option<&File>, length: usize) -> Result<Bytes, ProtocolError> {
+        let file = file.ok_or_else(|| {
+            ProtocolError::Invalid("RESPONSE_SHARED without a shared body file".to_owned())
+        })?;
+        let mut body = vec![0; length];
+        file.read_exact_at(&mut body, 0).map_err(|error| {
+            ProtocolError::Invalid(format!(
+                "reading the shared body of {length} bytes failed: {error}"
+            ))
+        })?;
+        // A large body's pages are given back; up to KEEP_BYTES stay, so the
+        // next response of a common size writes into pages already there.
+        if length > KEEP_BYTES {
+            let _ = file.set_len(KEEP_BYTES as u64);
+        }
+        Ok(Bytes::from(body))
+    }
+
+    /// What the file keeps between responses: 1 MiB per worker at most.
+    const KEEP_BYTES: usize = 1024 * 1024;
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Write;
+
+        #[test]
+        fn the_body_is_read_back_and_a_short_file_is_an_error() {
+            // SAFETY: a NUL-terminated name and flags.
+            let fd = unsafe { super::memfd_create(c"test".as_ptr(), super::MFD_CLOEXEC) };
+            assert!(fd >= 0);
+            // SAFETY: just created, owned here.
+            let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+            let body = vec![7_u8; 2 * super::KEEP_BYTES];
+            file.write_all(&body).unwrap();
+            assert_eq!(super::read(Some(&file), 10).unwrap(), &body[..10]);
+            assert_eq!(super::read(Some(&file), body.len()).unwrap(), &body[..]);
+            // A large body's pages are given back down to what is kept.
+            assert_eq!(file.metadata().unwrap().len(), super::KEEP_BYTES as u64);
+            assert!(super::read(Some(&file), super::KEEP_BYTES + 1).is_err());
+            assert!(super::read(None, 1).is_err());
         }
     }
 }

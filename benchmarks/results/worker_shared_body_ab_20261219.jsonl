@@ -1,0 +1,18 @@
+{"cell": "big1m_w4_c16", "arm": "socket", "rps": [2816, 3017, 3044], "median": 3017, "cpu_us": 976.7, "p99": 7.83, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "big1m_w4_c16", "arm": "shared", "rps": [3437, 3633, 3659], "median": 3633, "cpu_us": 780.0, "p99": 6.56, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "big64k_w4_c16", "arm": "socket", "rps": [26508, 26663, 27185], "median": 26663, "cpu_us": 103.0, "p99": 1.13, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "big64k_w4_c16", "arm": "shared", "rps": [26666, 26762, 27502], "median": 26762, "cpu_us": 98.0, "p99": 1.05, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "post1m_w4_c16", "arm": "socket", "rps": [1485, 1487, 1577], "median": 1487, "cpu_us": 1875.0, "p99": 15.225, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "post1m_w4_c16", "arm": "shared", "rps": [1386, 1390, 1421], "median": 1390, "cpu_us": 1940.0, "p99": 15.381, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "hello_w1_c1", "arm": "socket", "rps": [10545, 10616, 11005], "median": 10616, "cpu_us": 79.0, "p99": 0.126, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "hello_w1_c1", "arm": "shared", "rps": [11741, 12113, 12125], "median": 12113, "cpu_us": 64.0, "p99": 0.117, "bad": 0, "comparison": "socket vs shared, 3 runs"}
+{"cell": "post1m_w4_c16", "arm": "socket", "rps": [1468, 1478, 1480, 1497, 1520], "median": 1480, "cpu_us": 1865.0, "p99": 15.009, "bad": 0, "comparison": "socket vs shared, 5 runs"}
+{"cell": "post1m_w4_c16", "arm": "shared", "rps": [1420, 1427, 1430, 1438, 1454], "median": 1430, "cpu_us": 1865.0, "p99": 14.53, "bad": 0, "comparison": "socket vs shared, 5 runs"}
+{"cell": "hello_w4_c32", "arm": "socket", "rps": [46772, 47047, 47078, 47704, 48127], "median": 47078, "cpu_us": 56.8, "p99": 0.941, "bad": 0, "comparison": "socket vs shared, 5 runs"}
+{"cell": "hello_w4_c32", "arm": "shared", "rps": [49221, 50000, 50044, 51761, 53317], "median": 50044, "cpu_us": 52.1, "p99": 0.958, "bad": 0, "comparison": "socket vs shared, 5 runs"}
+{"cell": "post1m_w4_c16", "arm": "socket", "rps": [1453, 1495, 1510], "median": 1495, "cpu_us": 1845.0, "p99": 15.178, "bad": 0, "comparison": "socket vs shared read on a blocking thread (rejected)"}
+{"cell": "post1m_w4_c16", "arm": "offthread", "rps": [1354, 1367, 1376], "median": 1367, "cpu_us": 1950.0, "p99": 15.552, "bad": 0, "comparison": "socket vs shared read on a blocking thread (rejected)"}
+{"cell": "big1m_w4_c16", "arm": "socket", "rps": [2897, 3047, 3293], "median": 3047, "cpu_us": 940.0, "p99": 7.382, "bad": 0, "comparison": "socket vs shared read on a blocking thread (rejected)"}
+{"cell": "big1m_w4_c16", "arm": "offthread", "rps": [3119, 3171, 3244], "median": 3171, "cpu_us": 866.7, "p99": 7.089, "bad": 0, "comparison": "socket vs shared read on a blocking thread (rejected)"}
+{"cell": "1 MiB one-shot W4 C16 (FrankenPHP /stream?chunks=1&bytes=1048576)", "arm": "hamster_shared", "rps": [3482, 3423, 3469], "comparison": "vs FrankenPHP 1.14.1, 3 runs alternated"}
+{"cell": "1 MiB one-shot W4 C16 (FrankenPHP /stream?chunks=1&bytes=1048576)", "arm": "frankenphp", "rps": [3744, 3819, 3667], "comparison": "vs FrankenPHP 1.14.1, 3 runs alternated"}

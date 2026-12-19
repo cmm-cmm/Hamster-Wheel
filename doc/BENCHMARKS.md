@@ -4809,3 +4809,32 @@ medians were 2,417, 1,276, 26,077, 12,650, 12,070 and 53,949.
 - INFERENCE: a 1 MiB response is still below FrankenPHP, whose PHP writes
   to the client socket from inside the server; the body still crosses one
   more process boundary here.
+
+### 2026-12-19 — Large PHP response bodies through a shared in-memory file (Linux)
+
+Follows the stdout socket entry above, and is measured against it: the
+socket build (the base of this change) and the same build with the shared
+body file, release builds, same host, four or one workers of
+`fixtures/php-worker/worker.php` from this change, oha, runs alternated. Raw
+rows: `benchmarks/results/worker_shared_body_ab_20261219.jsonl`.
+
+| Cell | socket RPS (runs) | shared file RPS (runs) | Change | CPU µs socket / shared |
+|---|---|---|---:|---|
+| GET 1 MiB W4 C16 | 2,816 / 3,017 / 3,044 | 3,437 / 3,633 / 3,659 | +20% | 977 / 780 |
+| GET 64 KiB W4 C16 | 26,508 / 26,663 / 27,185 | 26,666 / 26,762 / 27,502 | 0% | 103 / 98 |
+| POST 1 MiB echoed W4 C16 (5 runs) | 1,468-1,520, median 1,480 | 1,420-1,454, median 1,430 | −3% | 1,865 / 1,865 |
+| hello W4 C32 (5 runs) | median 47,078 | median 50,044 | not on this path | 57 / 52 |
+
+- FACT: a 1 MiB response costs 20% less CPU and serves 20% more requests.
+- FACT: a 1 MiB upload echoed back serves 3% fewer, with the same CPU; the
+  ranges are 14 requests per second apart.
+- FACT: reading the body on a blocking thread instead (`spawn_blocking` from
+  256 KiB) gave +4% on GET and −9% on POST, so the read stays on the
+  connection's thread: about 100 µs for 1 MiB, 1 ms for 8 MiB, which is why
+  a shared body is capped at 2 MiB.
+- FACT: against FrankenPHP 1.14.1 writing 1 MiB with one `echo` and
+  `flush()`, three alternated runs each at C16: Hamster 3,482 / 3,423 /
+  3,469, FrankenPHP 3,744 / 3,819 / 3,667, 0.93x. From `dev` (about 2,300)
+  the two I/O changes together are +51% on this cell.
+- INFERENCE: the POST cell loses a little because the 100 µs read holds up
+  the uploads that the same connection thread is reading.
