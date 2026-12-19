@@ -4347,3 +4347,85 @@ Callgrind over the server's user space: 4,000 `/page_headers` requests with the 
   - request bodies sent to PHP;
   - header-heavy PHP pages.
 - X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.
+
+
+## FastCGI: CGI parameters without allocations, threads beside local `php-cgi` (Linux, 2026-12-19)
+
+Raw: [`benchmarks/results/fastcgi_20261219/`](../benchmarks/results/fastcgi_20261219/).
+
+**Host.** 4 vCPU Intel Xeon @ 2.10 GHz, kernel 6.18, 15 GiB, shared virtual machine (not the
+host of the 2026-12-13/14 entries, so compare only within this entry). `php-cgi` 8.3.6 with
+`PHP_FCGI_CHILDREN=4`, `PHP_FCGI_MAX_REQUESTS=0`; PHP-FPM 8.3.6; FrankenPHP 1.14.1 (PHP 8.6.0),
+the official static binary. Release builds; "before" is `dev` at `63bf2e2`.
+
+**Why this cell.** Classic `json` at 4 processes and 16 connections was the only cell of the
+FrankenPHP comparison below 1.5x (1.36x on 2026-12-14, accepted then as a property of the
+FastCGI design). On this host the same `dev` measured 1.51x. `strace -c` gave Hamster 6.7
+system calls per request, none of them avoidable without dropping the idle-connection check;
+Callgrind gave **45,931 user-space instructions and 42 allocations per request**, most of them
+in building the CGI parameters: `format!` per header, `to_string` for two addresses and two
+ports, a copy of every header value, a separate parameter buffer copied again into the
+preamble, and the script's three strings cloned out of the resolution cache.
+
+**Changes.**
+- The preamble is built in one buffer: BEGIN_REQUEST, then the parameters written straight after
+  a placeholder for their PARAMS record header, filled in once the length is known (a block over
+  65,535 bytes is split into records afterwards).
+- Parameter values are borrowed; addresses and ports are formatted on the stack; `HTTP_*` names
+  are converted in place; values are taken as they are when they are visible ASCII and through
+  `String::from_utf8_lossy` otherwise, as before. A header set with a `_` in a name falls back to
+  the earlier collect-then-join path, so `X-A` and `X_A` still end up joined in one variable.
+- A resolved script is shared (`Arc`) with `SCRIPT_FILENAME` and `PATH_TRANSLATED` computed once
+  at resolution, so the cache hands it out without cloning.
+- The response head is a view of the first STDOUT record when it arrives whole in it, and header
+  values are views of it (`HeaderValue::from_maybe_shared`); the blank-line search scans line
+  feeds only.
+- `server.threads`, when absent, now counts the processes of local FastCGI servers as it counts
+  PHP workers: `concurrency` for every server on a loopback address or a Unix domain socket. On
+  4 CPUs with one local `php-cgi` server at `concurrency = 4`, that is 2 threads instead of 4.
+
+Two unit tests pin the behaviour: the parameter block is compared byte for byte with the earlier
+builder over five requests (HTTP/1.0, 1.1 and 2, IPv4 and IPv6 including a mapped address,
+HTTPS, repeated `Cookie` and other fields, `Proxy`, a Latin-1 value, a 300-byte value, a tab,
+`PATH_INFO`, names with `_`), and the blank-line search is compared with the earlier one over
+every string of up to 8 bytes of `\r`, `\n`, `a`, `:` plus 20,000 longer ones.
+
+**Instructions** (Callgrind, server user space, 3,000 requests `/bench.php?workload=json`, C4,
+1 thread):
+
+| | Before | After |
+|---|---:|---:|
+| Instructions per request | 45,931 | 35,355 (-23%) |
+| Allocations per request | 42 | 13 |
+
+**Threads** (`dev` before the change, `threads` set explicitly, `json` C16, medians of 3):
+1 thread 23,700 RPS, 2 threads 33,678, 3 threads 31,485, 4 threads (the old default) 31,028.
+At C4 `hello`, 2 threads gave 23,959 RPS against 21,187 for 4; at C1 the two were within noise
+(9,811 and 9,231).
+
+**A/B with `benchmarks/linux_http.py fcgi`** (5 runs each, alternating, default threads):
+
+| Cell | Before RPS | After RPS | Hamster µs/request before → after | p99 ms before → after |
+|---|---:|---:|---:|---:|
+| `fcgi_hello` K4 C1 | 8,199 | 8,405 (+3%) | 58 → 56 | 0.26 → 0.22 |
+| `fcgi_hello` K4 C4 | 16,259 | 20,610 (+27%) | 82 → 56 | 0.51 → 0.41 |
+| `fcgi_json` K4 C16 | 25,017 | 28,144 (+12%) | 62 → 47 | 1.17 → 1.15 |
+
+No unexpected status and no error in any run. The script reported no `php-cgi` CPU on this host,
+so the table has Hamster's only.
+
+**Against FrankenPHP 1.14.1** (`benchmarks/frankenphp_linux.py classic`, medians of 3, runs
+interleaved H F F H H F):
+
+| Cell | Before | After, run 1 | After, run 2 | After, PHP-FPM (`--fpm`) |
+|---|---:|---:|---:|---:|
+| classic `hello` 4 C1 | 1.79x | 2.12x | 2.25x | 2.51x |
+| classic `json` 4 C16 | 1.57x (1.51x in the `all` run) | 1.84x | 2.00x | 1.86x |
+
+Absolute medians after: `hello` C1 10,347 and 9,885 RPS against 4,891 and 4,392; `json` C16
+33,515 and 34,469 against 18,217 and 17,208. The FrankenPHP side moves by ±10% between runs on
+this host; every Hamster run of the cell is above every FrankenPHP run.
+
+Not run: the two `HAMSTER_PHP_APPS` tests in `tests/php_cgi.rs` (DokuWiki and FlatPress); this
+host's network policy refuses `download.dokuwiki.org`. The other 25 tests of that file passed
+against `php-cgi` and PHP-FPM over TCP and a Unix socket.
