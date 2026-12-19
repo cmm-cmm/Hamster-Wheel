@@ -4389,3 +4389,23 @@ FrankenPHP 75–108 MiB.
 - INFERENCE: HTTP/3's gains are on lossy and high-latency networks (no
   head-of-line blocking across streams, faster connection setup), which a
   loopback benchmark cannot show. These numbers bound its CPU cost.
+
+**HTTP/1.1 and PHP against `dev` (same day, same host).** The change moves
+every request through one `RequestService` and one request body type, so the
+TCP paths were measured against `dev` 63bf2e2, alternating arms, cleartext
+HTTP/1.1, oha `-n`:
+
+| Cell | dev median (range) | this branch median (range) |
+|---|---|---|
+| static 22 B C1, 7 runs | 20,610 (19,669–21,042) | 20,239 (19,445–20,683) |
+| static 22 B C32, 5 runs | 105,154 (104,012–111,311) | 105,723 (103,019–108,960) |
+| PHP worker W1 `/hello` C1, 7 runs | 11,556 (11,189–11,874) | 11,668 (11,212–12,235) |
+| PHP worker W4 `/hello` C16, 5 runs | 49,733 (47,359–50,624) | 48,399 (47,369–51,893) |
+
+- FACT: every pair of ranges overlaps. callgrind, static 22 B C1: 29,272 →
+  29,556 instructions per request (+1.0%), the rest being inlining moved
+  between functions.
+- FACT: a first build wrapped the shared service's future in a second one
+  for hyper; that copied the request state once more (+665 instructions per
+  request in `memcpy`) and C1 cells were 3.6–4.2% slower with ranges apart.
+  The future is now returned as is.

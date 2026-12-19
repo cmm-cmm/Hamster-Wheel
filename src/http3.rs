@@ -167,7 +167,7 @@ async fn serve_request(
         parts,
         RequestBody::Http3(Box::new(RecvBody::new(recv, declared))),
     );
-    let response = requests.call(request).await;
+    let Ok(response) = requests.call(request).await;
     let _ = send_response(&mut send, response, head_only, write_timeout).await;
 }
 

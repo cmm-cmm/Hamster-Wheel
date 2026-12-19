@@ -1035,7 +1035,9 @@ impl RequestService {
     pub(crate) fn call(
         &self,
         mut request: hyper::Request<RequestBody>,
-    ) -> impl Future<Output = hyper::Response<MaybeObserved>> + Send + use<> {
+    ) -> impl Future<Output = Result<hyper::Response<MaybeObserved>, std::convert::Infallible>>
+    + Send
+    + use<> {
         // Made before routing, so every backend sees it as a header.
         let assigned = self
             .request_id
@@ -1077,13 +1079,13 @@ impl RequestService {
             if let Some(value) = alt_svc {
                 response.headers_mut().insert(hyper::header::ALT_SVC, value);
             }
-            MaybeObserved::wrap(
+            Ok(MaybeObserved::wrap(
                 started,
                 access_log.as_ref(),
                 start,
                 metrics.as_ref(),
                 response,
-            )
+            ))
         }
     }
 }
@@ -1123,8 +1125,9 @@ async fn serve_http<I>(
             {
                 request.extensions_mut().insert(slot.clone());
             }
-            let response = requests.call(request.map(RequestBody::Hyper));
-            async move { Ok::<_, std::convert::Infallible>(response.await) }
+            // Returned as is: wrapping it in another future would copy the
+            // whole request state once more per request.
+            requests.call(request.map(RequestBody::Hyper))
         });
     if http2 {
         let activity = Arc::new(crate::http2::Activity::default());
