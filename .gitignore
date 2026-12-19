@@ -23,3 +23,6 @@ __pycache__/
 /.wrangler/
 /.cloudflare/
 /site/.cloudflare/
+
+# Composer packages of the RoadRunner benchmark worker (benchmarks/roadrunner).
+/benchmarks/roadrunner/vendor/

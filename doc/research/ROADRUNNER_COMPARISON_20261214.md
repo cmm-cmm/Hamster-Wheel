@@ -92,7 +92,7 @@ INFERENCE: cách của RoadRunner giúp PHP nhẹ việc khi xử lý upload, nh
 - Mục 3.1 và 3.2: đã làm, khóa `php.max_worker_memory` (byte, Linux và Windows; đọc `VmRSS` hoặc working set sau request, tối đa một lần mỗi giây) và `php.max_idle_time` (giây; chỉ áp dụng cho worker đã từng phục vụ). Lý do tái khởi động là `MaxMemory` / `MaxIdle`. Khi tắt, A/B `linux_http.py php` không thấy khác biệt đo được (`doc/BENCHMARKS.md`).
 - Mục 3.3: đã làm, khóa `php.sendfile_root`. Khác RoadRunner ở ba điểm: đường dẫn tuyệt đối chỉ được chấp nhận khi nằm dưới thư mục gốc (rồi vẫn đi qua kiểm tra containment trên handle), luật truy cập của host và chặn mã nguồn PHP vẫn áp dụng, và Hamster tự đặt header request `X-Sendfile-Type` để Symfony/Laravel dùng được.
 - Hành vi chi tiết ở `doc/PHP_WORKER.md` và `doc/CONFIGURATION.md`.
-- Chưa đo RoadRunner trên cùng máy với Hamster.
+- Ngày 19/12/2026 đã đo RoadRunner 3.5.0 cùng máy với Hamster và FrankenPHP (`benchmarks/frankenphp_linux.py --roadrunner`): ô static, worker và nén. Kết quả ở `doc/BENCHMARKS.md`, mục "Hamster, FrankenPHP and RoadRunner on one host".
 - Mục 5 (đọc mã nguồn): sd_notify đã làm; streaming response, PROXY protocol, dynamic allocator và bảng từng worker được ghi lại làm ứng viên sau 1.0, chờ chủ dự án quyết định.
 
 ## 5. Đọc mã nguồn bốn repo (bổ sung 14/12/2026)

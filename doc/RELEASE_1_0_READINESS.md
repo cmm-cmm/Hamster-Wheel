@@ -20,7 +20,7 @@ that bar, plus the open items here.
 | Bounded HTTP/1.1 and HTTP/2 over TLS | met; HTTP/2 on by default (owner decision C4) | `doc/TLS_V1.md`, `doc/HTTP2.md`, `doc/TLS_OPTIONS.md`, `doc/TLS_CERTIFICATE_RELOAD.md`; HTTP/2 findings fixed in `doc/SECURITY_REVIEW_0_9.md`; cost measured in `doc/BENCHMARKS.md`, "TLS and HTTP/2 against cleartext" |
 | Virtual hosts and deterministic routing | met | `doc/ROUTING.md`, router tests |
 | Transport and client metadata policy | met | `doc/HTTP_TRANSPORT_0_5.md`, `doc/APPLICATION_REQUEST_METADATA.md` |
-| Secure, bounded-memory static serving | met on Windows and Linux; other Unix targets not qualified | `doc/STATIC_CONTAINMENT.md`; Linux race harness `tests/containment_race.rs` (2026-12-14); `doc/research/IO_ARCHITECTURE_REVIEW_20261214.md` |
+| Secure, bounded-memory static serving | met on Windows and Linux; other Unix targets not qualified | `doc/STATIC_CONTAINMENT.md`; Linux and Windows race harness `tests/containment_race.rs` (2026-12-14, 2026-12-15); `doc/research/IO_ARCHITECTURE_REVIEW_20261214.md` |
 | FastCGI PHP compatibility | met | `doc/FASTCGI_V1.md`, `doc/PHP_APPLICATION_COMPATIBILITY.md` |
 | Persistent-worker adapter contract plus the qualified Laravel adapter | met | `doc/PHP_WORKER.md`, `doc/LARAVEL_WORKER_0_4.md`, `doc/WORKER_LIFECYCLE_0_3.md`; recycling on memory and idle time and X-Sendfile added on 2026-12-14 |
 | Minimal reliable reverse proxy | met | `doc/REVERSE_PROXY_V1.md` |
@@ -32,19 +32,41 @@ that bar, plus the open items here.
 ## Open before 1.0
 
 1. **Gate 8: stability surfaces.** The owner decides. A proposal follows.
-2. **Declared saturation points on Windows.**
-   - Linux is done: `benchmarks/linux_saturation.py` and the entry
-     "Concurrency sweep and declared saturation points" in
-     `doc/BENCHMARKS.md`, measured on a shared 4-vCPU host.
-   - Windows still has best-run and fixed-concurrency tables only. It needs
-     the same sweep, made with the .NET drivers.
-3. **Windows static performance.** `doc/WINDOWS_STATIC_PROFILING.md` keeps
-   the ETW work open. It needs a Windows host; nothing here can measure it.
-4. **Containment race harness on Windows.**
-   - Linux is covered (`doc/SECURITY_REVIEW_0_9.md`, "Containment race
-     harness").
-   - Windows decides containment on the opened handle as well, but no
-     concurrent rename or junction swap has been run against it.
+2. **Declared saturation points on Windows: closed (2026-12-15).**
+   - Linux: `benchmarks/linux_saturation.py` and "Concurrency sweep and
+     declared saturation points" in `doc/BENCHMARKS.md` (shared 4-vCPU host).
+   - Windows: `benchmarks/windows_saturation.ps1` (.NET `SocketsHttpHandler`)
+     and "Windows concurrency sweep and declared saturation points" in
+     `doc/BENCHMARKS.md` (i5-12400 6C/12T, PHP 8.5.13 NTS x64, 0 errors
+     across all 96 trials): `static` saturates at C8 (16,208 RPS),
+     `static_inline` at C4 (15,939 RPS), `php_w1` at C4 (20,028 RPS), and
+     `php_w4` at C16 (61,287 RPS; peak 63,102 RPS at C64).
+3. **Windows static performance: closed (2026-12-15).**
+   - Interleaved `static_io = "blocking_pool"` vs `"inline"` A/B ran on
+     Windows across 22 B, 64 KiB, 65 KiB and 1 MiB (`doc/BENCHMARKS.md`).
+     Both modes top out at ~15–16k RPS for small files, and `inline` hurts
+     C1 1 MiB p99 (15.27 vs 1.38 ms) and post-saturation p99 (36.87 vs
+     26.52 ms at C256), so `blocking_pool` remains the Windows default.
+   - Elevated WPR/ETW traces (`GeneralProfile + FileIO + Minifilter`, C4 and
+     C8, analyzed with `xperf` + `ntkrnlmp.pdb` per
+     `doc/WINDOWS_STATIC_PROFILING.md`) attributed the ~16k RPS ceiling
+     (`doc/BENCHMARKS.md`, "Windows static ETW profile"): 0 physical disk
+     I/O, 8 kernel `FileIo` IRPs and 24 minifilter callbacks per request
+     (5 minifilters on `D:` including Defender `WdFilter`, with `MsMpEng.exe`
+     using 8–10% non-idle system CPU), causing an NTFS/Filter Manager
+     `Executive` + `WrResource` lock convoy between blocking threads (3.6×
+     more `hw-blocking → hw-blocking` wakeups and 3.2×–4.8× slower `FileIo`
+     IRPs from C4 to C8, while Tokio handoffs stayed flat at ~1.14/request).
+     Reducing per-request `QueryInfo` IRPs or caching opened handles remains
+     post-1.0 R&D per the roadmap.
+4. **Containment race harness on Windows: closed (2026-12-15).**
+   - Linux (`2026-12-14`) and Windows (`2026-12-15`) are both covered by
+     `tests/containment_race.rs` and `sendfile::tests`
+     (`doc/SECURITY_REVIEW_0_9.md`, "Containment race harness"). Windows
+     served 942,547 requests across 44,057 NTFS junction retarget / directory
+     swap rounds in a 60-second release soak per mode with zero escapes, and
+     caught the pathname-model mutant in 0.10 s (`containment_race`) and
+     0.01 s (`sendfile`).
 5. **Installer and code signing.** Neither platform has them
    (`doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Not covered"). Two parts:
    - Signing needs a certificate the owner holds.
