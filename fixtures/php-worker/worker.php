@@ -72,12 +72,15 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             ['content-type', $sse ? 'text/event-stream' : 'text/plain; charset=utf-8'],
             ['cache-control', 'no-cache'],
         ], $sse ? ": open\n\n" : '');
+        // Built once, as the FrankenPHP and RoadRunner workers of the
+        // benchmarks build it.
+        $data = $bytes > 0 ? substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes) : '';
         for ($index = 0; $index < $chunks; $index++) {
             if ($index > 0 && $pause > 0) {
                 usleep($pause);
             }
             $piece = match (true) {
-                $bytes > 0 => substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes),
+                $bytes > 0 => $data,
                 $sse => "data: event {$index}\n\n",
                 default => "chunk {$index}\n",
             };
