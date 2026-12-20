@@ -30,6 +30,16 @@ use crate::{
     write_progress::WriteProgressTimeout,
 };
 
+/// A listener that could not be bound, named by its key and address, so an
+/// operator sees which one ("Address already in use" alone does not say).
+/// The error's kind is kept for callers that match on it.
+fn listen_error(key: &str, address: SocketAddr, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("cannot listen on {address} ({key}): {error}"),
+    )
+}
+
 #[derive(Debug)]
 pub enum ServerError {
     Io(io::Error),
@@ -225,13 +235,19 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(address) = config.listen_address() {
         match TcpListener::bind(address).await {
             Ok(socket) => listeners.push(Listener::cleartext(socket)),
-            Err(error) => return Err(stop_workers_after(&config, error).await),
+            Err(error) => {
+                let error = listen_error("server.listen", address, error);
+                return Err(stop_workers_after(&config, error).await);
+            }
         }
     }
     if let Some(tls) = config.tls() {
         match TcpListener::bind(tls.address()).await {
             Ok(socket) => listeners.push(Listener::tls(socket, Arc::clone(tls))),
-            Err(error) => return Err(stop_workers_after(&config, error).await),
+            Err(error) => {
+                let error = listen_error("server.tls.listen", tls.address(), error);
+                return Err(stop_workers_after(&config, error).await);
+            }
         }
         if tls.http3() {
             let transport = Arc::new(crate::http3::transport(&config.http_limits()));
@@ -1693,6 +1709,8 @@ mod tests {
             matches!(&error, ServerError::Io(io) if io.kind() == io::ErrorKind::AddrInUse),
             "{error}"
         );
+        // The message names the listener, not only the system error.
+        assert!(error.to_string().contains("(server.tls.listen)"), "{error}");
         assert!(
             TcpStream::connect(cleartext).await.is_err(),
             "the cleartext listener must not be left serving"

@@ -31,7 +31,7 @@ only the owner has; nothing in this list bumps the version or releases.
 | 6 | Windows on the current tree | **open** | CI builds and tests on Windows, but the last real Windows soak is 2026-12-14, before HTTP/3, streamed responses and the compressed-copy cache (the stream ring and shared body are Linux only). One `benchmarks/soak_windows.py` run on a Windows machine closes it | **Owner** (a Windows host) |
 | 7 | Real Linux host for the `.deb` | **open** | Only run under systemd in a container (item 7 of "Open before 1.0" below) | **Owner** (a host) |
 | 8 | Safe defaults | met | Reviewed 2026-12-20: TLS 1.2 minimum, session tickets off, dotfile path components refused by file handlers, query strings out of the access log, incoming request ids not trusted, body memory budget 64 MiB, header, body and write timeouts 30 s, PHP request timeout 5 s, HTTP/3 off | — |
-| 9 | Error messages and CLI | met with #75 | Configuration errors name the key, the value and the reason (`unknown field`, `cannot be canonicalized`, the TLS/cleartext conflict); #75 names a listener that cannot be bound and adds `--version` and `--help` | — |
+| 9 | Error messages and CLI | met | Configuration errors name the key, the value and the reason (`unknown field`, `cannot be canonicalized`, the TLS/cleartext conflict); #75 names a listener that cannot be bound and adds `--version` and `--help` | — |
 | 10 | License and third-party notices | met | MIT (`LICENSE`); `packaging/third-party-licenses.py --check` passes against `Cargo.lock`, including the HTTP/3 crates | — |
 | 11 | Maintainer identity | met | `KonexForge <contact@konexforge.com>` in `Cargo.toml`, the `.deb`, the Docker labels and the Windows resources since 2026-12-14; the owner confirmed name and address again on 2026-12-20 | — |
 | 12 | Security advisories in dependencies | met | The `Security Audit` CI job (`cargo audit`) is green on `dev` | — |
@@ -146,7 +146,7 @@ about mixing binaries.
 | Surface | Proposed class | What exactly is covered | Why |
 |---|---|---|---|
 | Configuration file schema | **Stable** | Every key in `doc/hamster.reference.toml` and `doc/CONFIGURATION.md`: its name, type, default and meaning. Unknown keys stay an error. | Operators write it, and a 1.x upgrade must not need a config rewrite. `deny_unknown_fields` already turns any break into a startup or `--validate` error rather than a silent change. |
-| Command line | **Stable** | `--config`, `--validate`, `--control <command>`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
+| Command line | **Stable** | `--config`, `--validate`, `--control <command>`, `--version` and `--help`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
 | Control commands | **Stable** names and outcomes: `ping`, `status`, `stop`, `reload`, `reload-certificates`. The text of `status` is **Unstable**. | Automation acts on success or failure, not on the wording. |
 | Admin HTTP endpoints | **Stable**: `GET`/`HEAD` `/health`, `/ready` (200 or 503) and `/metrics` | Load balancers and Prometheus scrape them. |
 | Metric names and labels | **Stable** for the names in `src/metrics.rs` at 1.0 and their label keys; new metrics may be added | Dashboards and alerts break silently when a name changes. |
