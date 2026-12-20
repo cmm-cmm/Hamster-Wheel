@@ -1,6 +1,7 @@
 # Readiness for 1.0.0
 
-Status on 2026-12-14, written on `dev-linux` after 0.9.1 was released.
+Status on 2026-12-14, written on `dev-linux` after 0.9.1 was released, with
+a checklist added on 2026-12-20 (next section).
 This document does not decide anything. It lists three things:
 
 - what the 1.0 contract in `doc/ROADMAP_0_5_TO_1_0.md` asks for, with
@@ -12,6 +13,33 @@ This document does not decide anything. It lists three things:
 
 The dev-to-main bar stays `doc/RELEASE_CRITERIA.md`. A 1.0 merge must meet
 that bar, plus the open items here.
+
+## Status on 2026-12-20: the 1.0 checklist
+
+Written on `dev` after #72-#74, when the owner asked to finish quality and
+stability for 1.0. Each line says what was checked, where the evidence is,
+and who can close what is left. **Owner** marks a decision or a resource
+only the owner has; nothing in this list bumps the version or releases.
+
+| # | Item | State | Evidence or what is left | Who |
+|---|---|---|---|---|
+| 1 | Tests on Linux and Windows | met | CI runs `cargo test`, clippy with all features and the PHP worker tests on `ubuntu-latest` and `windows-latest` for every PR; green on `dev` at #74 | — |
+| 2 | Fuzzing of every parser and connection path | met | `doc/FUZZING.md`, "Results, 2026-12-20: every target": all eight targets rerun ten minutes each on `dev` after #74, no finding; `http2_connection` with `-O` because of h2's upstream debug assertion (finding 3) | — |
+| 3 | Soak (Linux) | met | `doc/SOAK.md`, "60 minutes on dev after #72-#74": 61.7 million requests across seven clients with the stream ring and 256 KiB bodies, 0 errors, RSS 27.6 to 29.7 MiB, descriptors and threads flat. A run of several hours on a real host would rule out a slow leak (see 7) | — |
+| 4 | Overload: queue, body budget, connections, timeouts | met | `doc/SOAK.md`, "Overload, Linux (2026-12-20)": four phases pass; the body-refusal `Connection: close` fix (#74) came out of it | — |
+| 5 | Memory growth | met on Linux | Soak RSS levels off (see 3); five rounds of the body-budget overload end within 40-46 MiB | — |
+| 6 | Windows on the current tree | **open** | CI builds and tests on Windows, but the last real Windows soak is 2026-12-14, before HTTP/3, streamed responses and the compressed-copy cache (the stream ring and shared body are Linux only). One `benchmarks/soak_windows.py` run on a Windows machine closes it | **Owner** (a Windows host) |
+| 7 | Real Linux host for the `.deb` | **open** | Only run under systemd in a container (item 7 of "Open before 1.0" below) | **Owner** (a host) |
+| 8 | Safe defaults | met | Reviewed 2026-12-20: TLS 1.2 minimum, session tickets off, dotfile path components refused by file handlers, query strings out of the access log, incoming request ids not trusted, body memory budget 64 MiB, header, body and write timeouts 30 s, PHP request timeout 5 s, HTTP/3 off | — |
+| 9 | Error messages and CLI | met | Configuration errors name the key, the value and the reason (`unknown field`, `cannot be canonicalized`, the TLS/cleartext conflict); #75 names a listener that cannot be bound and adds `--version` and `--help` | — |
+| 10 | License and third-party notices | met | MIT (`LICENSE`); `packaging/third-party-licenses.py --check` passes against `Cargo.lock`, including the HTTP/3 crates | — |
+| 11 | Maintainer identity | met | `KonexForge <contact@konexforge.com>` in `Cargo.toml`, the `.deb`, the Docker labels and the Windows resources since 2026-12-14; the owner confirmed name and address again on 2026-12-20 | — |
+| 12 | Security advisories in dependencies | met | The `Security Audit` CI job (`cargo audit`) is green on `dev` | — |
+| 13 | Gate 8: which surfaces 1.x keeps stable | **open** | The proposal below. Since it was written, 0.9.x gained `server.tls.http3`, `compress_cache`, streamed worker responses and the Linux descriptors `HAMSTER_BODY_FD`, `HAMSTER_BULK_FD` and `HAMSTER_RING_FD`; the proposal would put the two keys under the stable configuration schema, and the streaming frames and descriptors under the unstable worker protocol, whose one-build rule covers them | **Owner** |
+| 14 | HTTP/3 default | **open** | Opt-in (`server.tls.http3 = false`). Fuzzed 2026-12-19 and 2026-12-20 and soaked 20 minutes on 2026-12-19; the roadmap does not require HTTP/3 for 1.0. Keeping it opt-in for 1.0 is the conservative choice | **Owner** |
+| 15 | Installer and code signing | **open** | Item 5 below | **Owner** |
+| 16 | Third-party security review | **open** | Item 6 below | **Owner** |
+| 17 | Version 1.0.0 and the release | not started | Only on the owner's word, after the items the owner wants closed | **Owner** |
 
 ## The 1.0 contract, item by item
 
