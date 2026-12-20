@@ -39,7 +39,7 @@ only the owner has; nothing in this list bumps the version or releases.
 | 14 | HTTP/3 default | **open** | Opt-in (`server.tls.http3 = false`). Fuzzed 2026-12-19 and 2026-12-20 and soaked 20 minutes on 2026-12-19; the roadmap does not require HTTP/3 for 1.0. Keeping it opt-in for 1.0 is the conservative choice | **Owner** |
 | 15 | Installer and code signing | **open** | Item 5 below | **Owner** |
 | 16 | Third-party security review | **open** | Item 6 below | **Owner** |
-| 17 | Version 1.0.0 and the release | not started | Only on the owner's word, after the items the owner wants closed | **Owner** |
+| 17 | Version 1.0.0 and the release | not started | The owner chose on 2026-12-20 to release 0.10.0 first, with this list as it stands; 1.0.0 only on the owner's word, after the items the owner wants closed | **Owner** |
 
 ## The 1.0 contract, item by item
 

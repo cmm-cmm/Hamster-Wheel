@@ -248,7 +248,7 @@ pub fn request_headers(data: &[u8]) {
 
 /// Serves `data` as the bytes of one cleartext HTTP/1.1 connection.
 pub fn http1_connection(data: &[u8]) {
-    check_containment(&serve(Bytes::copy_from_slice(data), false));
+    check_containment(data, &serve(Bytes::copy_from_slice(data), false));
 }
 
 /// Serves `data` as the frames of one HTTP/2 connection, after the client
@@ -260,7 +260,8 @@ pub fn http2_connection(data: &[u8]) {
     let mut input = Vec::with_capacity(PREFACE.len() + data.len());
     input.extend_from_slice(PREFACE);
     input.extend_from_slice(data);
-    check_containment(&serve(Bytes::from(input), true));
+    let output = serve(Bytes::from(input), true);
+    check_containment(data, &output);
 }
 
 /// Serves `data` as one HTTP/3 connection over an in-memory QUIC transport
@@ -289,7 +290,7 @@ pub fn http3_connection(data: &[u8]) {
         );
     });
     let output = output.lock().expect("fuzz output").clone();
-    check_containment(&output);
+    check_containment(data, &output);
 }
 
 fn http3_segments(mut data: &[u8]) -> (Vec<u8>, Vec<Bytes>) {
@@ -321,10 +322,23 @@ mod memory_quic;
 const ESCAPED: &[u8] = b"ESCAPED-7f3a9c2e";
 const PHP_SOURCE: &[u8] = b"PHPSOURCE-51b2d0aa";
 
-fn check_containment(output: &[u8]) {
+/// `input` is what the client sent. A secret it carries itself may come back
+/// legitimately: a redirect with `keep_path` echoes the request path in its
+/// `Location`, and `trust_incoming` echoes an `X-Request-Id`. The fuzzer
+/// learns the markers from this very comparison, so it does send them. A
+/// secret the request carries is therefore not checked for that input; every
+/// input without it still is.
+fn check_containment(input: &[u8], output: &[u8]) {
+    let count = |haystack: &[u8], secret: &[u8]| {
+        haystack
+            .windows(secret.len())
+            .filter(|window| *window == secret)
+            .count()
+    };
     for secret in [ESCAPED, PHP_SOURCE] {
+        let echoed = count(input, secret);
         assert!(
-            !output.windows(secret.len()).any(|window| window == secret),
+            echoed > 0 || count(output, secret) == 0,
             "served {}",
             String::from_utf8_lossy(secret)
         );
@@ -591,7 +605,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output)
         );
-        check_containment(&output);
+        check_containment(&input, &output);
         // Arbitrary bytes through the entry point itself.
         http3_connection(&input);
         http3_connection(&[]);
@@ -743,7 +757,27 @@ mod tests {
             redirected.contains("x-request-id: trace-9\r\n"),
             "{redirected}"
         );
-        check_containment(redirected.as_bytes());
+        check_containment(b"", redirected.as_bytes());
+
+        // A marker in the request path comes back in the redirect's
+        // `Location`: that is an echo, not an escape.
+        let echo = "GET /old/ESCAPED-7f3a9c2e HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let echoed = http1(echo);
+        assert!(
+            echoed.contains("location: /old/ESCAPED-7f3a9c2e\r\n"),
+            "{echoed}"
+        );
+        check_containment(echo.as_bytes(), echoed.as_bytes());
+        let escaped = std::panic::catch_unwind(|| {
+            check_containment(
+                b"GET / HTTP/1.1\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\n\r\nESCAPED-7f3a9c2e",
+            )
+        });
+        assert!(
+            escaped.is_err(),
+            "a secret the request did not carry must fail"
+        );
 
         let headed = http1(
             "GET /text/page.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",

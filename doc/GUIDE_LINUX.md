@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel trên Linux
 
-Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster Wheel v0.9.1** (sản phẩm của [KonexForge](https://konexforge.com)) trên Linux từ gói **`.deb`** (Debian 12+, Ubuntu 22.04+) và gói **`.tar.gz`** (mọi bản phân phối Linux glibc >= 2.34).
+Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster Wheel v0.10.0** (sản phẩm của [KonexForge](https://konexforge.com)) trên Linux từ gói **`.deb`** (Debian 12+, Ubuntu 22.04+) và gói **`.tar.gz`** (mọi bản phân phối Linux glibc >= 2.34).
 
 ---
 
@@ -8,14 +8,14 @@ Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster
 
 | Bản phân phối | Gói khuyến nghị | Tương thích glibc |
 | --- | --- | --- |
-| Debian 12+, Ubuntu 22.04+ / 24.04+ | `hamster-wheel_0.9.1-1_amd64.deb` | `libc6 >= 2.34` (tích hợp sẵn user, conffile 0640 & systemd unit) |
-| Fedora, RHEL, Rocky, AlmaLinux, Arch, Alpine glibc, cài không cần root | `hamster-wheel-0.9.1-linux-x86_64.tar.gz` | `libc6 >= 2.34` (giải nén chạy ngay từ thư mục bất kỳ) |
+| Debian 12+, Ubuntu 22.04+ / 24.04+ | `hamster-wheel_0.10.0-1_amd64.deb` | `libc6 >= 2.34` (tích hợp sẵn user, conffile 0640 & systemd unit) |
+| Fedora, RHEL, Rocky, AlmaLinux, Arch, Alpine glibc, cài không cần root | `hamster-wheel-0.10.0-linux-x86_64.tar.gz` | `libc6 >= 2.34` (giải nén chạy ngay từ thư mục bất kỳ) |
 
 Kiểm tra toàn vẹn trước khi cài:
 ```sh
-sha256sum -c hamster-wheel_0.9.1-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_0.10.0-1_amd64.deb.sha256
 # hoặc:
-sha256sum -c hamster-wheel-0.9.1-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-0.10.0-linux-x86_64.tar.gz.sha256
 ```
 
 ---
@@ -25,12 +25,12 @@ sha256sum -c hamster-wheel-0.9.1-linux-x86_64.tar.gz.sha256
 ### 2.1. Cài bằng `.deb` (Debian / Ubuntu)
 
 ```sh
-sudo dpkg -i hamster-wheel_0.9.1-1_amd64.deb
+sudo dpkg -i hamster-wheel_0.10.0-1_amd64.deb
 ```
 
 Kiểm tra metadata gói (tùy chọn):
 ```sh
-dpkg-deb -I hamster-wheel_0.9.1-1_amd64.deb
+dpkg-deb -I hamster-wheel_0.10.0-1_amd64.deb
 ```
 
 Gói `.deb` tự động:
@@ -53,8 +53,8 @@ sudo systemctl status hamster-wheel
 ### 2.2. Cài bằng `.tar.gz` (Linux khác hoặc cài vào `/opt`)
 
 ```sh
-tar xzf hamster-wheel-0.9.1-linux-x86_64.tar.gz
-cd hamster-wheel-0.9.1-linux-x86_64
+tar xzf hamster-wheel-0.10.0-linux-x86_64.tar.gz
+cd hamster-wheel-0.10.0-linux-x86_64
 
 ./bin/hamster-wheel --config hamster.toml --validate
 ./bin/hamster-wheel --config hamster.toml
@@ -268,7 +268,7 @@ Khuyến nghị dùng sẵn `rotate_bytes` + `keep` tích hợp của Hamster (x
   ```
 - **Nâng cấp `.deb`:**
   ```sh
-  sudo dpkg -i hamster-wheel_0.9.1-1_amd64.deb
+  sudo dpkg -i hamster-wheel_0.10.0-1_amd64.deb
   ```
   `postinst` tự giữ nguyên `/etc/hamster-wheel/hamster.toml` đã chỉnh sửa và chạy `systemctl try-restart` (chỉ restart nếu dịch vụ đang chạy; `ExecStartPre --validate` sẽ chặn restart nếu cấu hình không tương thích).
 - **Gỡ bỏ sạch:**

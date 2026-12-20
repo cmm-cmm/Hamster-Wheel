@@ -282,7 +282,7 @@ before the soak started). The first version of the harness made a fresh
 ## Results, 2026-12-20: every target on dev after #72-#74
 
 Every target rerun for ten minutes from its committed corpus on `dev` at
-f49ac29, one after another on the same 4 vCPU host, with debug assertions
+f49ac29, two at a time on the same 4 vCPU host, with debug assertions
 except `http2_connection`, which runs with `-O` (finding 3: the debug build
 stops on h2's own `debug_assert!` after about 132,000 inputs; the input it
 stopped on runs clean on the `-O` build).
