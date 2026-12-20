@@ -693,11 +693,41 @@ function hamster_ring(): ?stdClass
             if ($file !== false) {
                 stream_set_read_buffer($file, 0);
                 stream_set_write_buffer($file, 0);
-                $ring = (object) ['file' => $file, 'size' => (int) $size, 'next' => 0, 'released' => 0];
+                $ring = (object) ['file' => $file, 'size' => (int) $size, 'next' => 0, 'released' => 0,
+                    'map' => hamster_ring_map((int) $fd, (int) $size)];
             }
         }
     }
     return $ring;
+}
+
+/**
+ * Maps the stream ring into this process with FFI, where FFI is loaded and
+ * allowed (the CLI allows it under the default ffi.enable=preload), so a chunk
+ * is copied straight into the memory the server reads instead of through
+ * write(2), which locks and unlocks every 4 KiB page of it. Null without FFI,
+ * or with HAMSTER_RING_FFI=0: the ring is then written through its file.
+ */
+function hamster_ring_map(int $fd, int $size): ?stdClass
+{
+    if (getenv('HAMSTER_RING_FFI') === '0' || ! extension_loaded('ffi')) {
+        return null;
+    }
+    try {
+        $ffi = FFI::cdef('void *mmap(void *addr, size_t length, int prot, int flags, int fd, long offset);');
+        // PROT_READ | PROT_WRITE, MAP_SHARED.
+        $address = $ffi->mmap(null, HAMSTER_RING_HEADER + $size, 3, 1, $fd, 0);
+        if ($address === null || $ffi->cast('intptr_t', $address)->cdata === -1) {
+            return null;
+        }
+        return (object) [
+            'ffi' => $ffi,
+            'bytes' => $ffi->cast('unsigned char *', $address),
+            'released' => $ffi->cast('uint64_t *', $address),
+        ];
+    } catch (Throwable) {
+        return null;
+    }
 }
 
 /**
@@ -720,18 +750,28 @@ function hamster_ring_send($stdout, int $id, string $data): bool
     $end = $position + $length;
     if ($end - $ring->released > $ring->size) {
         // Ask the server how far it has got before giving up on the ring.
-        fseek($ring->file, 0);
-        $header = fread($ring->file, 8);
-        if (! is_string($header) || strlen($header) !== 8) {
-            return false;
+        if ($ring->map !== null) {
+            // One aligned 8-byte load of the value the server stores whole.
+            $ring->released = $ring->map->released[0];
+        } else {
+            fseek($ring->file, 0);
+            $header = fread($ring->file, 8);
+            if (! is_string($header) || strlen($header) !== 8) {
+                return false;
+            }
+            $ring->released = unpack('P', $header)[1];
         }
-        $ring->released = unpack('P', $header)[1];
         if ($end - $ring->released > $ring->size) {
             return false;
         }
     }
-    fseek($ring->file, HAMSTER_RING_HEADER + $position % $ring->size);
-    hamster_write_all($ring->file, $data);
+    $offset = HAMSTER_RING_HEADER + $position % $ring->size;
+    if ($ring->map !== null) {
+        FFI::memcpy(FFI::addr($ring->map->bytes[$offset]), $data, $length);
+    } else {
+        fseek($ring->file, $offset);
+        hamster_write_all($ring->file, $data);
+    }
     $ring->next = $end;
     hamster_write_all(
         $stdout,

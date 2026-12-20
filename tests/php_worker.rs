@@ -5527,18 +5527,36 @@ async fn large_frames_through_the_bulk_socket_arrive_exactly_and_in_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires repository php/8.5/php.exe"]
 async fn streams_through_the_ring_wrap_and_fall_back_without_losing_a_byte() {
+    streams_through_the_ring(&[], None).await;
+}
+
+/// The same through the ring's file, as a worker without FFI writes it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn streams_through_the_ring_file_without_ffi_without_losing_a_byte() {
+    streams_through_the_ring(&[("HAMSTER_RING_FFI", "0")], Some("file")).await;
+}
+
+/// Streams 12 MiB to a client that stalls, so the ring wraps and fills and
+/// chunks fall back to the bulk socket, then streams of other sizes. With
+/// `writes` set, the worker must write the ring that way ("file" or
+/// "mapped"); otherwise either.
+#[cfg(target_os = "linux")]
+async fn streams_through_the_ring(env: &[(&str, &str)], writes: Option<&str>) {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
     let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
-        1,
-        &script,
-        &[],
-        false,
+        1, &script, env, false,
     )))
     .await;
     let pool = server.runtime.php_worker().unwrap();
     let initial = pool.snapshot();
     let ring = server.request(&close_request("/ring")).await;
-    assert_eq!(split_response(&ring).1, b"yes");
+    let way = String::from_utf8_lossy(split_response(&ring).1).into_owned();
+    match writes {
+        Some(expected) => assert_eq!(way, expected),
+        None => assert!(way == "file" || way == "mapped", "ring: {way}"),
+    }
     let pattern = b"0123456789abcdef";
     let piece = |bytes: usize| -> Vec<u8> { (0..bytes).map(|index| pattern[index % 16]).collect() };
 
