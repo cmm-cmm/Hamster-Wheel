@@ -156,8 +156,8 @@ def wait_for_port(port, seconds=15):
     raise SystemExit(f"port {port} never opened")
 
 
-def load(oha, path, requests, concurrency, method, body, headers=()):
-    command = [oha, "--no-tui", "--output-format", "json", "-n", str(requests),
+def load(oha, path, requests, concurrency, method, body, headers=(), prefix=()):
+    command = [*prefix, oha, "--no-tui", "--output-format", "json", "-n", str(requests),
                "-c", str(concurrency), "-m", method]
     if body is not None:
         command += ["-d", body]

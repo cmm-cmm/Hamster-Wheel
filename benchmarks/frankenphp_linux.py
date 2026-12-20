@@ -10,7 +10,7 @@ fixtures/php-worker/worker.php does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
       [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
-      [--compress] [--prefork] [--fpm PATH] [GROUP ...]
+      [--compress] [--prefork] [--fpm PATH] [--pin] [GROUP ...]
 
 GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
@@ -54,6 +54,13 @@ per-request CGI scripts (it accepts FastCGI but does not call it), so the
 classic group has no RoadRunner arm; the laravel and rows groups have none
 either, since they would need an Octane application built for RoadRunner.
 With three arms each cell runs H F R R F H H F R.
+--pin splits the CPUs this process may use in two halves and runs every
+server process (Hamster, FrankenPHP, RoadRunner, php-cgi or PHP-FPM) on the
+first half and oha on the second, through `taskset`. Without it the servers
+and oha share every CPU, and on a small host oha's own work (receiving each
+response, about half of four vCPUs for small files) decides much of the
+rate. Each server sizes its threads from the CPUs it is given (Hamster and
+Tokio, Go's GOMAXPROCS). Rows record the split as "pin".
 RoadRunner sends each request's context to PHP as protobuf. Without the C
 extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
 2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
@@ -288,10 +295,10 @@ def fpm_socket(directory):
     return os.path.join(directory, "fpm.sock")
 
 
-def start_fpm(fpm, directory):
+def start_fpm(fpm, directory, cpus=None):
     config = write(os.path.join(directory, "fpm.conf"),
                    FPM_POOL.format(directory=directory, socket=fpm_socket(directory)))
-    process = subprocess.Popen([fpm, "-F", "-R", "-y", config, "-p", directory],
+    process = subprocess.Popen(pinned(cpus, [fpm, "-F", "-R", "-y", config, "-p", directory]),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 10
     while not os.path.exists(fpm_socket(directory)):
@@ -301,15 +308,34 @@ def start_fpm(fpm, directory):
     return process
 
 
+def cpu_halves():
+    """The CPUs this process may use, split for --pin: servers, then oha."""
+    cpus = sorted(os.sched_getaffinity(0))
+    if len(cpus) < 2:
+        raise SystemExit("--pin needs at least two CPUs")
+    half = len(cpus) // 2
+    return ",".join(map(str, cpus[:half])), ",".join(map(str, cpus[half:]))
+
+
+def pinned(cpus, command):
+    """`command` run on `cpus` through taskset, or as it is without a split."""
+    return ["taskset", "-c", cpus, *command] if cpus else list(command)
+
+
 def measure(oha, command, environment, path, requests, concurrency, expected, method, body,
-            fastcgi, warmup, headers=(), fpm=None):
+            fastcgi, warmup, headers=(), fpm=None, pin=None):
+    server_cpus, client_cpus = pin or (None, None)
+    command = pinned(server_cpus, command)
+    client = pinned(client_cpus, ())
     cgi = None
     if fastcgi and fpm:
-        cgi = start_fpm(*fpm)
+        cgi = start_fpm(*fpm, server_cpus)
     elif fastcgi:
         cgi_environment = dict(os.environ, PHP_FCGI_CHILDREN="4", PHP_FCGI_MAX_REQUESTS="0")
-        cgi = subprocess.Popen([f"{REPO}/php/8.5/php-cgi", "-d", "output_buffering=0", "-b",
-                                f"127.0.0.1:{lh.FASTCGI_PORT}"], env=cgi_environment,
+        cgi = subprocess.Popen(pinned(server_cpus, [f"{REPO}/php/8.5/php-cgi", "-d",
+                                                    "output_buffering=0", "-b",
+                                                    f"127.0.0.1:{lh.FASTCGI_PORT}"]),
+                               env=cgi_environment,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         lh.wait_for_port(lh.FASTCGI_PORT)
     server = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL,
@@ -317,11 +343,11 @@ def measure(oha, command, environment, path, requests, concurrency, expected, me
     try:
         lh.wait_for_port(8080)
         time.sleep(0.5)
-        lh.load(oha, path, warmup, min(concurrency, 8), method, body, headers)
+        lh.load(oha, path, warmup, min(concurrency, 8), method, body, headers, client)
         time.sleep(0.3)
         before = lh.cpu_ticks(server.pid)
         cgi_before = lh.cpu_ticks(cgi.pid) if cgi else {}
-        result = lh.load(oha, path, requests, concurrency, method, body, headers)
+        result = lh.load(oha, path, requests, concurrency, method, body, headers, client)
         after = lh.cpu_ticks(server.pid)
         cgi_after = lh.cpu_ticks(cgi.pid) if cgi else {}
         cpu = sum(v - before.get(p, 0) for p, v in after.items()) / lh.TICK
@@ -350,6 +376,7 @@ def main():
     parser.add_argument("--roadrunner")
     parser.add_argument("--roadrunner-protobuf")
     parser.add_argument("--oha", default="oha")
+    parser.add_argument("--pin", action="store_true")
     parser.add_argument("--laravel")
     parser.add_argument("--respond-before-cleanup", action="store_true")
     parser.add_argument("--compress", action="store_true")
@@ -363,6 +390,7 @@ def main():
     if roadrunner and not os.path.isdir(os.path.join(ROADRUNNER_DIR, "vendor")):
         parser.error(f"run `composer install` in {ROADRUNNER_DIR} first")
     laravel = os.path.abspath(args.laravel) if args.laravel else None
+    pin = cpu_halves() if args.pin else None
     groups = args.groups
     if "all" in groups:
         groups = ["static", "worker", "stream", "classic", "compress"] + (["laravel"] if laravel else [])
@@ -471,7 +499,7 @@ def main():
                                              concurrency,
                                              expected, method, body,
                                              group == "classic" and arm == "hamster", warmup,
-                                             headers, fpm))
+                                             headers, fpm, pin))
                 for arm, runs in rows.items():
                     runs.sort(key=lambda r: r["rps"])
                     median = runs[len(runs) // 2]
@@ -491,6 +519,8 @@ def main():
                         if group == "worker":
                             extra["php"] = os.path.realpath(args.php)
                             extra["ext_protobuf"] = rr_protobuf is not None
+                    if pin:
+                        extra["pin"] = f"servers {pin[0]}, oha {pin[1]}"
                     print(json.dumps(dict(
                         cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)
