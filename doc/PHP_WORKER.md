@@ -500,6 +500,9 @@ Message kinds are:
   fields of `RESPONSE` up to and including the body length, with no body
   bytes; the body is that many bytes at the start of the worker's shared body
   file (see "Shared body file").
+- `STREAM_CHUNK_SHARED (19)`: request ID `u64`, position `u64`, length
+  `u32`. A streamed chunk of that many bytes in the worker's stream ring (see
+  "Stream ring").
 
 ### Responses larger than a frame
 
@@ -637,6 +640,35 @@ it between responses, counted in its shared memory. A file shorter than the
 declared length fails the request with `502` and retires the generation, as
 any protocol error. Prefork workers, Windows and a file the kernel refuses
 (no `memfd_create`) use frames. The version stays 3.
+
+### Stream ring (Linux)
+
+A spawned worker on Linux also gets a second in-memory file as descriptor 5,
+named by `HAMSTER_RING_FD=5`, with the size of its data region in
+`HAMSTER_RING_BYTES` (4 MiB). Hamster maps the same file into its own memory.
+A streamed chunk of 32 KiB or more is written into the ring and announced on
+stdout with `STREAM_CHUNK_SHARED`; Hamster hands the client a view of the
+mapped bytes, so the chunk is not copied through a pipe or socket into the
+server and back out. The first 4096 bytes of the file are a header: its first
+eight bytes are the position up to which Hamster has finished with the data
+(sent it to the client or dropped it), little-endian. The data region is used
+as a ring of growing positions; position `p` is at byte `4096 + p % size`.
+A chunk never wraps: one that would cross the end starts at the next multiple
+of the size, and that gap counts as finished. The worker writes a chunk only
+where its end minus the finished position is at most the size, reading the
+header again when its own copy says there is no room; with no room it sends
+the chunk through the bulk socket as before, so a slow client never blocks
+the ring for anyone else. Hamster refuses, and retires the generation for,
+a chunk announced anywhere but where the ring continues or over data it has
+not finished with. Chunks whose announcements Hamster has already read in
+and that continue one another go to the client as one view, up to 1 MiB.
+
+`hamster_stream_write()` does this by itself. On the benchmark host a 1 MiB
+stream in 16 pieces of 64 KiB went from 2,245 to 4,838 RPS against the bulk
+socket, with CPU per request from 1,217 to 560 µs, which is FrankenPHP's
+rate (doc/BENCHMARKS.md, 2026-12-20). The ring keeps up to 4 MiB per worker
+once used, counted in its shared memory. Prefork workers, Windows and a
+worker that never opens descriptor 5 send chunks in frames.
 
 ### Responding before cleanup (opt-in)
 

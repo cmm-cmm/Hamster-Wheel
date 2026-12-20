@@ -5518,6 +5518,65 @@ async fn large_frames_through_the_bulk_socket_arrive_exactly_and_in_order() {
     server.stop().await;
 }
 
+/// On Linux streamed chunks of 32 KiB or more go through the worker's
+/// stream ring: a stream several times the ring's size, read by a client
+/// that first stalls until the ring is full and the worker falls back to
+/// the bulk socket, arrives exactly; so do others after it, and the worker
+/// is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn streams_through_the_ring_wrap_and_fall_back_without_losing_a_byte() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        false,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+    let ring = server.request(&close_request("/ring")).await;
+    assert_eq!(split_response(&ring).1, b"yes");
+    let pattern = b"0123456789abcdef";
+    let piece = |bytes: usize| -> Vec<u8> { (0..bytes).map(|index| pattern[index % 16]).collect() };
+
+    // 12 MiB in pieces of 1 MiB; the client reads nothing for a while.
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(&close_request("/stream?chunks=12&bytes=1048576"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, body) = split_response(&received);
+    assert!(String::from_utf8_lossy(head).starts_with("HTTP/1.1 200 OK\r\n"));
+    assert_eq!(decode_chunked(body), piece(1_048_576).repeat(12));
+
+    for (chunks, bytes) in [(40, 65_536), (3, 3_000_000), (7, 40_000)] {
+        let response = server
+            .request(&close_request(&format!(
+                "/stream?chunks={chunks}&bytes={bytes}"
+            )))
+            .await;
+        let (_, body) = split_response(&response);
+        assert_eq!(
+            decode_chunked(body),
+            piece(bytes).repeat(chunks),
+            "{chunks} x {bytes}"
+        );
+    }
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
 /// On Linux a large body goes through the worker's shared body file
 /// (RESPONSE_SHARED): every size around its bounds arrives exactly, before
 /// cleanup too, and the worker is kept.

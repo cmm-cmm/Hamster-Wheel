@@ -5007,3 +5007,27 @@ three runs per server, alternated. Raw rows:
   this cell here; the limit is moving 1 MiB through loopback TCP on two
   vCPUs. Hamster is at about half of it, which is where the remaining work
   is.
+
+### 2026-12-20 — Streamed chunks through a shared ring (Linux)
+
+Asked for: the 1 MiB stream cell at 1.5x FrankenPHP. A worker now writes
+streamed chunks of 32 KiB or more into a 4 MiB ring in memory that Hamster
+maps, and Hamster sends the client views of it (doc/PHP_WORKER.md, "Stream
+ring"). Release builds, 4 vCPU host, four workers, oha C16, three runs
+alternated; the base is `dev` with #66 (chunks already waiting joined into
+one write). Raw rows: `benchmarks/results/stream_ring_20261220.jsonl`.
+
+| Build | 1 MiB in 16 × 64 KiB, RPS (runs) | CPU µs |
+|---|---|---:|
+| bulk socket (#66) | 2,207 / 2,245 / 2,255 | 1,217 |
+| ring, one view per chunk | 3,305 / 3,869 / 4,512 | 713 |
+| ring, chunks already read in joined into one view | 4,733 / 4,838 / 4,928 | 560 |
+
+- FACT: against FrankenPHP 1.14.1, shared CPUs: 4,741 / 4,025 (1.18x), CPU
+  587 / 610 µs per request; pinned (server on two vCPUs, oha on two): 3,197
+  / 3,349 (0.95x). SSE C64 in the same runs: 1.78x shared, 2.49x pinned.
+- FACT: the cell's ceiling pinned is nginx serving a static 1 MiB file with
+  `sendfile`, 4,004-4,190 RPS (entry above).
+- INFERENCE: Hamster now spends what FrankenPHP spends on this cell, most of
+  it the kernel's TCP send of 1 MiB, which any server pays; 1.5x would need
+  half of that, below what nginx does with no PHP at all.

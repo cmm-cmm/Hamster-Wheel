@@ -45,6 +45,9 @@ const FORKED: u8 = 12;
 /// a worker sends these, so the version stays 3.
 const STREAM_HEAD: u8 = 13;
 const STREAM_CHUNK: u8 = 14;
+/// A streamed chunk written to the worker's stream ring (Linux): request ID,
+/// position (u64) and length (u32); see `stream_ring` in php_worker.rs.
+const STREAM_CHUNK_SHARED: u8 = 19;
 const STREAM_END: u8 = 15;
 /// Server to worker, only during a streamed response: the client has gone,
 /// so the worker may stop producing. It still ends with STREAM_END.
@@ -904,6 +907,11 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StreamFrame {
     Chunk(Bytes),
+    /// A chunk in the worker's stream ring, at this position and length.
+    Shared {
+        position: u64,
+        length: u64,
+    },
     End,
 }
 
@@ -918,7 +926,7 @@ where
     R: AsyncRead + Unpin,
 {
     let (kind, rest) = read_frame_start(reader).await?;
-    if kind != STREAM_CHUNK && kind != STREAM_END {
+    if kind != STREAM_CHUNK && kind != STREAM_END && kind != STREAM_CHUNK_SHARED {
         return Err(ProtocolError::Invalid(format!(
             "expected STREAM_CHUNK or STREAM_END, received {kind}"
         )));
@@ -937,6 +945,12 @@ where
     if kind == STREAM_END {
         decoder.finish()?;
         return Ok(StreamFrame::End);
+    }
+    if kind == STREAM_CHUNK_SHARED {
+        let position = decoder.u64()?;
+        let length = u64::from(decoder.u32()?);
+        decoder.finish()?;
+        return Ok(StreamFrame::Shared { position, length });
     }
     let start = decoder.position;
     Ok(StreamFrame::Chunk(Bytes::from(payload).slice(start..)))
