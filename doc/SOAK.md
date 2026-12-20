@@ -464,5 +464,62 @@ are recorded and the summary line (exit code, server log) is not.
   every sample.
 - INFERENCE: thirty minutes of the stream ring and large bodies under mixed
   load show no growth beyond what caches and allocator arenas take early,
-  and no failure. The 60-minute run is still to do; the session cannot keep
-  a command running that long.
+  and no failure. The 60-minute run of the same clients follows.
+
+# Soak run, Linux, 60 minutes on dev after #72-#74 (2026-12-20)
+
+The 60-minute run of the 30-minute one above, on `dev` with the day's three
+merges together: the real-application benchmark (#72), one write and no
+`wait4` per PHP request (#73) and the stability checks with the
+body-refusal fix (#74). Raw rows:
+[`soak_stream60_20261220.jsonl`](../benchmarks/results/soak_stream60_20261220.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 60 --cycle 60 --full --stream`, release
+build of `dev` at f49ac29, 4 vCPU Xeon 2.10 GHz, kernel 6.18. Same seven
+clients and the same reload every five cycles as the 30-minute run. Fuzz
+targets ran on the same host for most of the hour, which is why rates vary
+by up to a factor of 2.7 between cycles.
+
+## Result
+
+FACT: 59 cycles, **61,697,416 requests, 0 unexpected statuses, 0 client
+errors**, 11 configuration and certificate reloads, `/ready` 200 after
+every cycle, exit code 0 on SIGTERM, server log rotated into
+`access.jsonl`, `.1` and `.2`.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 24,229,940 | 3,798 / 10,439 |
+| h1_churn | 7,729,613 | 1,238 / 3,333 |
+| h2_static | 17,442,799 | 2,787 / 7,624 |
+| worker (4 prefork workers) | 5,300,536 | 844 / 2,261 |
+| fpm | 3,146,220 | 497 / 1,335 |
+| stream (1 MiB through the ring) | 2,345,787 | 382 / 1,018 |
+| echo (256 KiB each way) | 1,502,521 | 235 / 627 |
+
+- **Server RSS** after cycles 1, 6, 11 ... 56 (KiB): 28,248, 29,000,
+  29,276, 29,368, 29,636, 29,700, 29,908, 30,160, 30,180, 30,196, 30,348,
+  30,384. It rose by 1.4 MiB in the first half hour and by 0.65 MiB in the
+  second.
+- **PHP workers' RSS** together: 217,048 KiB after the first cycle,
+  217,080 KiB after the last.
+- **Descriptors** 51-55, **threads** 8-9, **worker processes** 9 in every
+  sample.
+- **Logs:** 157 server log lines: 103 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline, as in every earlier run), 22 reload,
+  24 certificate and 8 worker lines.
+
+INFERENCE: an hour of mixed load, the stream ring and large bodies leaves no
+error and no growth in descriptors, threads or workers. The main process's
+RSS still rises slowly, by about 0.65 MiB in the second half hour; that is
+small next to the 28 MiB baseline and fits allocator arenas, but an hour
+cannot rule out a leak of a few hundred bytes a minute. A run of several
+hours on a real host would.
+
+## Not covered by this run
+
+- HTTP/3 (`--http3`): its last soak is the 20-minute run of 2026-12-19.
+- Windows: the last Windows soak is 2026-12-14.
+- A real host: this is a 4 vCPU VM shared with fuzzers.

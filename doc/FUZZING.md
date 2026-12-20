@@ -279,6 +279,29 @@ before the soak started). The first version of the harness made a fresh
 4 MiB ring and stamped every byte of each chunk for every input and ran at
 70 inputs a second; it was rewritten before this run.
 
+## Results, 2026-12-20: every target on dev after #72-#74
+
+Every target rerun for ten minutes from its committed corpus on `dev` at
+f49ac29, one after another on the same 4 vCPU host, with debug assertions
+except `http2_connection`, which runs with `-O` (finding 3: the debug build
+stops on h2's own `debug_assert!` after about 132,000 inputs; the input it
+stopped on runs clean on the `-O` build).
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http1_connection` | debug assertions | 600 | 880,425 | 1,464 | 7,750 | 2,000 | none |
+| `http2_connection` | `-O` | 600 | 1,605,667 | 2,671 | 7,800 | 1,296 | none |
+| `http3_connection` | debug assertions | 600 | 282,810 | 470 | 6,734 | 977 | none |
+| `worker_frames` | debug assertions | 600 | 41,317,555 | 68,748 | 263 | 88 | none |
+| `worker_stream` | debug assertions | 600 | 14,823,991 | 24,665 | 602 | 164 | none |
+| `worker_ring` | debug assertions | 600 | 912,598 | 1,518 | 359 | 420 | none |
+| `fastcgi_response` | debug assertions | 600 | 5,490,448 | 9,135 | 1,542 | 2,452 | none |
+| `request_headers` | debug assertions | 600 | 11,715,569 | 19,493 | 834 | 1,038 | none |
+
+FACT: no crash, leak report or timeout in any target; every run exited 0.
+A soak ran on the same host for part of the time, so rates are lower than
+on an idle host.
+
 ## Not covered
 
 - QUIC packet handling: `http3_connection` starts above it, at quinn's
