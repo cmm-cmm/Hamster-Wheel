@@ -5318,7 +5318,9 @@ async fn a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let note = loop {
-        if let Ok(note) = std::fs::read_to_string(&marker) {
+        if let Ok(note) = std::fs::read_to_string(&marker)
+            && !note.is_empty()
+        {
             break note;
         }
         assert!(
