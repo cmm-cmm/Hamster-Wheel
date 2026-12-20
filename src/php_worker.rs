@@ -6889,7 +6889,11 @@ mod stream_ring {
             return;
         };
         let mut held: Vec<(u64, u64, Bytes, u8)> = Vec::new();
-        let mut cursor = ring.state.lock().unwrap_or_else(|error| error.into_inner()).next;
+        let mut cursor = ring
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .next;
         let mut stamp = 0_u8;
         // The first and last byte of a chunk carry its stamp: a later claim
         // that overlapped it would overwrite one of them.
@@ -7029,7 +7033,9 @@ mod stream_ring {
         fn the_fuzz_harness_accepts_claims_and_checks_them() {
             // Claims at the continuing position, a drop, a turn, a refused
             // claim over held data and a large one.
-            fuzz_claims(&[0, 0, 5, 0, 0, 9, 3, 0, 0, 1, 0, 3, 2, 0x80, 0, 12, 0, 0, 0, 1, 0]);
+            fuzz_claims(&[
+                0, 0, 5, 0, 0, 9, 3, 0, 0, 1, 0, 3, 2, 0x80, 0, 12, 0, 0, 0, 1, 0,
+            ]);
             fuzz_claims(&[12, 0, 1, 0, 0, 4, 3, 0, 1, 3, 0, 0, 1, 0, 2]);
         }
 
