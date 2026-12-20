@@ -222,7 +222,8 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['body'] = hamster_bulk_output() === null ? 'no' : 'yes';
             break;
         case '/ring':
-            $response['body'] = hamster_ring() === null ? 'no' : 'yes';
+            $ring = hamster_ring();
+            $response['body'] = $ring === null ? 'no' : ($ring->map === null ? 'file' : 'mapped');
             break;
         case '/exit-after-response':
             $response['body'] = 'exiting';

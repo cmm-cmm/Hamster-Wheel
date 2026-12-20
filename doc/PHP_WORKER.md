@@ -670,6 +670,18 @@ rate (doc/BENCHMARKS.md, 2026-12-20). The ring keeps up to 4 MiB per worker
 once used, counted in its shared memory. Prefork workers, Windows and a
 worker that never opens descriptor 5 send chunks in frames.
 
+Where PHP has the FFI extension and allows it, `protocol.php` maps the ring
+into the worker too and copies each chunk into it with `FFI::memcpy`, rather
+than writing it with `write(2)`, where the kernel locks, marks and unlocks
+every 4 KiB page. The CLI allows FFI under PHP's default `ffi.enable=preload`,
+and Debian and Ubuntu ship it in `php-common`, so no setting is needed; where
+FFI is missing or `ffi.enable=false`, the worker writes the file as before.
+`HAMSTER_RING_FFI=0` in `php.env` turns the mapping off. The worker reads the
+header's finished position from its mapping with one 8-byte load. On the
+benchmark host a 1 MiB stream in 16 pieces of 64 KiB went from 4,595 to 5,203
+RPS with shared CPUs (ten runs each) and from 3,038 to 3,644 with the server
+on two vCPUs (six runs each; doc/BENCHMARKS.md, 2026-12-20).
+
 ### Responding before cleanup (opt-in)
 
 With `php.respond_before_cleanup = true` the server starts each worker with

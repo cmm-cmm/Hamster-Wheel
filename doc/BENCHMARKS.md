@@ -5031,3 +5031,32 @@ one write). Raw rows: `benchmarks/results/stream_ring_20261220.jsonl`.
 - INFERENCE: Hamster now spends what FrankenPHP spends on this cell, most of
   it the kernel's TCP send of 1 MiB, which any server pays; 1.5x would need
   half of that, below what nginx does with no PHP at all.
+
+### 2026-12-20 — Streamed chunks copied into the ring with FFI (Linux)
+
+Asked for: the 1 MiB stream cell, the lowest of the comparison, without
+settings an operator has to change. Where PHP has FFI, `protocol.php` now maps
+the stream ring and copies each chunk with `FFI::memcpy` instead of
+`write(2)` (doc/PHP_WORKER.md, "Stream ring"). Release build of `dev` after
+#68, 4 vCPU host, four workers, `/stream?chunks=16&bytes=65536`, oha C16, a
+2 s warm-up then 6 s measured, `HAMSTER_RING_FFI=0` and the default
+alternated.
+
+| CPUs | Ring written with `write(2)`, mean RPS | With `FFI::memcpy`, mean RPS | Runs each |
+|---|---:|---:|---:|
+| shared | 4,595 | 5,203 | 10 |
+| server on vCPUs 0-1, oha on 2-3 | 3,038 | 3,644 | 6 |
+
+- FACT: FFI was ahead in 7 of 10 shared pairs and 5 of 6 pinned ones; this
+  cell varies by up to 40% between runs on this host.
+- FACT: PHP CPU per request, three runs each: 190-305 µs with `write(2)`
+  (sys 122-203 µs), 167-198 µs with FFI (sys 17-22 µs).
+- FACT: a minimal C server on the same host, one thread per connection
+  writing each 64 KiB piece into a memfd and then to the socket, served
+  4,136 RPS; filling a pipe and `splice`-ing it to the socket instead, 4,238
+  (three runs each). Zero-copy sending was dropped on that.
+- FACT: against FrankenPHP 1.14.1 with `benchmarks/frankenphp_linux.py
+  stream`, two runs each: shared 5,625 / 4,218 (1.33x) and 5,273 / 4,269
+  (1.24x); `--pin` 4,526 / 3,576 (1.27x) and 3,691 / 3,190 (1.16x). SSE in
+  the same runs 2.04x shared, 2.52-3.12x pinned. Raw rows:
+  `benchmarks/results/stream_ring_ffi_20261220.jsonl`.
