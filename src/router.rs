@@ -2,7 +2,6 @@ use std::{cmp::Reverse, fmt, path::PathBuf, sync::Arc, time::Duration};
 
 use hyper::{
     HeaderMap, Request, StatusCode, Version,
-    body::Incoming,
     header::{HOST, HeaderValue},
 };
 
@@ -10,6 +9,7 @@ pub use crate::handler::{Handler, HandlerKind};
 use crate::{
     access::AccessPolicy,
     handler::{HandlerResponse, simple_response},
+    request_body::RequestBody,
     static_files::{PathError, decode_segments},
     tls::CertificateScope,
     transport::{ConnectionInfo, Scheme},
@@ -234,7 +234,7 @@ impl HostRouter {
 
     pub(crate) async fn serve(
         &self,
-        mut request: Request<Incoming>,
+        mut request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
         scope: Option<&CertificateScope>,
@@ -272,12 +272,13 @@ impl HostRouter {
             Some(scope) if !scope.covers(hostname) => Err(RouteError::Misdirected),
             _ => Ok(()),
         };
-        // HTTP/2 carries the authority in `:authority`, which hyper places in
-        // the URI, and a client need not send Host at all. When both are
-        // present they must name the same thing (RFC 9113 section 8.3.1);
-        // treating a mismatch as malformed means a handler never sees a Host
-        // other than the authority that selected its virtual host.
-        if request.version() == Version::HTTP_2
+        // HTTP/2 and HTTP/3 carry the authority in `:authority`, which hyper
+        // and h3 place in the URI, and a client need not send Host at all.
+        // When both are present they must name the same thing (RFC 9113
+        // section 8.3.1, RFC 9114 section 4.3.1); treating a mismatch as
+        // malformed means a handler never sees a Host other than the
+        // authority that selected its virtual host.
+        if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3)
             && let Some(authority) = request.uri().authority().cloned()
         {
             let hostname = parse_authority(authority.as_str())?;

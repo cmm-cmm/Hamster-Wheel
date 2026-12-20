@@ -39,6 +39,20 @@ pub fn worker_frames(data: &[u8]) {
     let _ = php_protocol::decode_forked(data);
 }
 
+/// Claims and releases chunks of a PHP worker's stream ring (Linux).
+///
+/// A worker announces each chunk it wrote to the shared ring by position and
+/// length; Hamster hands out a view of that range without copying it. The
+/// worker controls both numbers, so the checks that keep views apart and
+/// inside the mapping must hold for any sequence of them
+/// (`php_worker::stream_ring::fuzz_claims` says what is asserted).
+pub fn worker_ring(data: &[u8]) {
+    #[cfg(target_os = "linux")]
+    crate::php_worker::fuzz_stream_ring(data);
+    #[cfg(not(target_os = "linux"))]
+    let _ = data;
+}
+
 /// The most a streamed response may declare in [`worker_stream`]: small
 /// enough that a refusal path is reached, large enough for many pieces.
 const STREAM_LIMIT: usize = 64 * 1024;
@@ -123,9 +137,9 @@ pub fn fastcgi_response(data: &[u8]) {
 
     if let Some(end) = fastcgi::head_end(data) {
         assert!(end <= data.len());
-        let _ = fastcgi::parse_head(&data[..end]);
+        let _ = fastcgi::parse_head(&bytes::Bytes::copy_from_slice(&data[..end]));
     }
-    let _ = fastcgi::parse_head(data);
+    let _ = fastcgi::parse_head(&bytes::Bytes::copy_from_slice(data));
 }
 
 /// Every record a reader yields, then how it ended: `None` for a clean end of
@@ -234,7 +248,7 @@ pub fn request_headers(data: &[u8]) {
 
 /// Serves `data` as the bytes of one cleartext HTTP/1.1 connection.
 pub fn http1_connection(data: &[u8]) {
-    check_containment(&serve(Bytes::copy_from_slice(data), false));
+    check_containment(data, &serve(Bytes::copy_from_slice(data), false));
 }
 
 /// Serves `data` as the frames of one HTTP/2 connection, after the client
@@ -246,8 +260,61 @@ pub fn http2_connection(data: &[u8]) {
     let mut input = Vec::with_capacity(PREFACE.len() + data.len());
     input.extend_from_slice(PREFACE);
     input.extend_from_slice(data);
-    check_containment(&serve(Bytes::from(input), true));
+    let output = serve(Bytes::from(input), true);
+    check_containment(data, &output);
 }
+
+/// Serves `data` as one HTTP/3 connection over an in-memory QUIC transport
+/// (`fuzz/memory_quic.rs`), after the QUIC and TLS layers, which are quinn's
+/// and rustls's and not Hamster's.
+///
+/// The input is a list of segments, each a big-endian 16-bit length and that
+/// many bytes (the last may be short). The first is the client's control
+/// stream after its type byte (SETTINGS and whatever else); each further one,
+/// up to 16, is one request stream (HEADERS, DATA, trailers, anything), which
+/// the client then ends.
+pub fn http3_connection(data: &[u8]) {
+    let (control, requests) = http3_segments(data);
+    let output = memory_quic::Output::default();
+    let connection = memory_quic::Connection::new(&control, requests, &output);
+    let fixture = fixture();
+    runtime().block_on(async {
+        let finished = tokio::time::timeout(
+            CONNECTION_BUDGET,
+            crate::server::serve_fuzz_http3(connection, &fixture.config),
+        )
+        .await;
+        assert!(
+            finished.is_ok(),
+            "HTTP/3 connection still open {CONNECTION_BUDGET:?} after its input"
+        );
+    });
+    let output = output.lock().expect("fuzz output").clone();
+    check_containment(data, &output);
+}
+
+fn http3_segments(mut data: &[u8]) -> (Vec<u8>, Vec<Bytes>) {
+    let mut segments = Vec::new();
+    while !data.is_empty() && segments.len() < 17 {
+        let length = if data.len() >= 2 {
+            usize::from(u16::from_be_bytes([data[0], data[1]]))
+        } else {
+            0
+        };
+        data = &data[data.len().min(2)..];
+        let taken = length.min(data.len());
+        segments.push(Bytes::copy_from_slice(&data[..taken]));
+        data = &data[taken..];
+    }
+    let mut segments = segments.into_iter();
+    let control = segments
+        .next()
+        .map(|segment| segment.to_vec())
+        .unwrap_or_default();
+    (control, segments.collect())
+}
+
+mod memory_quic;
 
 /// Content that must never reach a client: a file outside the document root
 /// (reachable only through `..` or the `link` symlink) and PHP source, which
@@ -255,10 +322,23 @@ pub fn http2_connection(data: &[u8]) {
 const ESCAPED: &[u8] = b"ESCAPED-7f3a9c2e";
 const PHP_SOURCE: &[u8] = b"PHPSOURCE-51b2d0aa";
 
-fn check_containment(output: &[u8]) {
+/// `input` is what the client sent. A secret it carries itself may come back
+/// legitimately: a redirect with `keep_path` echoes the request path in its
+/// `Location`, and `trust_incoming` echoes an `X-Request-Id`. The fuzzer
+/// learns the markers from this very comparison, so it does send them. A
+/// secret the request carries is therefore not checked for that input; every
+/// input without it still is.
+fn check_containment(input: &[u8], output: &[u8]) {
+    let count = |haystack: &[u8], secret: &[u8]| {
+        haystack
+            .windows(secret.len())
+            .filter(|window| *window == secret)
+            .count()
+    };
     for secret in [ESCAPED, PHP_SOURCE] {
+        let echoed = count(input, secret);
         assert!(
-            !output.windows(secret.len()).any(|window| window == secret),
+            echoed > 0 || count(output, secret) == 0,
             "served {}",
             String::from_utf8_lossy(secret)
         );
@@ -464,6 +544,74 @@ mod tests {
         }
     }
 
+    /// One HTTP/3 request stream: a HEADERS frame (QPACK, static table and
+    /// literals only) for GET `path` on localhost, plus `extra` frames.
+    fn h3_request(path: &str, extra: &[u8]) -> Vec<u8> {
+        // Required insert count 0, base 0; :method GET (17), :scheme https
+        // (23); :path and :authority as literals with static name references.
+        let mut block = vec![
+            0x00,
+            0x00,
+            0xd1,
+            0xd7,
+            0x51,
+            u8::try_from(path.len()).unwrap(),
+        ];
+        block.extend_from_slice(path.as_bytes());
+        block.extend_from_slice(&[0x50, 9]);
+        block.extend_from_slice(b"localhost");
+        let mut stream = vec![0x01, u8::try_from(block.len()).unwrap()];
+        stream.extend_from_slice(&block);
+        stream.extend_from_slice(extra);
+        stream
+    }
+
+    fn h3_input(requests: &[Vec<u8>]) -> Vec<u8> {
+        // The control stream carries an empty SETTINGS frame.
+        let mut input = vec![0, 2, 0x04, 0x00];
+        for request in requests {
+            input.extend_from_slice(&u16::try_from(request.len()).unwrap().to_be_bytes());
+            input.extend_from_slice(request);
+        }
+        input
+    }
+
+    #[test]
+    fn harness_speaks_http3() {
+        let input = h3_input(&[
+            h3_request("/index.html", &[]),
+            h3_request("/link/escaped.txt", &[]),
+            h3_request("/secret.php", &[]),
+            // A DATA frame on a GET whose length is past its end.
+            h3_request("/", &[0x00, 0x05, b'x']),
+        ]);
+        let (control, requests) = http3_segments(&input);
+        assert_eq!(control, [0x04, 0x00]);
+        assert_eq!(requests.len(), 4);
+        let output = memory_quic::Output::default();
+        let connection = memory_quic::Connection::new(&control, requests, &output);
+        let fixture = fixture();
+        runtime().block_on(async {
+            tokio::time::timeout(
+                CONNECTION_BUDGET,
+                crate::server::serve_fuzz_http3(connection, &fixture.config),
+            )
+            .await
+            .expect("the connection ends");
+        });
+        let output = output.lock().unwrap().clone();
+        assert!(
+            output.windows(14).any(|window| window == b"<h1>index</h1>"),
+            "{}",
+            String::from_utf8_lossy(&output)
+        );
+        check_containment(&input, &output);
+        // Arbitrary bytes through the entry point itself.
+        http3_connection(&input);
+        http3_connection(&[]);
+        http3_connection(&[0xff; 64]);
+    }
+
     #[test]
     fn harness_speaks_http2() {
         // SETTINGS (empty), then HEADERS on stream 1 with END_STREAM and
@@ -609,7 +757,27 @@ mod tests {
             redirected.contains("x-request-id: trace-9\r\n"),
             "{redirected}"
         );
-        check_containment(redirected.as_bytes());
+        check_containment(b"", redirected.as_bytes());
+
+        // A marker in the request path comes back in the redirect's
+        // `Location`: that is an echo, not an escape.
+        let echo = "GET /old/ESCAPED-7f3a9c2e HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let echoed = http1(echo);
+        assert!(
+            echoed.contains("location: /old/ESCAPED-7f3a9c2e\r\n"),
+            "{echoed}"
+        );
+        check_containment(echo.as_bytes(), echoed.as_bytes());
+        let escaped = std::panic::catch_unwind(|| {
+            check_containment(
+                b"GET / HTTP/1.1\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\n\r\nESCAPED-7f3a9c2e",
+            )
+        });
+        assert!(
+            escaped.is_err(),
+            "a secret the request did not carry must fail"
+        );
 
         let headed = http1(
             "GET /text/page.html HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",

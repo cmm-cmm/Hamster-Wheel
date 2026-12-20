@@ -1,0 +1,5 @@
+{"cell": "stream64k_c16", "arm": "bulk socket (#66)", "rps": [2207, 2245, 2255], "cpu_us": 1216.7}
+{"cell": "stream64k_c16", "arm": "ring", "rps": [3305, 3869, 4512], "cpu_us": 713.3}
+{"cell": "stream64k_c16", "arm": "ring joined", "rps": [4733, 4838, 4928], "cpu_us": 560.0}
+{"cell": "stream64k_c16", "arm": "ring joined vs FrankenPHP shared", "hamster": [3840, 4741, 5086], "frankenphp": [3939, 4025, 4266]}
+{"cell": "stream64k_c16", "arm": "ring joined vs FrankenPHP pinned", "hamster": [3319, 3197, 2355], "frankenphp": [3349, 3246, 3577]}

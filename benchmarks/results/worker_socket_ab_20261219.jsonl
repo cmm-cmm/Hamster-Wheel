@@ -1,0 +1,30 @@
+{"cell": "big1m_w4_c16", "arm": "dev", "rps": [2354, 2417, 2470], "median": 2417, "cpu_us": 1120.0, "p99": 8.938, "bad": 0, "comparison": "dev vs both"}
+{"cell": "big1m_w4_c16", "arm": "both", "rps": [2907, 3111, 3202], "median": 3111, "cpu_us": 923.3, "p99": 7.876, "bad": 0, "comparison": "dev vs both"}
+{"cell": "big64k_w4_c16", "arm": "dev", "rps": [25376, 26077, 27383], "median": 26077, "cpu_us": 105.5, "p99": 1.174, "bad": 0, "comparison": "dev vs both"}
+{"cell": "big64k_w4_c16", "arm": "both", "rps": [26770, 27508, 27908], "median": 27508, "cpu_us": 92.0, "p99": 1.324, "bad": 0, "comparison": "dev vs both"}
+{"cell": "post1m_w4_c16", "arm": "dev", "rps": [1272, 1276, 1295], "median": 1276, "cpu_us": 2125.0, "p99": 16.371, "bad": 0, "comparison": "dev vs both"}
+{"cell": "post1m_w4_c16", "arm": "both", "rps": [1626, 1676, 1717], "median": 1676, "cpu_us": 1625.0, "p99": 14.125, "bad": 0, "comparison": "dev vs both"}
+{"cell": "hello_w4_c32", "arm": "dev", "rps": [50787, 53949, 53971], "median": 53949, "cpu_us": 48.1, "p99": 0.932, "bad": 0, "comparison": "dev vs both"}
+{"cell": "hello_w4_c32", "arm": "both", "rps": [47657, 48196, 48966], "median": 48196, "cpu_us": 54.8, "p99": 0.954, "bad": 0, "comparison": "dev vs both"}
+{"cell": "hello_w1_c1", "arm": "dev", "rps": [12524, 12650, 12889], "median": 12650, "cpu_us": 60.7, "p99": 0.11, "bad": 0, "comparison": "dev vs both"}
+{"cell": "hello_w1_c1", "arm": "both", "rps": [10889, 11145, 11402], "median": 11145, "cpu_us": 73.7, "p99": 0.126, "bad": 0, "comparison": "dev vs both"}
+{"cell": "json_w1_c1", "arm": "dev", "rps": [11986, 12070, 12224], "median": 12070, "cpu_us": 62.3, "p99": 0.12, "bad": 0, "comparison": "dev vs both"}
+{"cell": "json_w1_c1", "arm": "both", "rps": [11370, 11543, 11581], "median": 11543, "cpu_us": 70.7, "p99": 0.12, "bad": 0, "comparison": "dev vs both"}
+{"cell": "hello_w1_c1", "arm": "dev", "rps": [11482, 12424, 12810], "median": 12424, "cpu_us": 61.0, "p99": 0.118, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w1_c1", "arm": "stdout_socket", "rps": [11699, 12544, 12829], "median": 12544, "cpu_us": 61.0, "p99": 0.113, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w1_c1", "arm": "stdin_socket", "rps": [11213, 11215, 11312], "median": 11215, "cpu_us": 72.7, "p99": 0.122, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "big1m_w4_c16", "arm": "dev", "rps": [2276, 2292, 2414], "median": 2292, "cpu_us": 1273.3, "p99": 8.824, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "big1m_w4_c16", "arm": "stdout_socket", "rps": [3029, 3095, 3160], "median": 3095, "cpu_us": 936.7, "p99": 7.706, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "big1m_w4_c16", "arm": "stdin_socket", "rps": [2312, 2327, 2341], "median": 2327, "cpu_us": 1213.3, "p99": 8.846, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "post1m_w4_c16", "arm": "dev", "rps": [1305, 1308, 1327], "median": 1308, "cpu_us": 2085.0, "p99": 16.137, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "post1m_w4_c16", "arm": "stdout_socket", "rps": [1362, 1378, 1407], "median": 1378, "cpu_us": 2000.0, "p99": 14.828, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "post1m_w4_c16", "arm": "stdin_socket", "rps": [1344, 1350, 1383], "median": 1350, "cpu_us": 2030.0, "p99": 15.025, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w4_c32", "arm": "dev", "rps": [52026, 54327, 57359], "median": 54327, "cpu_us": 48.2, "p99": 0.85, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w4_c32", "arm": "stdout_socket", "rps": [49277, 50560, 52217], "median": 50560, "cpu_us": 51.3, "p99": 0.967, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w4_c32", "arm": "stdin_socket", "rps": [48645, 50515, 51911], "median": 50515, "cpu_us": 52.6, "p99": 0.918, "bad": 0, "comparison": "dev vs stdout vs stdin"}
+{"cell": "hello_w4_c32", "arm": "dev", "rps": [51254, 52414, 53765, 54182, 54705], "median": 53765, "cpu_us": 50.0, "p99": 0.824, "bad": 0, "comparison": "dev vs stdout, 5 runs"}
+{"cell": "hello_w4_c32", "arm": "stdout_socket", "rps": [49834, 50391, 50887, 51085, 51551], "median": 50887, "cpu_us": 52.3, "p99": 0.843, "bad": 0, "comparison": "dev vs stdout, 5 runs"}
+{"cell": "big64k_w4_c16", "arm": "dev", "rps": [26036, 28420, 28505, 28675, 29815], "median": 28505, "cpu_us": 95.0, "p99": 1.001, "bad": 0, "comparison": "dev vs stdout, 5 runs"}
+{"cell": "big64k_w4_c16", "arm": "stdout_socket", "rps": [28507, 28647, 28713, 29232, 30639], "median": 28713, "cpu_us": 93.0, "p99": 0.934, "bad": 0, "comparison": "dev vs stdout, 5 runs"}
+{"cell": "json_w1_c1", "arm": "dev", "rps": [9294, 10563, 11545, 12667, 13226], "median": 11545, "cpu_us": 67.0, "p99": 0.147, "bad": 0, "comparison": "dev vs stdout, 5 runs"}
+{"cell": "json_w1_c1", "arm": "stdout_socket", "rps": [10298, 10688, 11554, 13096, 13405], "median": 11554, "cpu_us": 65.7, "p99": 0.135, "bad": 0, "comparison": "dev vs stdout, 5 runs"}

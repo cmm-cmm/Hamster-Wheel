@@ -320,13 +320,17 @@ async fn a_failing_backend_records_the_reason_the_status_was_chosen() {
 #[tokio::test]
 async fn a_response_the_client_abandoned_is_recorded_as_incomplete() {
     let scratch = Scratch::new("abandoned");
-    // Larger than any socket buffer, so the response cannot be written before
-    // the client goes away.
-    let payload = vec![b'h'; 2 * 1_024 * 1_024];
+    // The client's receive buffer is fixed small (which also stops the
+    // kernel growing it), so the server can have at most its send buffer,
+    // 4 MiB by default on Linux, in flight: the response cannot be written
+    // before the client goes away, however fast the server reads the file.
+    let payload = vec![b'h'; 16 * 1_024 * 1_024];
     fs::write(scratch.file("public/big.bin"), &payload).unwrap();
     let served = serve(&scratch, "path = \"access.jsonl\"", STATIC_LOCATION).await;
 
-    let mut stream = TcpStream::connect(served.address).await.unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(16 * 1_024).unwrap();
+    let mut stream = socket.connect(served.address).await.unwrap();
     stream.write_all(get("/big.bin").as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
     let mut head = [0_u8; 64];

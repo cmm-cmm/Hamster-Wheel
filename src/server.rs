@@ -23,11 +23,22 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
+    request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
     transport::{ConnectionInfo, Scheme, TransportInfo},
     write_progress::WriteProgressTimeout,
 };
+
+/// A listener that could not be bound, named by its key and address, so an
+/// operator sees which one ("Address already in use" alone does not say).
+/// The error's kind is kept for callers that match on it.
+fn listen_error(key: &str, address: SocketAddr, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("cannot listen on {address} ({key}): {error}"),
+    )
+}
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -224,13 +235,29 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(address) = config.listen_address() {
         match TcpListener::bind(address).await {
             Ok(socket) => listeners.push(Listener::cleartext(socket)),
-            Err(error) => return Err(stop_workers_after(&config, error).await),
+            Err(error) => {
+                let error = listen_error("server.listen", address, error);
+                return Err(stop_workers_after(&config, error).await);
+            }
         }
     }
     if let Some(tls) = config.tls() {
         match TcpListener::bind(tls.address()).await {
             Ok(socket) => listeners.push(Listener::tls(socket, Arc::clone(tls))),
-            Err(error) => return Err(stop_workers_after(&config, error).await),
+            Err(error) => {
+                let error = listen_error("server.tls.listen", tls.address(), error);
+                return Err(stop_workers_after(&config, error).await);
+            }
+        }
+        if tls.http3() {
+            let transport = Arc::new(crate::http3::transport(&config.http_limits()));
+            if let Err(error) = tls.bind_http3(transport) {
+                let error = io::Error::new(
+                    error.kind(),
+                    format!("cannot bind HTTP/3 (UDP) on {}: {error}", tls.address()),
+                );
+                return Err(stop_workers_after(&config, error).await);
+            }
         }
     }
     let console_shutdown = match shutdown_signal() {
@@ -300,6 +327,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         // Set before the graceful drain starts, so the first `status` or
         // `/ready` that can observe a drain already reports it.
         drain_flag.store(true, std::sync::atomic::Ordering::Release);
+        crate::sd_notify::stopping();
     };
     let mut reload_task = reload.map(tokio::spawn);
     // Off Windows this is the only way to ask for a configuration reload, so
@@ -342,6 +370,15 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                     },
                     tls.handshake_timeout().as_secs()
                 );
+                if let Some(endpoint) = tls.http3_endpoint() {
+                    log_info!(
+                        "Hamster Wheel serving HTTP/3 on udp://{} (QUIC, TLS 1.3, ALPN h3)",
+                        endpoint.local_addr().map_or_else(
+                            |_| tls.address().to_string(),
+                            |address| address.to_string()
+                        )
+                    );
+                }
                 // Report the current generation at startup and after reload.
                 for certificate in tls.certificates().iter() {
                     log_info!(
@@ -399,6 +436,9 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     };
 
+    // Every listener is bound, every worker pool started and the admin
+    // listener answers: this is the point a `Type=notify` unit waits for.
+    crate::sd_notify::ready(config.generation());
     let serve_result = serve_listeners(
         listeners,
         Serving::Published(Arc::clone(&generations)),
@@ -607,6 +647,7 @@ impl Serving {
                 access_log,
                 metrics,
                 request_id: None,
+                alt_svc: None,
             },
             Self::Published(generations) => {
                 let serving = generations.current();
@@ -617,6 +658,7 @@ impl Serving {
                     access_log,
                     metrics,
                     request_id: serving.request_id().cloned(),
+                    alt_svc: None,
                 }
             }
         }
@@ -649,6 +691,8 @@ struct ServeContext {
     /// `[server.request_id]` of the generation this connection was accepted
     /// under.
     request_id: Option<Arc<crate::request_id::Settings>>,
+    /// Set by a TLS listener that also serves HTTP/3.
+    alt_svc: Option<hyper::header::HeaderValue>,
 }
 
 /// Serves one cleartext listener. Kept as the entry point every existing
@@ -696,6 +740,13 @@ where
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut next_listener = 0;
+    // At most one TLS listener exists, so at most one QUIC endpoint.
+    let mut quic = listeners.iter().find_map(|listener| {
+        let tls = listener.tls.as_ref()?;
+        tls.http3_endpoint()
+            .map(|endpoint| (endpoint.clone(), Arc::clone(tls)))
+    });
+    let endpoint = quic.as_ref().map(|(endpoint, _)| endpoint.clone());
 
     loop {
         tokio::select! {
@@ -726,6 +777,29 @@ where
                         .await;
                 });
             }
+            // A QUIC connection holds an admission slot from its first
+            // packet, exactly as a TCP connection in its TLS handshake does.
+            // At the bound a new one is refused at once (CONNECTION_REFUSED)
+            // rather than left waiting: TCP has the kernel's backlog for
+            // that, QUIC would buffer its packets in the endpoint.
+            incoming = accept_quic(quic.as_ref()) => {
+                let Some(incoming) = incoming else {
+                    // The endpoint was closed; nothing more will arrive.
+                    quic = None;
+                    continue;
+                };
+                if connections.len() >= max_connections {
+                    incoming.refuse();
+                    continue;
+                }
+                let accepted_at = Instant::now();
+                let tls = quic.as_ref().map(|(_, tls)| Arc::clone(tls)).expect("an endpoint that accepted");
+                let shutdown_rx = shutdown_rx.clone();
+                let context = serving.accept(access_log.clone(), metrics.clone());
+                connections.spawn(async move {
+                    serve_quic(incoming, tls, accepted_at, context, shutdown_rx).await;
+                });
+            }
             join_result = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = join_result {
                     log_error!("connection task failed: {error}");
@@ -736,6 +810,11 @@ where
     }
 
     drop(listeners);
+    // New QUIC connections are refused from here; established ones drain
+    // with the TCP ones below.
+    if let Some(endpoint) = &endpoint {
+        endpoint.set_server_config(None);
+    }
     let _ = shutdown_tx.send(true);
 
     while let Some(join_result) = connections.join_next().await {
@@ -744,6 +823,11 @@ where
         }
     }
 
+    if let Some(endpoint) = endpoint {
+        // Lets each closed connection's CONNECTION_CLOSE reach its peer.
+        endpoint.close(0_u32.into(), b"");
+        let _ = timeout(std::time::Duration::from_secs(1), endpoint.wait_idle()).await;
+    }
     log_info!("HTTP listeners drained");
     lifecycle!(event::LISTENERS_DRAINED);
     Ok(())
@@ -767,6 +851,48 @@ async fn accept_any(
         Poll::Pending
     })
     .await
+}
+
+/// Waits for the next QUIC connection, or forever when there is no endpoint.
+async fn accept_quic(
+    quic: Option<&(quinn::Endpoint, Arc<TlsListener>)>,
+) -> Option<quinn::Incoming> {
+    match quic {
+        Some((endpoint, _)) => endpoint.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// One QUIC connection: the handshake under the listener's deadline, then
+/// HTTP/3 (`src/http3.rs`).
+async fn serve_quic(
+    incoming: quinn::Incoming,
+    tls: Arc<TlsListener>,
+    accepted_at: Instant,
+    context: ServeContext,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let _connection = context.metrics.clone().map(ConnectionGuard::new);
+    let deadline = accepted_at + tls.handshake_timeout();
+    let accepted = tokio::select! {
+        accepted = tls.quic_handshake(incoming, deadline) => accepted,
+        _ = shutdown.wait_for(|stop| *stop) => None,
+    };
+    let Some((connection, scope)) = accepted else {
+        return;
+    };
+    let local = tls
+        .http3_endpoint()
+        .and_then(|endpoint| endpoint.local_addr().ok())
+        .unwrap_or_else(|| tls.address());
+    let transport = TransportInfo::new(connection.remote_address(), local);
+    let http_limits = context.http_limits;
+    let requests = RequestService::new(
+        context,
+        ConnectionInfo::new(transport, Scheme::Https),
+        Some(scope),
+    );
+    crate::http3::serve(connection, requests, http_limits, deadline, shutdown).await;
 }
 
 async fn serve_connection(
@@ -840,6 +966,8 @@ async fn serve_tls(
         _ = shutdown.wait_for(|stop| *stop) => None,
     };
     if let Some((stream, scope)) = accepted {
+        let mut context = context;
+        context.alt_svc = tls.alt_svc();
         let connection = ConnectionInfo::new(transport, Scheme::Https);
         // Only an h2 the listener offered can have been selected.
         let http2 = stream.get_ref().1.alpn_protocol() == Some(crate::tls::H2);
@@ -870,6 +998,7 @@ where
         access_log: None,
         metrics: None,
         request_id: config.request_id().cloned(),
+        alt_svc: None,
     };
     let transport = TransportInfo::new(
         SocketAddr::from(([127, 0, 0, 1], 40_000)),
@@ -883,6 +1012,140 @@ where
         http2,
         context,
         Arc::new(CloseSignals::default()),
+        shutdown,
+    )
+    .await;
+}
+
+/// What every request on one connection is served with, whichever protocol
+/// carries it: HTTP/1.1 and HTTP/2 through hyper, HTTP/3 through h3.
+#[derive(Clone)]
+pub(crate) struct RequestService {
+    router: Arc<HostRouter>,
+    body_read_timeout: std::time::Duration,
+    generation: u64,
+    access_log: Option<Arc<AccessLog>>,
+    metrics: Option<Arc<ServerMetrics>>,
+    request_id: Option<Arc<crate::request_id::Settings>>,
+    connection_info: ConnectionInfo,
+    scope: Option<Arc<CertificateScope>>,
+    /// `Alt-Svc` advertising HTTP/3 on a TLS listener that serves it.
+    alt_svc: Option<hyper::header::HeaderValue>,
+}
+
+impl RequestService {
+    fn new(
+        context: ServeContext,
+        connection_info: ConnectionInfo,
+        scope: Option<Arc<CertificateScope>>,
+    ) -> Self {
+        Self {
+            router: context.router,
+            body_read_timeout: context.http_limits.body_read_timeout(),
+            generation: context.generation,
+            access_log: context.access_log,
+            metrics: context.metrics,
+            request_id: context.request_id,
+            connection_info,
+            scope,
+            alt_svc: context.alt_svc,
+        }
+    }
+
+    /// Routes and serves one request. Everything that must see the request
+    /// as the client sent it (the request id, the access log's start) is
+    /// taken before the handler runs.
+    pub(crate) fn call(
+        &self,
+        mut request: hyper::Request<RequestBody>,
+    ) -> impl Future<Output = Result<hyper::Response<MaybeObserved>, std::convert::Infallible>>
+    + Send
+    + use<> {
+        // Made before routing, so every backend sees it as a header.
+        let assigned = self
+            .request_id
+            .as_ref()
+            .map(|settings| settings.assign(request.headers_mut()));
+        let echo = self
+            .request_id
+            .as_ref()
+            .filter(|settings| settings.response_header())
+            .map(|settings| settings.header().clone())
+            .zip(assigned.clone());
+        let router = Arc::clone(&self.router);
+        let scope = self.scope.clone();
+        let connection_info = self.connection_info;
+        let body_read_timeout = self.body_read_timeout;
+        let alt_svc = self.alt_svc.clone();
+        // Taken before the handler runs so the record measures the whole
+        // request, and so a handler cannot change what was asked for.
+        let started = std::time::Instant::now();
+        let start = self.access_log.as_ref().map(|log| {
+            log.begin(&request, connection_info, self.generation)
+                .with_request_id(assigned.as_ref())
+        });
+        let access_log = self.access_log.clone();
+        let metrics = self.metrics.clone();
+        async move {
+            let served: Result<_, std::convert::Infallible> = router
+                .serve(
+                    request,
+                    connection_info,
+                    body_read_timeout,
+                    scope.as_deref(),
+                )
+                .await;
+            let Ok(mut response) = served;
+            if let Some((name, value)) = echo {
+                response.headers_mut().insert(name, value);
+            }
+            if let Some(value) = alt_svc {
+                response.headers_mut().insert(hyper::header::ALT_SVC, value);
+            }
+            Ok(MaybeObserved::wrap(
+                started,
+                access_log.as_ref(),
+                start,
+                metrics.as_ref(),
+                response,
+            ))
+        }
+    }
+}
+
+/// Serves one HTTP/3 connection over the fuzzer's in-memory transport, on
+/// the same `RequestService` and h3 loop a QUIC connection uses.
+#[cfg(feature = "fuzzing")]
+pub(crate) async fn serve_fuzz_http3<C>(transport: C, config: &RuntimeConfig)
+where
+    C: h3::quic::Connection<bytes::Bytes> + Send + 'static,
+    C::BidiStream: h3::quic::BidiStream<bytes::Bytes> + Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::SendStream: Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::RecvStream: Send + 'static,
+{
+    let context = ServeContext {
+        router: config.router_arc(),
+        http_limits: config.http_limits(),
+        generation: 1,
+        access_log: None,
+        metrics: None,
+        request_id: config.request_id().cloned(),
+        alt_svc: None,
+    };
+    let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
+    let transport_info = TransportInfo::new(peer, SocketAddr::from(([127, 0, 0, 1], 8_443)));
+    let http_limits = context.http_limits;
+    let requests = RequestService::new(
+        context,
+        ConnectionInfo::new(transport_info, Scheme::Https),
+        None,
+    );
+    let (_shutdown_tx, shutdown) = watch::channel(false);
+    crate::http3::serve_transport(
+        transport,
+        requests,
+        http_limits,
+        Instant::now() + std::time::Duration::from_secs(5),
         shutdown,
     )
     .await;
@@ -903,19 +1166,13 @@ async fn serve_http<I>(
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let ServeContext {
-        router,
-        http_limits,
-        generation,
-        access_log,
-        metrics,
-        request_id,
-    } = context;
+    let http_limits = context.http_limits;
     let transport = connection_info.transport();
     let request_signals = Arc::clone(&close_signals);
     // Only HTTP/1.1 can switch protocols on the connection itself.
     let tunnels = (!http2).then(crate::tunnel::TunnelSlot::default);
     let request_tunnels = tunnels.clone();
+    let requests = RequestService::new(context, connection_info, scope);
     let service =
         hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
             // Whether this request may leave body bytes unread when the
@@ -929,48 +1186,9 @@ async fn serve_http<I>(
             {
                 request.extensions_mut().insert(slot.clone());
             }
-            // Made before routing, so every backend sees it as a header.
-            let assigned = request_id
-                .as_ref()
-                .map(|settings| settings.assign(request.headers_mut()));
-            let echo = request_id
-                .as_ref()
-                .filter(|settings| settings.response_header())
-                .map(|settings| settings.header().clone())
-                .zip(assigned.clone());
-            let router = Arc::clone(&router);
-            let scope = scope.clone();
-            // Taken before the handler runs so the record measures the whole
-            // request, and so a handler cannot change what was asked for.
-            let started = std::time::Instant::now();
-            let start = access_log.as_ref().map(|log| {
-                log.begin(&request, connection_info, generation)
-                    .with_request_id(assigned.as_ref())
-            });
-            let access_log = access_log.clone();
-            let metrics = metrics.clone();
-            async move {
-                let served: Result<_, std::convert::Infallible> = router
-                    .serve(
-                        request,
-                        connection_info,
-                        http_limits.body_read_timeout(),
-                        scope.as_deref(),
-                    )
-                    .await;
-                served.map(|mut response| {
-                    if let Some((name, value)) = echo {
-                        response.headers_mut().insert(name, value);
-                    }
-                    MaybeObserved::wrap(
-                        started,
-                        access_log.as_ref(),
-                        start,
-                        metrics.as_ref(),
-                        response,
-                    )
-                })
-            }
+            // Returned as is: wrapping it in another future would copy the
+            // whole request state once more per request.
+            requests.call(request.map(RequestBody::Hyper))
         });
     if http2 {
         let activity = Arc::new(crate::http2::Activity::default());
@@ -1295,8 +1513,10 @@ fn configuration_reload_signal(
 #[cfg(not(windows))]
 async fn report_configuration_reload(generations: &Generations) {
     let serving = generations.current().generation();
+    crate::sd_notify::reloading();
     match generations.reload().await {
         Ok(published) => {
+            crate::sd_notify::reloaded(published.generation(), false);
             log_info!(
                 "Configuration reload published generation {} (was {serving})",
                 published.generation()
@@ -1308,6 +1528,7 @@ async fn report_configuration_reload(generations: &Generations) {
             );
         }
         Err(error) => {
+            crate::sd_notify::reloaded(serving, true);
             log_error!("Configuration reload refused; generation {serving} still serving: {error}");
             lifecycle!(
                 event::RELOAD_REFUSED,
@@ -1318,6 +1539,8 @@ async fn report_configuration_reload(generations: &Generations) {
     }
 }
 
+#[cfg(test)]
+mod http3_tests;
 #[cfg(test)]
 mod tls_tests;
 
@@ -1486,6 +1709,8 @@ mod tests {
             matches!(&error, ServerError::Io(io) if io.kind() == io::ErrorKind::AddrInUse),
             "{error}"
         );
+        // The message names the listener, not only the system error.
+        assert!(error.to_string().contains("(server.tls.listen)"), "{error}");
         assert!(
             TcpStream::connect(cleartext).await.is_err(),
             "the cleartext listener must not be left serving"
@@ -2295,6 +2520,15 @@ mod tests {
         assert!(
             answer.ends_with(b"Request Body Memory Budget"),
             "a budget refusal must name itself, got {:?}",
+            String::from_utf8_lossy(&answer)
+        );
+        // The body was never read, so the connection cannot carry another
+        // request; the refusal says so, and a pooling client opens a new one.
+        assert!(
+            String::from_utf8_lossy(&answer)
+                .to_ascii_lowercase()
+                .contains("\r\nconnection: close\r\n"),
+            "a refusal that leaves the body unread must close, got {:?}",
             String::from_utf8_lossy(&answer)
         );
         assert_eq!(

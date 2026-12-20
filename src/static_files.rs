@@ -10,7 +10,6 @@ use std::{
 use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
-    body::Incoming,
     header::{
         ACCEPT_RANGES, ALLOW, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
         HeaderValue, LAST_MODIFIED, SERVER, VARY,
@@ -22,14 +21,16 @@ use crate::{
     conditional::{self, Precondition, RangeDecision, Validators},
     config::SERVER_NAME,
     content_coding::{Candidates, Encoding, Precompressed},
+    request_body::RequestBody,
     response_body::ResponseBody,
 };
 
 const INDEX_FILE: &str = "index.html";
-/// A GET for a file of at most this many bytes reads it in the blocking task
-/// that opened and validated it, instead of streaming it through a later read
-/// on the blocking pool. One request then costs one blocking-pool round trip,
-/// and the memory it holds is bounded by this size.
+/// A GET for a file of at most this many bytes reads it in the step that
+/// opened and validated it, instead of streaming it through later reads. One
+/// request then costs at most one blocking-pool round trip, and the memory it
+/// holds is bounded by this size. A larger file streams, in reads on the
+/// thread [`StaticIo`] chose.
 const SMALL_FILE: u64 = 64 * 1_024;
 
 /// Where a static request opens, validates and (for a small GET) reads its
@@ -186,6 +187,62 @@ pub(crate) struct ResolvedFile {
     /// Set when the content is a precompressed sidecar; `path` is then still
     /// the file the request named, which decides the media type.
     pub(crate) encoding: Option<Encoding>,
+    /// Set when the location's [`StaticIo`] runs inline: an opened handle is
+    /// then streamed by reads on the connection's thread as well.
+    pub(crate) inline: bool,
+    /// Which version of the file's content this is, when a cache keyed on it
+    /// may hold a transformed copy (the compression cache). A whole-file `GET`
+    /// response then carries it as an extension.
+    pub(crate) version: Option<FileVersion>,
+}
+
+/// One version of one file's content, as the opened handle's metadata names
+/// it, for caches of transformed copies (doc/COMPRESSION.md, "Cache").
+///
+/// It is the device and inode, which name the file, with its status change
+/// time and length. Writing the file, truncating it or renaming another file
+/// over its name changes the change time or the inode, and no program can set
+/// the change time back, unlike the modification time that archives, `touch`
+/// and reproducible builds set. Unix only: Windows exposes no change time
+/// through the standard library, and its last-write time can be set back, so
+/// there a file has no version and nothing is cached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileVersion {
+    device: u64,
+    inode: u64,
+    changed: i64,
+    changed_nanos: i64,
+    length: u64,
+}
+
+impl FileVersion {
+    #[cfg(unix)]
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed: metadata.ctime(),
+            changed_nanos: metadata.ctime_nsec(),
+            length: metadata.len(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn of(_metadata: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+    /// A version told apart by `inode` alone, for tests.
+    #[cfg(test)]
+    pub(crate) const fn for_test(inode: u64) -> Self {
+        Self {
+            device: 0,
+            inode,
+            changed: 0,
+            changed_nanos: 0,
+            length: 0,
+        }
+    }
 }
 
 /// A precompressed sidecar found next to the requested file, not yet served:
@@ -202,12 +259,15 @@ pub(crate) enum FileContent {
     Open(std::fs::File),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     document_root: Arc<PathBuf>,
     access: &AccessPolicy,
     inline: bool,
     precompressed: Precompressed,
+    versioned: bool,
+    cache: Option<&SmallFileCache>,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
@@ -226,6 +286,8 @@ pub async fn serve(
         access,
         inline,
         precompressed,
+        versioned,
+        cache,
     )
     .await)
 }
@@ -233,6 +295,7 @@ pub async fn serve(
 /// GET and HEAD share one resolution, so they reach the same containment
 /// decision for the same object. HEAD drops the validated handle after its
 /// metadata has produced the headers; GET streams that same handle.
+#[allow(clippy::too_many_arguments)]
 async fn respond(
     method: &Method,
     headers: &HeaderMap,
@@ -241,6 +304,8 @@ async fn respond(
     access: &AccessPolicy,
     inline: bool,
     precompressed: Precompressed,
+    versioned: bool,
+    cache: Option<&SmallFileCache>,
 ) -> Response<ResponseBody> {
     // Only a plain GET takes the read-it-whole fast path: a conditional or
     // ranged request may need none of the file, or only part of it.
@@ -248,12 +313,32 @@ async fn respond(
     let candidates = precompressed.candidates(headers);
     let vary = !precompressed.is_empty();
     let denied = |path: &Path| access.denies_final_path(document_root, path) || is_php_source(path);
-    match resolve_file(document_root, uri_path, read_small, inline, candidates).await {
+    // Only where the file would be read whole on this thread, and no sidecar
+    // could stand in for it.
+    let cache = cache.filter(|_| inline && read_small && candidates.is_empty());
+    if let Some(cache) = cache
+        && let Some(file) = cache.get(uri_path, versioned)
+    {
+        return opened_response(method, headers, file, vary);
+    }
+    let resolved = resolve_file(document_root, uri_path, read_small, inline, candidates).await;
+    if let Some(cache) = cache
+        && let Ok((file, None)) = &resolved
+        && !denied(&file.path)
+    {
+        cache.insert(document_root, uri_path, file);
+    }
+    match resolved {
         Ok((file, _)) if denied(&file.path) => error_response(FileError::NotFound),
         Ok((_, Some(sidecar))) if !denied(&sidecar.path) => {
             opened_response(method, headers, sidecar.file, vary)
         }
-        Ok((file, _)) => opened_response(method, headers, file, vary),
+        Ok((mut file, _)) => {
+            if !versioned {
+                file.version = None;
+            }
+            opened_response(method, headers, file, vary)
+        }
         Err(error) => error_response(error),
     }
 }
@@ -310,14 +395,18 @@ fn representation_response(
             } else {
                 match file.content {
                     FileContent::Read(bytes) => ResponseBody::buffered(bytes),
-                    FileContent::Open(handle) => {
-                        ResponseBody::file(tokio::fs::File::from_std(handle), file.length)
-                    }
+                    FileContent::Open(handle) => streamed(handle, file.length, file.inline),
                 }
             };
             let mut response = file_response(&file.path, body, file.length);
             insert_validators(&mut response, &validators);
             insert_encoding(&mut response, file.encoding);
+            if method == Method::GET
+                && file.encoding.is_none()
+                && let Some(version) = file.version
+            {
+                response.extensions_mut().insert(version);
+            }
             return response;
         }
         RangeDecision::Unsatisfiable => {
@@ -343,7 +432,7 @@ fn representation_response(
             if let Err(error) = handle.seek(SeekFrom::Start(first)) {
                 return error_response(FileError::Io(error));
             }
-            ResponseBody::file(tokio::fs::File::from_std(handle), length)
+            streamed(handle, length, file.inline)
         }
     };
     let mut response = file_response(&file.path, body, length);
@@ -355,6 +444,15 @@ fn representation_response(
     insert_validators(&mut response, &validators);
     insert_encoding(&mut response, file.encoding);
     response
+}
+
+/// The body that streams an opened handle, on the thread [`StaticIo`] chose.
+fn streamed(handle: std::fs::File, length: u64, inline: bool) -> ResponseBody {
+    if inline {
+        ResponseBody::file_inline(handle, length)
+    } else {
+        ResponseBody::file(tokio::fs::File::from_std(handle), length)
+    }
 }
 
 fn insert_encoding(response: &mut Response<ResponseBody>, encoding: Option<Encoding>) {
@@ -410,7 +508,13 @@ async fn resolve_file(
 ) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let relative = relative_request_path(uri_path)?;
     if inline {
-        return open_and_read(document_root, relative, read_small, candidates);
+        let (mut file, mut sidecar) =
+            open_and_read(document_root, relative, read_small, candidates)?;
+        file.inline = true;
+        if let Some(sidecar) = sidecar.as_mut() {
+            sidecar.file.inline = true;
+        }
+        return Ok((file, sidecar));
     }
     let document_root = document_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -435,8 +539,9 @@ fn open_and_read(
 ) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
     let (path, file, metadata) = open_contained(document_root, relative)?;
     let sidecar = find_sidecar(document_root, &path, candidates, read_small)?;
+    let version = FileVersion::of(&metadata);
     // The requested file is only read when it is the one likely served.
-    let file = loaded(
+    let mut file = loaded(
         path,
         file,
         metadata.len(),
@@ -444,6 +549,7 @@ fn open_and_read(
         None,
         read_small && sidecar.is_none(),
     )?;
+    file.version = version;
     Ok((file, sidecar))
 }
 
@@ -502,6 +608,8 @@ fn loaded(
             length,
             modified,
             encoding,
+            inline: false,
+            version: None,
         });
     }
     Ok(ResolvedFile {
@@ -510,6 +618,8 @@ fn loaded(
         length,
         modified,
         encoding,
+        inline: false,
+        version: None,
     })
 }
 
@@ -1267,6 +1377,145 @@ mod linux_containment {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod small_file_cache {
+    use std::{fs, path::Path};
+
+    use http_body_util::BodyExt;
+    use hyper::{HeaderMap, Method, StatusCode, header::IF_NONE_MATCH};
+
+    use super::*;
+
+    async fn get(
+        root: &Path,
+        cache: &SmallFileCache,
+        access: &AccessPolicy,
+        headers: &HeaderMap,
+        uri_path: &str,
+    ) -> (StatusCode, Bytes) {
+        let response = respond(
+            &Method::GET,
+            headers,
+            root,
+            uri_path,
+            access,
+            true,
+            Precompressed::default(),
+            false,
+            Some(cache),
+        )
+        .await;
+        let status = response.status();
+        (
+            status,
+            response.into_body().collect().await.unwrap().to_bytes(),
+        )
+    }
+
+    fn entries(cache: &SmallFileCache) -> usize {
+        cache.entries.read().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn serves_kept_bytes_until_the_path_names_another_version() {
+        let parent = std::env::temp_dir().join(format!(
+            "hamster-wheel-small-file-cache-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(parent.join("public/sub")).unwrap();
+        let root = fs::canonicalize(parent.join("public")).unwrap();
+        fs::write(root.join("a.txt"), b"one\n").unwrap();
+        fs::write(root.join("sub/index.html"), b"index").unwrap();
+        fs::write(parent.join("outside.txt"), b"outside").unwrap();
+        let cache = SmallFileCache::for_location(true).unwrap();
+        let access = AccessPolicy::compile(vec!["/private".into()], Vec::new()).unwrap();
+        let none = HeaderMap::new();
+
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.1,
+            "one\n"
+        );
+        assert_eq!(entries(&cache), 1);
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.1,
+            "one\n"
+        );
+        // Same length, new content: the change time differs.
+        fs::write(root.join("a.txt"), b"two\n").unwrap();
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.1,
+            "two\n"
+        );
+        // Another file renamed over the name: another inode.
+        fs::write(root.join("new.txt"), b"three").unwrap();
+        fs::rename(root.join("new.txt"), root.join("a.txt")).unwrap();
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.1,
+            "three"
+        );
+        // A link out of the root in its place is refused, not served kept.
+        fs::remove_file(root.join("a.txt")).unwrap();
+        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("a.txt")).unwrap();
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.0,
+            StatusCode::FORBIDDEN
+        );
+        fs::remove_file(root.join("a.txt")).unwrap();
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/a.txt").await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // A directory is kept by its index.
+        for uri in ["/sub", "/sub/", "/sub"] {
+            assert_eq!(
+                get(&root, &cache, &access, &none, uri).await.1,
+                "index",
+                "{uri}"
+            );
+        }
+        fs::write(root.join("sub/index.html"), b"changed").unwrap();
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/sub").await.1,
+            "changed"
+        );
+
+        // Denied paths and conditional requests are not kept.
+        fs::create_dir_all(root.join("private")).unwrap();
+        fs::write(root.join("private/p.txt"), b"p").unwrap();
+        let before = entries(&cache);
+        assert_eq!(
+            get(&root, &cache, &access, &none, "/private/p.txt").await.0,
+            StatusCode::NOT_FOUND
+        );
+        fs::write(root.join("b.txt"), b"b").unwrap();
+        let mut conditional = HeaderMap::new();
+        conditional.insert(IF_NONE_MATCH, HeaderValue::from_static("\"x\""));
+        assert_eq!(
+            get(&root, &cache, &access, &conditional, "/b.txt").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(entries(&cache), before);
+
+        // A larger file streams and is not kept.
+        fs::write(root.join("large.bin"), vec![1_u8; SMALL_FILE as usize + 1]).unwrap();
+        let (status, body) = get(&root, &cache, &access, &none, "/large.bin").await;
+        assert_eq!(
+            (status, body.len()),
+            (StatusCode::OK, SMALL_FILE as usize + 1)
+        );
+        assert_eq!(entries(&cache), before);
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn is_only_made_for_inline_locations() {
+        assert!(SmallFileCache::for_location(false).is_none());
+        assert!(SmallFileCache::for_location(true).is_some());
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_containment_tests {
     use std::{
@@ -1385,6 +1634,8 @@ mod windows_containment_tests {
             &crate::access::AccessPolicy::default(),
             false,
             Precompressed::default(),
+            false,
+            None,
         )
         .await;
         let status = response.status();
@@ -1628,5 +1879,161 @@ mod windows_containment_tests {
             }
             assert_not_disclosed(&fetched, &fixture);
         }
+    }
+}
+
+/// Small files already read whole, kept per static location and
+/// configuration generation, so a repeated `GET` costs one `stat` instead of
+/// opening, checking, reading and closing the file (doc/BENCHMARKS.md,
+/// 2026-12-20).
+///
+/// An entry holds the bytes read through the checked handle, with the
+/// [`FileVersion`] of that handle and the path its request names (the
+/// directory index included). A request uses the entry only while `stat` of
+/// that path still names the same version: the same device and inode, the
+/// same length and the same status change time. Writing, truncating,
+/// replacing or renaming the file over that path changes one of them, and
+/// none of them can be set back. So the bytes served are always the bytes of
+/// the object that passed containment and the access rules under that name.
+/// What it does not see is a directory higher up renamed and the same inode
+/// reached by the same name through a new link: the client then gets the
+/// bytes it got before from that URL.
+///
+/// Only where requests run inline (a local filesystem, Linux), only a plain
+/// `GET` of a file of at most [`SMALL_FILE`] bytes, and only without
+/// precompressed sidecars to choose from. At most [`CACHE_BYTES`] are held;
+/// once full, new files are not added until stale entries are dropped.
+pub struct SmallFileCache {
+    entries: std::sync::RwLock<std::collections::HashMap<Box<str>, CachedFile>>,
+    bytes: std::sync::atomic::AtomicU64,
+}
+
+/// What one static location keeps at most.
+const CACHE_BYTES: u64 = 8 * 1_024 * 1_024;
+/// How many files one static location keeps at most.
+const CACHE_ENTRIES: usize = 4_096;
+
+struct CachedFile {
+    stat_path: PathBuf,
+    version: FileVersion,
+    path: PathBuf,
+    bytes: Bytes,
+    modified: Option<SystemTime>,
+}
+
+impl SmallFileCache {
+    /// A cache for a location whose requests run inline, on Linux; none
+    /// elsewhere.
+    pub(crate) fn for_location(inline: bool) -> Option<Self> {
+        (inline && cfg!(target_os = "linux")).then(|| Self {
+            entries: std::sync::RwLock::default(),
+            bytes: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// The file for `uri_path`, while its path still names the version that
+    /// was read.
+    fn get(&self, uri_path: &str, versioned: bool) -> Option<ResolvedFile> {
+        let entries = self
+            .entries
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let entry = entries.get(uri_path)?;
+        let current = std::fs::metadata(&entry.stat_path)
+            .ok()
+            .and_then(|metadata| FileVersion::of(&metadata));
+        if current != Some(entry.version) {
+            drop(entries);
+            self.remove(uri_path);
+            return None;
+        }
+        Some(ResolvedFile {
+            path: entry.path.clone(),
+            content: FileContent::Read(entry.bytes.clone()),
+            length: entry.bytes.len() as u64,
+            modified: entry.modified,
+            encoding: None,
+            inline: true,
+            version: versioned.then_some(entry.version),
+        })
+    }
+
+    /// Keeps a file just read whole for `uri_path`, if it is the version that
+    /// its request path names now and there is room.
+    fn insert(&self, document_root: &Path, uri_path: &str, file: &ResolvedFile) {
+        let (FileContent::Read(bytes), Some(version)) = (&file.content, file.version) else {
+            return;
+        };
+        let length = bytes.len() as u64;
+        if length > SMALL_FILE {
+            return;
+        }
+        let Ok(relative) = relative_request_path(uri_path) else {
+            return;
+        };
+        let mut stat_path = document_root.join(relative);
+        // `stat` of the path must name the object that was read: a directory
+        // stands for its index, and a path that names something else now
+        // (replaced since the open) is not kept.
+        let Ok(mut metadata) = std::fs::metadata(&stat_path) else {
+            return;
+        };
+        if metadata.is_dir() {
+            stat_path.push(INDEX_FILE);
+            let Ok(index) = std::fs::metadata(&stat_path) else {
+                return;
+            };
+            metadata = index;
+        }
+        if FileVersion::of(&metadata) != Some(version) {
+            return;
+        }
+        use std::sync::atomic::Ordering;
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if entries.len() >= CACHE_ENTRIES
+            || self.bytes.load(Ordering::Relaxed) + length > CACHE_BYTES
+        {
+            return;
+        }
+        let previous = entries.insert(
+            uri_path.into(),
+            CachedFile {
+                stat_path,
+                version,
+                path: file.path.clone(),
+                bytes: bytes.clone(),
+                modified: file.modified,
+            },
+        );
+        self.bytes.fetch_add(length, Ordering::Relaxed);
+        if let Some(previous) = previous {
+            self.bytes
+                .fetch_sub(previous.bytes.len() as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(&self, uri_path: &str) {
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = entries.remove(uri_path) {
+            self.bytes.fetch_sub(
+                entry.bytes.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+impl std::fmt::Debug for SmallFileCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SmallFileCache")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
     }
 }

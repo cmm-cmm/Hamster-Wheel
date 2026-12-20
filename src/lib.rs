@@ -21,6 +21,7 @@ pub mod fastcgi_profile;
 pub mod fuzz;
 mod handler;
 mod http2;
+mod http3;
 mod lingering_close;
 pub mod metrics;
 pub mod oplog;
@@ -32,11 +33,14 @@ pub mod php_worker;
 pub mod profiling;
 pub mod proxy;
 mod redirect;
+mod request_body;
 pub mod request_id;
 mod response_body;
 pub mod router;
 #[cfg(feature = "profiling")]
 pub mod routing_profile;
+mod sd_notify;
+mod sendfile;
 pub mod server;
 mod static_files;
 #[cfg(test)]

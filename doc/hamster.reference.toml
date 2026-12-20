@@ -30,8 +30,8 @@ max_body_memory = 67108864
 # HTTP/1 read and write buffer ceiling per connection, which also bounds the
 # largest request head. Default 65536, 8192-1048576. restart.
 http1_max_buffer_size = 65536
-# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers run.
-# restart.
+# Runtime threads, 1-1024. Absent: one per CPU, fewer when PHP workers or
+# local FastCGI servers run. restart.
 threads = 4
 
 # Windows only: a local named pipe for `--control status|ping|stop|reload|
@@ -77,6 +77,9 @@ response_header = true
 listen = "0.0.0.0:8443"
 handshake_timeout = 10        # seconds, 1-60
 http2 = true                  # offer h2 by ALPN; default true (doc/HTTP2.md)
+# Also serve HTTP/3 over QUIC on the same address, UDP. Default false.
+# restart. (doc/HTTP3.md)
+http3 = false
 # true: every cleartext request to a configured host is answered 308 to the
 # same host over HTTPS on this listener's port, with its path and query,
 # instead of being served. Needs server.listen. Default false. reload.
@@ -124,6 +127,8 @@ precompressed = ["br", "gzip"]   # serve file.br / file.gz sidecars when accepte
 compress = ["zstd", "br", "gzip"]  # compress at request time (doc/COMPRESSION.md);
                                    # absent: off. Valid on every handler but not_found.
 compress_min_length = 512        # bytes; smaller known-length bodies go as is
+compress_cache = 8388608         # static only: bytes of compressed copies kept per
+                                 # file version (Unix); absent: 8 MiB, 0: none
 
 # Set on every response from this location, replacing the handler's or the
 # application's value. Names the server manages (Content-Length, Vary,
@@ -220,10 +225,13 @@ request_timeout = 30          # seconds, 1-3600. Default 5.
 startup_timeout = 30          # seconds, 1-300. Default 5.
 max_requests = 10000          # recycle a worker after this many; absent: never
 max_worker_age = 3600         # recycle a worker after this many seconds; absent: never
+max_worker_memory = 268435456 # bytes, 16 MiB-1 TiB, Linux and Windows: recycle above this resident size
+max_idle_time = 900           # seconds: recycle a worker idle this long after serving; absent: never
 respond_before_cleanup = false  # needs a worker script that supports it
 max_response_size = 536870912   # bytes, 8 MiB-4 GiB
 max_request_body = 1048576       # bytes, 1 KiB-6 MiB; larger bodies get 413
 prefork = false               # Linux only: boot once, fork workers (needs pcntl)
+sendfile_root = "/var/www/app/storage/app"  # serve files named by X-Sendfile from here; reload may change it
 
 [hosts.locations.php.env]
 HAMSTER_LARAVEL_PATH = "/var/www/app"

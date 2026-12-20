@@ -1,6 +1,6 @@
 # Fuzzing
 
-Six cargo-fuzz targets drive Hamster's parsers and its whole connection path
+Seven cargo-fuzz targets drive Hamster's parsers and its whole connection path
 with arbitrary bytes. They live in `fuzz/`, a crate with its own workspace, so
 `cargo build`, `cargo test` and `cargo clippy` at the top level never compile
 libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
@@ -16,6 +16,8 @@ libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
 | `http1_connection` | the bytes of one cleartext HTTP/1.1 connection | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source |
 | `http2_connection` | the frames of one HTTP/2 connection after the client preface | the same as `http1_connection` |
 | `worker_stream` | bytes a PHP worker writes for one response, read as the server reads them: the RESPONSE frame, then a body sent in part frames, piece by piece | a panic; a piece that is empty or larger than the read size; more bytes read than the limit (added 2026-12-13) |
+| `worker_ring` | claims and releases of chunks in a PHP worker's stream ring (Linux): position and length as a worker announces them in STREAM_CHUNK_SHARED, and the order the server drops the views | a panic; an accepted chunk that wraps the ring or leaves the data region; two held chunks that share a byte; the released position the worker reads passing a held chunk; a held chunk's first or last byte overwritten (added 2026-12-20) |
+| `http3_connection` | an HTTP/3 client's control stream and up to 16 request streams, each a 16-bit length and its bytes, over an in-memory QUIC transport (`src/fuzz/memory_quic.rs`) | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source (added 2026-12-19) |
 
 The two connection targets serve a fixed configuration from a temporary
 directory (`src/fuzz.rs`, `fixture`): static files with ranges, precompressed
@@ -227,8 +229,113 @@ FACT: the counts libFuzzer printed. Coverage is above the morning run (1,923
 edges) because inputs up to 70,000 bytes reach the buffer growth path. The
 rate is lower because each input is read twice and inputs are larger.
 
+## Results, 2026-12-19
+
+Two new paths: HTTP/3 (`claude/http3`) and the compressed-copy cache
+(`claude/compress-cache`). Linux, 4 vCPU, nightly 1.103.0 (2026-12-11),
+cargo-fuzz 0.13.2, debug assertions, started from the committed seeds.
+
+| Target | Tree | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http3_connection` | `claude/http3` | 1,200 | 810,949 | 675 | 6,799 | 1,245 | one fixed (below) |
+| `http3_connection`, after the fix, from the corpus | `claude/http3` | 600 | 386,879 | 643 | 6,835 | 1,027 | none; no log line |
+| `http1_connection` | #56 + #58 + #59 merged locally | 900 | 1,406,877 | 1,561 | 7,792 | 2,577 | none |
+
+`http3_connection` drives the real h3 server, Hamster's HTTP/3 request
+path and the same router and fixture as the other connection targets; the
+transport underneath is a stub, so QUIC packet handling and TLS (quinn,
+rustls) are not reached. In `http1_connection` the fixture's `/text`
+location compresses at request time and, on the merged tree, keeps its
+copies in the compressed-copy cache at its default size.
+
+### Finding 4, fixed: every HTTP/3 connection's end was logged
+
+The first build logged each HTTP/3 connection's end with its error at debug
+level, and the server writes debug lines when `[server.log]` is absent. Every
+client ends a connection with some code, and malformed input ends it with
+another, so a peer could turn connections into stderr writes: the HTTP/2
+finding 2 again. The fuzzer's output showed it at once. The end of a
+connection is no longer logged (`src/http3.rs`); a rerun of
+`http3_connection` from its corpus wrote no such line (below).
+
+## Results, 2026-12-20: `worker_ring`
+
+New target for the stream ring (#68, #69): a worker writes each streamed
+chunk of 32 KiB or more into a shared 4 MiB mapping and announces only its
+position and length, and the server hands out a view of that range without
+copying it. Both numbers come from PHP, so the checks in
+`StreamRing::take` are what keep the views apart and inside the mapping.
+The harness keeps one ring for all inputs, as a worker keeps one for its
+life, plays the worker (writes a stamp into the first and last byte of each
+chunk it was allowed), and drops views in the order the input says.
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `worker_ring` | debug assertions | 1,200 | 1,080,698 | 899 | 359 | 412 | none |
+
+FACT: Linux, 4 vCPU, nightly, cargo-fuzz 0.13.2, from the two committed
+seeds, while a soak ran on the same host (the rate was 3,700 a second
+before the soak started). The first version of the harness made a fresh
+4 MiB ring and stamped every byte of each chunk for every input and ran at
+70 inputs a second; it was rewritten before this run.
+
+## Results, 2026-12-20: every target on dev after #72-#74
+
+Every target rerun for ten minutes from its committed corpus on `dev` at
+f49ac29, two at a time on the same 4 vCPU host, with debug assertions
+except `http2_connection`, which runs with `-O` (finding 3: the debug build
+stops on h2's own `debug_assert!` after about 132,000 inputs; the input it
+stopped on runs clean on the `-O` build).
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http1_connection` | debug assertions | 600 | 880,425 | 1,464 | 7,750 | 2,000 | none |
+| `http2_connection` | `-O` | 600 | 1,605,667 | 2,671 | 7,800 | 1,296 | none |
+| `http3_connection` | debug assertions | 600 | 282,810 | 470 | 6,734 | 977 | none |
+| `worker_frames` | debug assertions | 600 | 41,317,555 | 68,748 | 263 | 88 | none |
+| `worker_stream` | debug assertions | 600 | 14,823,991 | 24,665 | 602 | 164 | none |
+| `worker_ring` | debug assertions | 600 | 912,598 | 1,518 | 359 | 420 | none |
+| `fastcgi_response` | debug assertions | 600 | 5,490,448 | 9,135 | 1,542 | 2,452 | none |
+| `request_headers` | debug assertions | 600 | 11,715,569 | 19,493 | 834 | 1,038 | none |
+
+FACT: no crash, leak report or timeout in any target; every run exited 0.
+A soak ran on the same host for part of the time, so rates are lower than
+on an idle host.
+
+### Second ten minutes, and a harness finding
+
+Each target ran ten more minutes from the corpus the first run left, two at
+a time, so every target has had at least twenty minutes on this code
+(`doc/RELEASE_CRITERIA.md` asks for twenty).
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http1_connection` | debug assertions | 1,200 | 799,983 | 666 | 7,928 | 2,656 | none after the harness fix below |
+| `http2_connection` | `-O` | 600 | 1,847,928 | 3,074 | 8,024 | 1,372 | none |
+| `http3_connection` | debug assertions | 600 | 442,330 | 735 | 6,954 | 995 | none |
+| `worker_frames` | debug assertions | 600 | 31,896,769 | 53,072 | 263 | 82 | none |
+| `worker_stream` | debug assertions | 600 | 12,795,763 | 21,290 | 602 | 130 | none |
+| `worker_ring` | debug assertions | 600 | 448,207 | 745 | 359 | 332 | none |
+| `fastcgi_response` | debug assertions | 600 | 5,288,880 | 8,800 | 1,677 | 2,714 | none |
+| `request_headers` | debug assertions | 600 | 12,510,856 | 20,816 | 839 | 899 | none |
+
+Harness finding, fixed: `http1_connection` stopped after 356,365 inputs with
+`served ESCAPED-7f3a9c2e`, the check that a file outside the document root
+never reaches a client. The input sent the marker itself, in the path of a
+request under `/old`, the fixture's redirect with `keep_path`, and the server
+answered `308` with that path in `Location`, as documented
+(doc/CONFIGURATION.md, `keep_path`). libFuzzer learns the marker from the
+check's own comparison, so it was bound to try it. `check_containment` now
+takes the input and skips a marker the input carries; every other input is
+checked as before, and `fuzz::tests::harness_exercises_redirects_headers_and_request_ids`
+shows an echoed marker passes and an unrequested one still fails. The saved
+input runs clean, is in the corpus, and the target then ran twenty minutes
+(the first row) with no finding.
+
 ## Not covered
 
+- QUIC packet handling: `http3_connection` starts above it, at quinn's
+  streams; quinn is fuzzed upstream.
 - TLS: the targets start above it. rustls is fuzzed upstream; Hamster's TLS
   code is the certificate selection and reload around it, which a byte
   stream cannot reach.

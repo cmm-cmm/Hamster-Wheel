@@ -1,6 +1,6 @@
 [package]
 name = "hamster-wheel"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 homepage = "https://konexforge.com"
@@ -22,17 +22,22 @@ bytes = "1"
 # Runtime response compression (`compress` on a location, doc/COMPRESSION.md).
 brotli = { version = "8", default-features = false, features = ["std"] }
 flate2 = "1"
-zstd = { version = "0.13", default-features = false }
+zstd = { version = "0.14", default-features = false }
 # Already in the build through hyper's `http2` feature; named directly only to
 # tell a peer's HTTP/2 protocol error from a local one (doc/HTTP2.md).
 h2 = "0.4.21"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# HTTP/3 (`server.tls.http3`, doc/HTTP3.md): QUIC from quinn over the same
+# rustls/aws-lc-rs provider as the TCP listener, HTTP/3 framing from h3.
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
+quinn = { version = "0.11.9", default-features = false, features = ["rustls-aws-lc-rs", "runtime-tokio"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12"] }
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
 
 [[bench]]
 name = "static_pipeline"

@@ -79,6 +79,34 @@ could arm its own age deadline, and stall `max_worker_age` at generation three.
 `dispatcher_drains_idle_capabilities_without_a_pending_job` are the regression
 tests.
 
+### Memory and idle recycling (0.9.x)
+
+Two more planned policies, both OFF by default, follow the same path: they
+recycle only at a transaction boundary, take the same one-at-a-time permit,
+and are reported as `WorkerSpawnReason::MaxMemory` and `MaxIdle` without
+counting as failures.
+
+`max_worker_memory` (bytes) replaces a worker whose resident memory is above
+the limit. It is read from `/proc/<pid>/status` `VmRSS` on Linux and from the
+process working set (`K32GetProcessMemoryInfo`) on Windows, after a request
+and at most once a second; a request that finishes within a second of the
+last reading arms one more reading for when that second is up, so growth in a
+burst is still seen once the worker goes quiet. The request that pushed the
+worker over the limit completes normally; this is a soft ceiling for slow
+leaks, not a guard against one request allocating too much, which is PHP's
+`memory_limit`. Resident memory counts pages a forked worker still shares
+with its prefork parent, so with `prefork = true` set the limit above what the
+booted parent already holds.
+
+`max_idle_time` (seconds) replaces a worker that served at least one request
+and has then had none for that long. A worker that has never served is left
+alone: its replacement would boot to the same state, so recycling it would
+spend a bootstrap for nothing. An idle recycle waiting for the permit is
+dropped if the worker serves again meanwhile. The point is to release what a
+quiet application holds (connections, caches, a grown heap) after a burst.
+The idea, and the choice of resident memory as the measure, come from
+RoadRunner's supervisor (`doc/research/ROADRUNNER_COMPARISON_20261214.md`).
+
 ### Known 0.3.0 recycling limitation
 
 `max_requests` is a soft threshold, not a cap. Voluntary recycling holds a
@@ -206,9 +234,13 @@ request rather than guesses that it probably did not.
    means the generation task is gone and never took the job. This has existed
    since 0.2.
 2. **A worker that was already dead, or that refused the first byte.** `execute`
-   now returns `PhpWorkerError::NotStarted` when `try_wait` reaps the process
-   before a byte of the frame is written, or when the frame write fails having
-   transferred **zero** bytes. `write_frame_tracked` exists to answer that
+   now returns `PhpWorkerError::NotStarted` when the process is found to have
+   exited before a byte of the frame is written, or when the frame write fails
+   having transferred **zero** bytes. The check polls the process's wait future
+   once: on Linux that reads the pidfd readiness the reactor already holds, so
+   it costs no system call per request (it was a `waitpid` until 2026-12-20);
+   a process that died a moment earlier and is not yet reported is caught by
+   the zero-byte write instead. `write_frame_tracked` exists to answer that
    question, because `write_all` cannot.
 
 Everything else stays a `502`. A write that moved any number of bytes may have
@@ -246,13 +278,49 @@ could stay counted as live indefinitely
 (`an_idle_worker_that_dies_is_replaced_without_traffic`). `max_requests` and
 `max_worker_age` work as before.
 
-### Pipe size (Linux)
+### Pipes and socket (Linux)
 
-On Linux the worker's stdout pipe is grown to 256 KiB with `F_SETPIPE_SZ` after
-spawn. The default 64 KiB pipe made PHP block several times while writing an
-80 KiB page; the larger pipe halves that write. It is best effort: if the
-kernel refuses (for example over `/proc/sys/fs/pipe-max-size`), the default pipe
-is kept and nothing else changes.
+On Linux the worker's stdout and stdin pipes are grown to 256 KiB with
+`F_SETPIPE_SZ` after spawn. The default 64 KiB pipe made PHP block several
+times while writing an 80 KiB page; the larger pipe halves that write. In the
+other direction, a 1 MiB request body went to the worker in about 19 writes,
+each waiting for PHP to drain the pipe; with 256 KiB it takes about 6, and a
+POST of 1 MiB served 21% more requests with 17% less server CPU
+(doc/BENCHMARKS.md, 2026-12-14). A 1 MiB pipe gained about 5% more at four
+times the kernel memory, which 64 workers would take past the default
+per-user limit, so both pipes stay at 256 KiB. It is best effort: if the
+kernel refuses (for example over `/proc/sys/fs/pipe-max-size` or
+`pipe-user-pages-soft`), the default pipe is kept and nothing else changes.
+The prefork path talks over a Unix socket and is not affected.
+
+Since 2026-12-19 only stdin is a pipe. The worker's stdout is one end of a Unix
+socket pair, which PHP writes to as to any descriptor. A pipe moves a large
+write through pages the kernel allocates and frees each time; on the
+benchmark host a 64 KiB write loop ran at 1.5 GB/s through a pipe (2.4 with
+the pipe at 1 MiB) and 5.0 GB/s through a socket pair. A 1 MiB response
+through four workers went from 2,292 to 3,095 RPS with 26% less CPU, and a
+small response did not change at one connection. Stdin stays a pipe because a
+socket made each small request cost about 12 µs more CPU and 10% of its rate
+at one connection, for 3% on a 1 MiB upload (doc/BENCHMARKS.md, 2026-12-19).
+A worker's own output still never reaches the client on its own: anything it
+writes to stdout outside a frame is a protocol error, as before.
+
+Since 2026-12-20 stdout is a pipe again, and the socket pair carries only
+large frame payloads. A spawned worker on Linux gets its end as descriptor 4
+and `HAMSTER_BULK_FD=4` in its environment. A frame of 32 KiB or more is
+written as its length prefix on stdout with the top bit set
+(`0x80000000 | length`), then its payload on descriptor 4; Hamster reads the
+payload from the socket right after the prefix, so frames keep their order.
+Smaller frames stay whole on stdout. The socket had made each small write
+dearer: an SSE stream of 20 events, each its own frame, ran 12-17% faster
+with stdout back on a pipe, while large bodies and streams keep the socket's
+speed (doc/BENCHMARKS.md, 2026-12-20). `hamster_write_frame()` and
+`hamster_stream_write()` do this by themselves; a worker that never opens
+descriptor 4 writes everything to stdout as before. PHP opens a socket
+descriptor as a socket stream, which writes with a timeout by default and
+waits in `poll()` whenever the socket is full; the bundled protocol sets no
+timeout (`stream_set_timeout($socket, -1)`), so a write blocks as one to
+stdout does. Prefork workers are not affected.
 
 ## Pool Configuration
 
@@ -356,6 +424,11 @@ what application it serves without the server needing to know what kind of
 application that is, which is what keeps framework-specific logic out of Rust
 entirely; see `doc/LARAVEL_WORKER_0_4.md`.
 
+systemd's notification variables (`NOTIFY_SOCKET`, `WATCHDOG_USEC`,
+`WATCHDOG_PID`) describe Hamster, not its workers, and are removed from every
+worker's environment after `php.env` is applied (`doc/LINUX_PACKAGING.md`,
+"systemd notifications").
+
 Because standard output is the frame stream, a worker script owns the whole of
 it. PHP's own diagnostics must be redirected to standard error before anything
 is loaded: PHP 8.5 emits deprecation notices for ordinary application code, and
@@ -419,6 +492,21 @@ Message kinds are:
 - `FORK (11)`: socket path (`u16 + bytes`). Asks the prefork parent to fork one
   worker that connects to that Unix socket.
 - `FORKED (12)`: worker PID `u32`, or `0` when the fork failed.
+- `STREAM_HEAD (13)`: the same fields as `RESPONSE`; its body is the first
+  bytes of a streamed body of unknown length (see "Streamed responses").
+- `STREAM_CHUNK (14)`: request ID `u64`, then the next bytes of that body
+  (the rest of the frame, no length field).
+- `STREAM_END (15)`: request ID `u64`. Ends the streamed body; the worker
+  sends it once it is ready for its next request.
+- `CANCEL (16)`, server to worker: request ID `u64`. Sent at most once during
+  a stream, when its client has gone.
+- `RESPONSE_SHARED (17)` and `RESPONSE_SHARED_BEFORE_CLEANUP (18)`: the
+  fields of `RESPONSE` up to and including the body length, with no body
+  bytes; the body is that many bytes at the start of the worker's shared body
+  file (see "Shared body file").
+- `STREAM_CHUNK_SHARED (19)`: request ID `u64`, position `u64`, length
+  `u32`. A streamed chunk of that many bytes in the worker's stream ring (see
+  "Stream ring").
 
 ### Responses larger than a frame
 
@@ -456,6 +544,147 @@ complete-looking response, and the generation is retired. With
 before. A response that fits in one frame is read and sent whole, its body a
 view into the frame. The version stays 3: only a worker sends
 the new kinds, and a worker that never sends them is unchanged.
+
+### Streamed responses
+
+A response whose length is not known when it starts, such as Server-Sent
+Events, token-by-token AI output or a large export written as it is read,
+goes as one `STREAM_HEAD`, any number of `STREAM_CHUNK` frames and one
+`STREAM_END`. Hamster sends the head to the client as soon as it has read
+it, with no `Content-Length`: chunked on HTTP/1.1, to the close on HTTP/1.0,
+DATA frames on HTTP/2. Each chunk goes to the client as it arrives, and a
+location with `compress` flushes the compressor after each one, so an event
+is never held back for the next. A worker that sets `Content-Length` or
+`Transfer-Encoding` itself is refused as before.
+
+`protocol.php` has the three calls:
+
+```php
+hamster_stream_start($stdout, $request['id'], 200, [['content-type', 'text/event-stream']]);
+foreach ($events as $event) {
+    if (!hamster_stream_write($stdin, $stdout, $request['id'], "data: {$event}\n\n")) {
+        break; // the client has gone
+    }
+}
+hamster_stream_end($stdout, $request['id']);
+```
+
+`hamster_stream_write()` splits a piece larger than a frame by itself.
+
+**Laravel and Symfony.** The bundled adapters send a `StreamedResponse`
+(Laravel's `response()->stream()`, `response()->eventStream()` and
+`response()->streamJson()`, Symfony's `StreamedResponse` and
+`StreamedJsonResponse`) this way: the status and headers at once, then each
+write its callback makes, as it makes it, through an output buffer of chunk
+size 1, as a SAPI that flushes every write would. An SSE callback that calls
+only `flush()` therefore reaches the client event by event. The Laravel
+adapter streams from `respond()` and sends `STREAM_END` after Octane's
+cleanup; the Symfony worker runs `terminate()` and the upload cleanup after
+the body and before `STREAM_END`. Output a Symfony controller printed before
+returning goes first, as with any response; output `terminate()` prints after
+a stream has nowhere to go and is reported on stderr. An exception from the
+callback after the head went out stops the worker, which cuts the response
+short and retires the generation, as for any failure mid-response. Every
+write becomes a frame, so a callback that prints a million tiny pieces pays
+for a million frames; one that builds rows into larger pieces does not.
+`HAMSTER_STREAM_RESPONSES=0` in the pool's `env` restores the old behaviour:
+the body is collected and sent whole. A `BinaryFileResponse` is still read
+whole or, better, sent with X-Sendfile.
+
+**Timeouts.** `php.request_timeout` applies to each frame instead of the
+whole response: a stream may run as long as its worker keeps writing (an SSE
+endpoint sends a comment line as a heartbeat), while one that writes nothing
+for that long is cut and its generation retired. The cut never looks
+complete: the chunked body has no last chunk, the HTTP/2 stream is reset.
+
+**Backpressure.** Between the worker task and the client sit at most 8
+chunks. A worker that writes faster than its client reads waits for it, so a
+stream that lasts for hours holds a few chunks, not all of them. A client
+that reads nothing for `request_timeout` counts as gone.
+
+**Cancellation.** When the client leaves, or stalls as above, Hamster sends
+`CANCEL` once and from then on reads and drops what the worker writes until
+`STREAM_END`, so the pipe stays in step and the worker keeps serving.
+`hamster_stream_write()` looks for `CANCEL` at most every 20 ms (a
+non-blocking `stream_select()` on stdin) and returns `false` once it has
+come; the script then stops producing and ends the stream. A `CANCEL` that
+arrives after the stream ended is skipped by `hamster_read_frame()`. On
+Windows a pipe cannot be polled, so there `hamster_stream_write()` always
+returns `true` and the worker learns nothing; Hamster still drops the rest.
+
+A worker that dies or sends a wrong frame inside a stream cuts the client's
+body short and retires its generation, as with a response in parts. The
+version stays 3: only a worker sends the stream kinds, and `CANCEL` comes only
+during a stream, which an older worker never starts.
+
+### Shared body file (Linux)
+
+A spawned worker on Linux gets an anonymous in-memory file (`memfd_create`)
+as descriptor 3, and `HAMSTER_BODY_FD=3` in its environment. A body from 64
+KiB to 2 MiB can be written there, from offset 0, and announced with
+`RESPONSE_SHARED` (or `RESPONSE_SHARED_BEFORE_CLEANUP`), a response head
+without its body bytes. Hamster reads the body back with `pread` before the
+worker's next request. The worker writes into pages the file already holds,
+which costs a memory copy; through a pipe or socket every write allocates
+kernel buffers. On the benchmark host a 1 MiB response went from 3,017 to
+3,633 RPS against the socket alone, with 20% less CPU (doc/BENCHMARKS.md,
+2026-12-19).
+
+`hamster_write_frame()` does this by itself for a `HamsterLargeResponse`,
+which `hamster_encode_response_frame()` now returns for a body in that range
+when the file is there, so the bundled adapters and any worker that uses the
+frame encoder change nothing. A worker that never opens descriptor 3 sends
+bodies in frames as before.
+
+Limits: the server reads a shared body in one call on the connection's
+thread, so a `RESPONSE_SHARED` may declare at most 2 MiB (and never more than
+`max_response_size`); larger bodies keep using frames or parts. After a body
+over 1 MiB the file is cut back to 1 MiB, so a worker keeps at most 1 MiB of
+it between responses, counted in its shared memory. A file shorter than the
+declared length fails the request with `502` and retires the generation, as
+any protocol error. Prefork workers, Windows and a file the kernel refuses
+(no `memfd_create`) use frames. The version stays 3.
+
+### Stream ring (Linux)
+
+A spawned worker on Linux also gets a second in-memory file as descriptor 5,
+named by `HAMSTER_RING_FD=5`, with the size of its data region in
+`HAMSTER_RING_BYTES` (4 MiB). Hamster maps the same file into its own memory.
+A streamed chunk of 32 KiB or more is written into the ring and announced on
+stdout with `STREAM_CHUNK_SHARED`; Hamster hands the client a view of the
+mapped bytes, so the chunk is not copied through a pipe or socket into the
+server and back out. The first 4096 bytes of the file are a header: its first
+eight bytes are the position up to which Hamster has finished with the data
+(sent it to the client or dropped it), little-endian. The data region is used
+as a ring of growing positions; position `p` is at byte `4096 + p % size`.
+A chunk never wraps: one that would cross the end starts at the next multiple
+of the size, and that gap counts as finished. The worker writes a chunk only
+where its end minus the finished position is at most the size, reading the
+header again when its own copy says there is no room; with no room it sends
+the chunk through the bulk socket as before, so a slow client never blocks
+the ring for anyone else. Hamster refuses, and retires the generation for,
+a chunk announced anywhere but where the ring continues or over data it has
+not finished with. Chunks whose announcements Hamster has already read in
+and that continue one another go to the client as one view, up to 1 MiB.
+
+`hamster_stream_write()` does this by itself. On the benchmark host a 1 MiB
+stream in 16 pieces of 64 KiB went from 2,245 to 4,838 RPS against the bulk
+socket, with CPU per request from 1,217 to 560 µs, which is FrankenPHP's
+rate (doc/BENCHMARKS.md, 2026-12-20). The ring keeps up to 4 MiB per worker
+once used, counted in its shared memory. Prefork workers, Windows and a
+worker that never opens descriptor 5 send chunks in frames.
+
+Where PHP has the FFI extension and allows it, `protocol.php` maps the ring
+into the worker too and copies each chunk into it with `FFI::memcpy`, rather
+than writing it with `write(2)`, where the kernel locks, marks and unlocks
+every 4 KiB page. The CLI allows FFI under PHP's default `ffi.enable=preload`,
+and Debian and Ubuntu ship it in `php-common`, so no setting is needed; where
+FFI is missing or `ffi.enable=false`, the worker writes the file as before.
+`HAMSTER_RING_FFI=0` in `php.env` turns the mapping off. The worker reads the
+header's finished position from its mapping with one 8-byte load. On the
+benchmark host a 1 MiB stream in 16 pieces of 64 KiB went from 4,595 to 5,203
+RPS with shared CPUs (ten runs each) and from 3,038 to 3,644 with the server
+on two vCPUs (six runs each; doc/BENCHMARKS.md, 2026-12-20).
 
 ### Responding before cleanup (opt-in)
 
@@ -576,6 +805,52 @@ What changes for the application:
 `pms_w4_forked_from_one_parent_isolates_controllers_and_recovers_only_failed_slot`
 pin this behavior.
 
+### X-Sendfile (opt-in)
+
+A download through the worker protocol costs the PHP process a read of the
+whole file, an encode into frames and a pipe copy, and Hamster holds the whole
+response in memory before sending it (up to `max_response_size`). With
+`php.sendfile_root` set, the application can instead answer `200` with an
+`X-Sendfile` header naming the file, and an empty body; Hamster then serves
+the file itself, as a static location would, while the worker is already
+free for the next request.
+
+- **Which files.** Only regular files beneath `sendfile_root`. The value is a
+  path relative to that directory (`reports/2026.pdf` or `/reports/2026.pdf`)
+  or an absolute path that starts with it, which is how Symfony writes it. It
+  is reduced to plain name components first: `..`, a drive, a stream name or
+  a backslash makes the value invalid. The file is then opened once and its
+  final location checked against the root on that same handle, so a link out
+  of the root is refused. The host's access rules (dot segments) and the
+  PHP-source denial apply as in a static location. Nothing absolute outside
+  the root is ever opened: such a value is read as a name beneath the root.
+- **What the client gets.** The file with `Content-Length`, `ETag`,
+  `Last-Modified` and `Accept-Ranges` from the file, so conditional requests
+  (`304`, `412`) and ranges (`206`, `416`) work as on a static location. The
+  application's other headers (`Content-Disposition`, `Cache-Control`,
+  cookies) are kept; its `Content-Type`, when it set one, replaces the type
+  guessed from the extension. Its `Content-Length`, `ETag`, `Last-Modified`
+  and body are discarded. A missing file, a directory or a denied name is
+  `404`; an invalid value or one that resolves outside the root is `500
+  Invalid X-Sendfile`, logged as a warning, since only the application can
+  have produced it.
+- **Other statuses.** On any status but `200` the header is removed and the
+  application's own response is sent.
+- **`X-Sendfile-Type`.** Hamster sets this request header to `X-Sendfile` on
+  every request to such a location, replacing whatever the client sent.
+  Symfony's `BinaryFileResponse`, behind Laravel's `response()->download()`
+  and `->file()`, reads it to decide to name the file rather than send it,
+  once the application has called
+  `BinaryFileResponse::trustXSendfileTypeHeader()` (for example in a service
+  provider's `boot`). Without that call nothing changes.
+- **Without `sendfile_root`.** Nothing changes: the header and the client's
+  `X-Sendfile-Type` pass through as before, so enabling the key is a
+  decision, not a side effect of an upgrade.
+
+The pattern is RoadRunner's `sendfile` middleware and nginx's
+`X-Accel-Redirect` (`doc/research/ROADRUNNER_COMPARISON_20261214.md`); unlike
+RoadRunner, an absolute path is never trusted on its own.
+
 ## HTTP Mapping and Validation
 
 Rust serializes the actual HTTP version, the listener-established scheme,
@@ -677,9 +952,10 @@ task whose lifetime is independent of the HTTP request. See
 
 ### Other limitations
 
-Workers still use buffered messages, fixed timeout and size limits, and simple
-stderr diagnostics. There is no health polling, cancellation frame, streaming,
-or adaptive sizing. FastCGI remains separate later work.
+Workers use fixed timeout and size limits and simple stderr diagnostics.
+There is no health polling or adaptive sizing. Streaming exists for
+responses (see "Streamed responses"), not yet for request bodies: an upload
+reaches the worker whole, up to `max_request_body`.
 
 ### Laravel worker limitations (0.4)
 

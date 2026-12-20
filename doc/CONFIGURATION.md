@@ -67,7 +67,15 @@ configuration generation: inline on Linux when the root sits on a local
 filesystem Hamster recognises from `/proc/self/mountinfo` (ext2/3/4, xfs,
 btrfs, tmpfs, ramfs, overlay, zfs, f2fs, squashfs, erofs, bcachefs), and the
 blocking pool on any other filesystem (NFS, SMB/CIFS, FUSE, 9p, Ceph, ...) and
-on every other platform. Larger files always stream from the blocking pool.
+on every other platform. A larger file streams in reads of at most 128 KiB
+on the same thread the location chose: inline, each read runs on the
+connection's thread as the client takes the previous one, which at 1 MiB
+measured 1.9x the throughput of one blocking-pool hand-off per read
+(doc/BENCHMARKS.md, 2026-12-14).
+An inline location on Linux also keeps the small files it has read (at most 8
+MiB per location), and serves one again after a single `stat` shows the same
+file under the same name; doc/STATIC_CONTAINMENT.md, "Kept small files", says
+what that checks.
 Choose `blocking_pool` for a local disk that can be slow to answer (a spun-down
 or failing drive) and `inline` only for a root you know is local. `static_io`
 on another handler is an error. On Linux, `auto` measured 1.7x the throughput
@@ -124,6 +132,7 @@ off unless configured:
 ```toml
 compress = ["zstd", "br", "gzip"]   # server's order of preference
 compress_min_length = 512            # optional; smaller known-length bodies go as is
+compress_cache = 8388608             # optional, static only; 0 keeps no copies
 ```
 
 Only textual media types are compressed, never a response that already has a
@@ -133,6 +142,13 @@ weak `ETag` and no `Accept-Ranges`. The rules, the levels, the cost and the
 BREACH caveat are in `doc/COMPRESSION.md`. Unknown or repeated encodings, an
 empty list, `compress_min_length` without `compress`, and `compress` on
 `not_found` are configuration errors.
+
+A `static` location with `compress` keeps the compressed copy of each file it
+serves whole, up to `compress_cache` bytes of copies (default 8 MiB, at most
+1 GiB, 0 for none), and sends it again until the file changes. Files over
+1 MiB are compressed as they stream, every time. The cache works on Unix only;
+`doc/COMPRESSION.md`, "Cache", says why and how a change is noticed.
+`compress_cache` without `compress`, or on any other handler, is an error.
 
 An optional PHP worker location configures its executable, script, fixed pool,
 and bounded queue:
@@ -154,6 +170,10 @@ startup_timeout = 30
 # Optional lifecycle policies; omitted means OFF.
 max_requests = 10000
 max_worker_age = 3600
+# Recycle a worker whose resident memory passes this many bytes (Linux and
+# Windows), or that has been idle this many seconds after serving.
+max_worker_memory = 268435456
+max_idle_time = 900
 # Send the response before the worker's per-request cleanup. OFF by default;
 # needs a worker script that supports it. See doc/PHP_WORKER.md.
 respond_before_cleanup = false
@@ -164,6 +184,9 @@ prefork = false
 max_response_size = 536870912
 # Largest request body, in bytes, 1024-6291456. Defaults to 1048576 (1 MiB).
 max_request_body = 1048576
+# Serve the file an `X-Sendfile` response header names from beneath this
+# directory. Absent: the header passes through untouched.
+sendfile_root = "www/pms/storage/app"
 
 # Optional extra environment for the worker process.
 [hosts.locations.php.env]
@@ -452,6 +475,23 @@ knows HTTP version code 3. Changing the key needs a restart, like the rest of
 the listener. See `doc/HTTP2.md`, `doc/TLS_V1.md` and
 `doc/TLS_CERTIFICATE_RELOAD.md` for the full semantics.
 
+HTTP/3 is off by default and can be turned on per listener:
+
+```toml
+[server.tls]
+listen = "0.0.0.0:443"
+http3 = true                  # also serve HTTP/3 over QUIC on UDP 443; default false
+```
+
+With `http3 = true` the listener also binds the same address over UDP and
+serves HTTP/3 (QUIC, TLS 1.3 only, ALPN `h3`) with the same certificates,
+SNI selection, client authentication and routing. Responses over TCP carry
+`Alt-Svc: h3=":PORT"; ma=86400`, which is how a browser finds it. 0-RTT is
+not accepted. A PHP worker location needs the `protocol.php` shipped with
+this release, which knows HTTP version code 4 (`HTTP/3.0`); FastCGI receives
+`SERVER_PROTOCOL=HTTP/3.0`. The UDP port must be open in the firewall.
+Changing the key needs a restart. See `doc/HTTP3.md`.
+
 Four more keys tune the handshake (`doc/TLS_OPTIONS.md`):
 
 ```toml
@@ -613,6 +653,11 @@ worker is spawned, no log file is created, so it is safe to run on the machine
 that is currently serving. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.
 
+`--config PATH` may also follow the other option (`--validate --config
+PATH`, `--control reload --config PATH`). `hamster-wheel --version` (or `-V`)
+prints the version and build, as `/metrics` and `--validate` report them, and
+`--help` (or `-h`) prints the options; both exit 0.
+
 A running server can re-read this file with `--control reload`. It publishes
 the next **generation** when the change is one a reload may make — the route
 graph, static roots, `deny_paths`, `deny_names`, host aliases, and the
@@ -663,11 +708,15 @@ not imply an equivalent OS containment mechanism.
 `server.listen` and `server.tls.listen` must be numeric IP socket addresses.
 `threads` is the number of threads that run connections, TLS and the I/O of
 PHP workers (valid range 1-1024). When it is absent, Hamster uses one per CPU
-without PHP workers. With PHP workers it uses the CPUs they leave over, at
-least 2 (1 on a single CPU): 4 CPUs and 4 workers give 2 threads. Worker
-processes need CPUs of their own, and threads beyond what is left over spend
-their time waking each other up; doc/BENCHMARKS.md (2026-12-13) has the
-measurement. The count is fixed when the server starts: a reload that changes
+when no PHP runs on this machine. Otherwise it uses the CPUs left over by the
+PHP processes: every PHP worker, plus `concurrency` for every FastCGI server
+reached over a loopback address or a Unix domain socket (a busy exchange is a
+local PHP process running a script). At least 2 remain (1 on a single CPU):
+4 CPUs and 4 workers, or 4 CPUs and one local `php-cgi` server with
+`concurrency = 4`, give 2 threads. FastCGI servers on other hosts do not
+count. PHP processes need CPUs of their own, and threads beyond what is left
+over spend their time waking each other up; doc/BENCHMARKS.md (2026-12-13 for
+workers, 2026-12-19 for FastCGI) has the measurements. The count is fixed when the server starts: a reload that changes
 the number of PHP workers does not change it, and a reload that changes
 `threads` itself is refused.
 
@@ -892,7 +941,16 @@ requires `root`; a PHP worker location requires `php.executable` and
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at
-least 1. Both default OFF. `respond_before_cleanup` is a boolean, default
+least 1. Both default OFF. `max_worker_memory` is an optional resident-memory
+ceiling in bytes, 16 MiB to 1 TiB, accepted on Linux and Windows only (it is
+read from `/proc/<pid>/status` `VmRSS` or the process working set, and no
+other platform has a reader, so it is refused there rather than never firing).
+It is checked after a request, at most once a second; a worker above it
+finishes that request and is replaced. `max_idle_time` is an optional number of
+seconds, at least 1: a worker that has served and then received nothing for
+that long is replaced; one that has never served is not. Both default OFF and
+share the one-at-a-time recycle slot with `max_requests` and `max_worker_age`
+(`doc/PHP_WORKER.md`, "Recycling"). `respond_before_cleanup` is a boolean, default
 false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
 meanwhile may already be written to its pipe, and gets `502` if that cleanup
@@ -912,7 +970,15 @@ boolean, default false, accepted only on Linux: the pool boots one PHP process
 and forks its workers from it, so they share the booted application's memory;
 code changes then need a reload, and the worker script must call
 `hamster_ready()` (`doc/PHP_WORKER.md`, "Forked workers"). `php.env` may not
-set `HAMSTER_PREFORK`. Hamster holds
+set `HAMSTER_PREFORK`. `sendfile_root` is an optional directory, relative to
+the configuration file like every path, canonicalized when the configuration
+is compiled. With it, a `200` response carrying `X-Sendfile` is answered with
+the file the header names beneath that directory, through the same
+opened-handle containment, access rules and PHP-source denial as a static
+location; the application's body is discarded and the header never reaches
+the client (`doc/PHP_WORKER.md`, "X-Sendfile"). It is not part of the pool's
+identity, so a reload may add, change or remove it without replacing the
+workers. Hamster holds
 the whole response in memory before sending it, so each busy worker can hold
 up to this much. Each `php_worker` location owns an independent fixed
 pool. Multiple locations may coexist on one host or across virtual hosts;

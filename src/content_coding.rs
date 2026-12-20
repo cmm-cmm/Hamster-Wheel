@@ -9,7 +9,7 @@
 
 use hyper::{HeaderMap, header::ACCEPT_ENCODING};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Encoding {
     Brotli,
     Zstd,

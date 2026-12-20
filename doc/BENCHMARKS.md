@@ -3896,3 +3896,1405 @@ clean Windows machines.
 FACT: `+crt-static` is statistically indistinguishable from the dynamic CRT
 build across all three cells, so the Windows release ZIP uses `+crt-static`
 to ship a self-contained executable.
+
+## Large, cold and 1 MiB bodies; large files read inline (Linux, 2026-12-14)
+
+Raw: [`linux_io_ab_20261214.jsonl`](../benchmarks/results/linux_io_ab_20261214.jsonl).
+Host: cloud container, 4 vCPU, Linux 6.18, ext4 on a virtio disk, rustc
+1.97.0, oha 1.17.0 on the same host, PHP 8.3.6 NTS CLI for the worker cells.
+`benchmarks/linux_io.py --runs 3 --bin base --bin candidate`: A B B A A B per
+cell, fresh server per run, median of three. Base is `dev` at `85910fc`;
+candidate streams a file larger than 64 KiB with reads on the connection
+thread when the location's `static_io` runs inline (`auto` on this ext4 root),
+instead of one blocking-pool hand-off, a 128 KiB zero fill and a copy out of
+Tokio's file buffer per 128 KiB. Every response 200, no transport errors.
+CPU is Hamster's own, per request.
+
+| Cell | Base RPS min / **median** / max | Candidate RPS min / **median** / max | p99 ms B / C | CPU µs B / C | RSS MiB B / C |
+|---|---|---|---|---|---|
+| static 64 KiB C1 | 18,277 / **18,468** / 19,096 | 18,698 / **18,950** / 19,095 | 0.09 / 0.08 | 31 / 32 | 8.3 / 8.2 |
+| static 64 KiB C32 | 91,213 / **92,527** / 94,053 | 93,434 / **93,623** / 93,919 | 1.22 / 1.15 | 25 / 25 | 9.6 / 9.1 |
+| static 65 KiB C1 | 11,535 / **11,789** / 12,021 | 17,734 / **18,518** / 19,325 | 0.13 / 0.08 | 81 / 31 | 8.4 / 8.2 |
+| static 65 KiB C32 | 38,083 / **38,149** / 38,561 | 86,248 / **88,910** / 92,190 | 1.75 / 1.13 | 72 / 24 | 13.6 / 9.4 |
+| static 1 MiB C1 | 1,454 / **1,667** / 1,713 | 2,471 / **2,477** / 2,533 | 0.95 / 0.61 | 594 / 380 | 8.9 / 8.6 |
+| static 1 MiB C32 | 4,672 / **4,757** / 4,774 | 8,610 / **8,998** / 9,001 | 11.71 / 8.78 | 581 / 264 | 19.0 / 9.6 |
+
+FACT: below 64 KiB nothing changed (the file is read whole when it is
+opened). Above it, the base paid one blocking-pool round trip per 128 KiB:
+a 65 KiB file cost 2.9x the CPU of a 64 KiB one and served 2.4x fewer
+requests at C32. The candidate removes that step: 65 KiB now costs what
+64 KiB does, and 1 MiB serves 1.5x (C1) and 1.9x (C32) the requests with
+36% (C1) and 55% (C32) less CPU. FACT: memory stays bounded by the HTTP/1 write buffer, not the
+file: 64 connections each asking for a 256 MiB file and reading nothing held
+the server at 16 MiB RSS inline and 28 MiB on the blocking pool (6 MiB idle).
+
+**Cold files.** 65,536 files of 16 KiB, each evicted with
+`posix_fadvise(DONTNEED)` before the run and each requested once in a shuffled
+order; "mixed" adds a second client on a cached 22-byte file at C4 for as
+long as the cold load lasts. These files take the small-file path, so base and
+candidate are the same code here; the interesting axis is `static_io`.
+
+| Cell (base / candidate medians) | RPS | p99 ms | CPU µs | Cached client RPS, p99 ms, max ms |
+|---|---|---|---|---|
+| cold 16 KiB C16, inline | 56,168 / 56,254 | 0.61 / 0.60 | 37 / 36 | |
+| cold 16 KiB C16, blocking_pool | 48,239 / 47,945 | 0.89 / 0.92 | 52 / 52 | |
+| hot 16 KiB C16, inline | 99,025 / 98,580 | 0.51 / 0.57 | 24 / 25 | |
+| hot 16 KiB C16, blocking_pool | 58,677 / 57,333 | 0.74 / 0.75 | 42 / 43 | |
+| cached 22 B C4 alone | 62,264 / 62,118 | 0.14 / 0.14 | 24 / 24 | |
+| mixed, inline | 50,796 / 50,542 | 0.65 / 0.64 | 43 / 43 | 29,059 / 28,780; 0.53 / 0.53; 4.2 / 5.0 |
+| mixed, blocking_pool | 39,077 / 38,185 | 1.03 / 1.08 | 66 / 68 | 18,287 / 18,430; 0.80 / 0.84; 4.2 / 5.6 |
+
+FACT: the eviction worked (a cold read cost 12 µs more CPU and 57% of the
+throughput of a cached one), and on this disk inline stayed ahead of the
+blocking pool cold as well, including for the cached client beside the cold
+load. LIMIT: a cold read here is a virtio request answered from the host's
+cache, tens of microseconds. A spinning disk or a throttled volume was not
+measured; that is the case `blocking_pool` exists for.
+
+**PHP worker, 1 MiB bodies (control, four workers, C16).** POST to `/hello`
+(request body only) 2,208 / 2,266 RPS, Hamster 603 / 587 µs, PHP 620 / 587
+µs; GET `/big?bytes=1048576` (response only) 2,875 / 2,824 RPS, Hamster 593 /
+617 µs, PHP 397 / 400 µs; POST to `/large` (both) 1,363 / 1,336 RPS, Hamster
+1,067 / 1,103 µs, PHP 850 / 877 µs. Unchanged, as expected. `strace -c -f`
+on the server over 500 requests at C4 (FACT): a 1 MiB request body went to
+the worker in about 19 `write` calls of about 55 KiB, each waiting for PHP to
+drain a 64 KiB pipe, with 1,930 `futex` calls; a 1 MiB response came back in
+about 6 `read` calls and left in one `writev` of 323 µs. INFERENCE: the
+request direction is bound by the pipe's 64 KiB capacity and the wake-ups it
+forces; `F_SETPIPE_SZ` on the worker's stdin is the next experiment, not done
+here.
+
+## PHP worker stdin pipe at 256 KiB (Linux, 2026-12-14)
+
+Raw: [`linux_pipe_ab_20261214.jsonl`](../benchmarks/results/linux_pipe_ab_20261214.jsonl).
+Same host and client as the entry above, PHP 8.3.6 NTS CLI, four workers
+(one for the W1 cells), release builds. Base is `dev-linux` at `d3f0962`
+(stdout pipe already 256 KiB, stdin at the kernel's 64 KiB). `stdin_256k`
+also grows stdin to 256 KiB with `F_SETPIPE_SZ`; `pipes_1m` grows both pipes
+to 1 MiB and was measured only to size the choice. `linux_io.py --runs 5
+payload` and `linux_http.py --runs 3 php`, binaries interleaved, medians.
+Every response 200, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p50 / p99 ms | Hamster µs | PHP µs |
+|---|---|---|---|---:|---:|
+| POST 1 MiB /hello W4 C16 | base | 1,971 / **2,109** / 2,161 | 7.50 / 10.63 | 667 | 633 |
+| | stdin_256k | 2,392 / **2,544** / 2,670 | 6.11 / 9.18 | 550 | 570 |
+| | pipes_1m | 2,531 / **2,678** / 2,705 | 5.78 / 10.05 | 507 | 583 |
+| GET 1 MiB /big W4 C16 | base | 2,679 / **2,804** / 2,921 | 5.66 / 7.56 | 603 | 407 |
+| | stdin_256k | 2,746 / **2,825** / 3,296 | 5.57 / 7.85 | 627 | 397 |
+| | pipes_1m | 2,903 / **3,066** / 3,191 | 5.11 / 7.96 | 597 | 433 |
+| POST 1 MiB /large W4 C16 | base | 1,213 / **1,256** / 1,291 | 12.60 / 16.72 | 1,193 | 937 |
+| | stdin_256k | 1,417 / **1,447** / 1,487 | 10.83 / 15.31 | 1,067 | 833 |
+| | pipes_1m | 1,492 / **1,564** / 1,711 | 10.01 / 15.26 | 1,000 | 853 |
+| php_hello W1 C1 | base / stdin_256k | 12,150 / 12,348 | 0.12 / 0.13 (p99) | 40 / 39 | 22 / 21 |
+| php_json W1 C1 | base / stdin_256k | 12,321 / 12,429 | 0.12 / 0.12 | 38 / 38 | 23 / 22 |
+| php_echo 12 B W1 C1 | base / stdin_256k | 10,331 / 9,920 (ranges 10,148–10,480 / 9,308–10,156) | 0.15 / 0.16 | 65 / 68 | 24 / 25 |
+| php_hello W4 C4 | base / stdin_256k | 36,219 / 36,894 | 0.21 / 0.21 | 37 / 37 | 17 / 18 |
+| php_hello W4 C32 | base / stdin_256k | 59,584 / 60,049 | 0.79 / 0.78 | 31 / 29 | 13 / 15 |
+
+FACT: with 1 MiB request bodies the 256 KiB stdin served 21% (`/hello`) and
+15% (`/large`) more requests with non-overlapping ranges, and Hamster's CPU per
+request fell 17% and 11%. `strace -c -f` on the server over 500 POSTs of 1 MiB
+at C4: `write` calls 9,485 to 2,972 and `futex` 1,930 to 433. FACT: the
+response-only cell and the small-request cells moved within their ranges
+(the 12-byte echo median is 4% lower, with overlapping ranges). FACT: 1 MiB
+pipes added about 5% on the POST cells over 256 KiB. INFERENCE: not worth
+four times the kernel memory per pipe; at 1 MiB, two pipes per worker for 64
+workers is 128 MiB, past the default `pipe-user-pages-soft` of 64 MiB, after
+which the kernel refuses the larger size. The client side still reads a 1 MiB
+body in about 17 `recvfrom` calls; not changed here. Prefork workers use a
+Unix socket and were not measured.
+
+## PHP worker recycle plan, memory and idle keys OFF (Linux, 2026-12-14)
+
+Raw: [`linux_recycle_ab_20261214.jsonl`](../benchmarks/results/linux_recycle_ab_20261214.jsonl).
+Same host and client as the two entries above (4 vCPU Xeon, oha 1.17.0, PHP
+8.3.6 NTS CLI), release builds. Base is `dev` at `d06836b`; `cand` replaces
+the per-generation recycle check with `RecyclePlan` (adds
+`max_worker_memory` and `max_idle_time`, both OFF here, as in the benchmark
+configs). `linux_http.py --runs 3 php`, binaries interleaved A B B A A B,
+medians. Every response as expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | Hamster µs | PHP µs |
+|---|---|---|---:|---:|
+| php_hello W1 C1 | base | 12,965 / **13,006** / 13,064 | 36.0 | 20.5 |
+| | cand | 12,682 / **12,769** / 13,136 | 37.0 | 20.5 |
+| php_json W1 C1 | base | 12,159 / **12,674** / 13,013 | 37.5 | 21.0 |
+| | cand | 12,525 / **12,577** / 13,269 | 37.5 | 20.5 |
+| php_echo 12 B W1 C1 | base | 10,802 / **11,216** / 11,550 | 61.0 | 21.5 |
+| | cand | 11,082 / **11,114** / 11,125 | 62.0 | 21.5 |
+| php_hello W4 C4 | base | 36,766 / **38,567** / 40,412 | 35.2 | 16.4 |
+| | cand | 37,926 / **39,061** / 39,475 | 35.0 | 16.2 |
+| php_hello W4 C32 | base | 59,451 / **62,718** / 65,426 | 27.4 | 13.6 |
+| | cand | 60,235 / **60,847** / 65,132 | 28.0 | 14.4 |
+
+FACT: every cell's ranges overlap; medians moved between -3.0% and +1.3%
+with no consistent direction, and Hamster CPU per request is within 1 µs.
+INFERENCE: no measurable cost with the new keys OFF. With
+`max_worker_memory` on, the added work is one `/proc/<pid>/status` read per
+worker at most once a second, not per request; it was not benchmarked.
+
+## X-Sendfile against a 1 MiB body through the worker protocol (Linux, 2026-12-14)
+
+Raw: [`linux_sendfile_20261214.jsonl`](../benchmarks/results/linux_sendfile_20261214.jsonl).
+Same host and client as the entries above, PHP 8.3.6 NTS CLI, four workers,
+release build of `dev-linux` with `php.sendfile_root`. `linux_io.py --runs 5
+payload`, one binary, medians of five runs, 3,000 requests at C16 each.
+Every response 200, no transport errors. `/big` has PHP build and send a
+1 MiB body; `/sendfile?path=1m.bin` has PHP answer with `X-Sendfile` naming a
+1 MiB file under `sendfile_root`, which Hamster serves inline from the page
+cache.
+
+| Cell | RPS min / **median** / max | p50 / p99 ms | Hamster µs | PHP µs | Hamster RSS MiB |
+|---|---|---|---:|---:|---:|
+| GET 1 MiB /big W4 C16 | 2,742 / **2,873** / 2,961 | 5.48 / 7.35 | 617 | 397 | 11.0 |
+| GET 1 MiB X-Sendfile W4 C16 | 4,923 / **5,295** / 5,410 | 3.00 / 4.72 | 367 | 23 | 9.6 |
+| POST 1 MiB /hello W4 C16 | 2,484 / **2,649** / 2,669 | 5.88 / 9.14 | 507 | 570 | 16.6 |
+| POST 1 MiB /large W4 C16 | 1,379 / **1,416** / 1,439 | 11.13 / 15.64 | 1,057 | 843 | 21.8 |
+
+FACT: naming the file instead of sending it served 84% more requests at 1 MiB,
+with PHP CPU per request down from 397 to 23 µs and Hamster's from 617 to
+367 µs, since the bytes no longer cross the worker pipe and are no longer
+collected in memory before the response starts. FACT: the POST cells are
+the existing payload cells on this binary, within the ranges of the stdin
+pipe entry above. INFERENCE: the gain grows with file size and with the
+cost of reading the file in PHP; for files of a few KiB it is small, and a
+static location remains cheaper still where no application check is needed.
+
+## PHP worker request headers encoded in place (Linux, 2026-12-14)
+
+Raw: [`linux_request_headers_ab_20261214.jsonl`](../benchmarks/results/linux_request_headers_ab_20261214.jsonl).
+Same host and client as the entries above (4 vCPU Xeon, oha 1.17.0, PHP
+8.3.6 NTS CLI), release builds. Base is `dev-linux` at `753953d`;
+`borrowed_headers` moves the request's method, target and `HeaderMap` into
+the worker request and encodes them into the frame in place, instead of
+copying each header name and value into its own `Vec` first.
+`linux_http.py --runs 5 php php_browser`, binaries interleaved A B B A A B,
+medians. `php_browser` is new in this change: the same `/hello` with the
+thirteen headers (about 800 bytes) a desktop browser sends for a page.
+Every response as expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p99 ms | Hamster µs | PHP µs |
+|---|---|---|---:|---:|---:|
+| php_hello W1 C1 | base | 12,328 / **12,855** / 13,117 | 0.123 | 38.5 | 20.5 |
+| | borrowed_headers | 12,447 / **12,997** / 13,375 | 0.122 | 35.5 | 20.5 |
+| php_json W1 C1 | base | 11,996 / **12,191** / 12,427 | 0.135 | 38.5 | 21.5 |
+| | borrowed_headers | 12,020 / **12,316** / 12,905 | 0.138 | 38.0 | 21.0 |
+| php_echo 12 B W1 C1 | base | 10,356 / **10,854** / 11,028 | 0.138 | 61.5 | 23.5 |
+| | borrowed_headers | 10,328 / **10,705** / 11,129 | 0.138 | 61.5 | 23.5 |
+| php_hello W4 C4 | base | 33,877 / **36,605** / 37,771 | 0.222 | 37.0 | 17.6 |
+| | borrowed_headers | 37,073 / **38,267** / 39,294 | 0.206 | 34.8 | 16.6 |
+| php_hello W4 C32 | base | 61,844 / **62,345** / 62,781 | 0.894 | 28.4 | 14.0 |
+| | borrowed_headers | 59,376 / **63,381** / 67,292 | 0.781 | 26.8 | 14.0 |
+| php_hello browser W1 C1 | base | 10,716 / **11,194** / 11,756 | 0.136 | 40.0 | 25.5 |
+| | borrowed_headers | 10,723 / **11,793** / 11,957 | 0.133 | 39.0 | 24.0 |
+| php_hello browser W4 C32 | base | 49,600 / **50,461** / 51,876 | 1.034 | 35.2 | 17.6 |
+| | borrowed_headers | 50,420 / **55,005** / 56,067 | 1.090 | 31.2 | 17.0 |
+
+FACT: with browser headers at four workers and 32 connections the median
+rose 9% and Hamster CPU per request fell 11% (35.2 to 31.2 µs); the ranges
+touch (base max 51,876, candidate min 50,420). FACT: the oha-header cells
+moved between -1.4% and +4.5% with overlapping ranges. FACT: callgrind on
+the base at W4 C8 counted 25 allocations per `/hello` request with oha's four
+headers, 8 of them the per-header copies, and about 36,000 instructions per
+request in the server's user space. FACT: `strace -c` over 30,000 requests
+counted one each of `recvfrom`, `write` (pipe), `read` (pipe), `writev`
+(socket) and `wait4` per request, and 0.43 `futex`. INFERENCE: the
+remaining per-request system calls are the minimum for one pipe round trip
+plus the `wait4` that proves a worker had not exited before its request was
+written, which the never-retry rule depends on; it was kept.
+
+## PHP worker response headers shared with the frame (Linux, 2026-12-14)
+
+Raw: [`linux_response_headers_ab_20261214.jsonl`](../benchmarks/results/linux_response_headers_ab_20261214.jsonl).
+Same host, client and PHP as the entry above. Base is `borrowed_headers`
+from that entry (`6cb4350`); `shared_response_headers` decodes a response's
+header names and values as ranges of the frame and turns each value into a
+`HeaderValue` that shares the frame's buffer, instead of copying name and
+value into two `Vec`s and then again into the `HeaderValue`.
+`linux_http.py --runs 5 php_browser php`, interleaved, medians. `php_browser`
+gains `/page_headers`: the browser request of the entry above, answered with
+the eight headers of a Laravel page (two cookies). Every response as
+expected, no transport errors.
+
+| Cell | Binary | RPS min / **median** / max | p99 ms | Hamster µs | PHP µs |
+|---|---|---|---:|---:|---:|
+| php_hello browser W1 C1 | base | 11,136 / **11,267** / 11,840 | 0.142 | 39.0 | 27.0 |
+| | shared_response_headers | 11,162 / **11,448** / 11,564 | 0.124 | 39.5 | 25.0 |
+| php_hello browser W4 C32 | base | 52,324 / **53,707** / 60,361 | 0.963 | 32.0 | 17.4 |
+| | shared_response_headers | 51,917 / **54,488** / 56,566 | 0.968 | 30.0 | 17.8 |
+| php_page_headers browser W4 C32 | base | 48,579 / **50,205** / 54,653 | 0.994 | 33.8 | 18.6 |
+| | shared_response_headers | 49,600 / **55,162** / 58,387 | 0.992 | 31.4 | 17.0 |
+| php_hello W1 C1 | base | 12,267 / **12,731** / 13,106 | 0.135 | 37.0 | 20.5 |
+| | shared_response_headers | 12,197 / **12,721** / 12,956 | 0.126 | 37.0 | 21.0 |
+| php_json W1 C1 | base | 11,980 / **12,907** / 13,077 | 0.115 | 37.0 | 20.5 |
+| | shared_response_headers | 11,813 / **12,194** / 12,720 | 0.120 | 39.0 | 21.5 |
+| php_echo 12 B W1 C1 | base | 10,430 / **10,964** / 11,216 | 0.134 | 61.0 | 23.5 |
+| | shared_response_headers | 10,164 / **10,953** / 11,319 | 0.148 | 62.5 | 22.5 |
+| php_hello W4 C4 | base | 35,489 / **36,639** / 37,610 | 0.228 | 35.2 | 17.4 |
+| | shared_response_headers | 35,110 / **36,036** / 38,094 | 0.210 | 36.6 | 18.4 |
+| php_hello W4 C32 | base | 58,758 / **61,542** / 63,635 | 0.730 | 28.8 | 15.2 |
+| | shared_response_headers | 57,337 / **61,231** / 65,191 | 0.941 | 28.0 | 14.6 |
+
+Deterministic count, callgrind, the server's user space over 4,000
+`/page_headers` requests with nine browser headers at C8, four workers,
+after 1,000 warm-up requests:
+
+| Binary | Instructions per request | Allocations per request |
+|---|---:|---:|
+| `753953d` (before either change) | 63,347 | 65.0 |
+| `borrowed_headers` (`6cb4350`) | 54,450 | 39.0 |
+| `shared_response_headers` | 48,384 | 16.0 |
+
+FACT: the two changes together cut the server's user-space instructions per
+browser page request by 24% and its allocations by 75%. FACT: in RPS the
+`/page_headers` median rose 10% and Hamster CPU fell 7%, but every cell's
+ranges overlap, including `php_json W1 C1`, whose median fell 5.5% on a
+response with one header, which this change cannot make slower. INFERENCE:
+at this host's noise level (W1 C1 medians have ranged 12,191 to 12,907 for
+the same code in the entries above) the RPS cells resolve neither change on
+its own; the instruction and allocation counts do.
+
+## TLS and HTTP/2 against cleartext, 22 B and 1 MiB (Linux, 2026-12-14)
+
+Raw: [`linux_tls_h2_20261214.jsonl`](../benchmarks/results/linux_tls_h2_20261214.jsonl).
+Same host and client as the entries above (4 vCPU Xeon, 15 GiB, oha 1.17.0
+sharing the four vCPUs with the server), release build of `dev-linux` at
+`0c87a68`. `linux_io.py --runs 3 tls`: one static site served on 8080 in
+cleartext and on 8443 with a self-signed P-256 certificate made by the
+script, the server's default TLS settings. HTTP/1.1 and HTTP/2 both over TLS; oha opens one connection per
+concurrent client in both, so h2 here measures framing and stream cost,
+not multiplexing. 200,000 requests for 22 B, 20,000 for 1 MiB, C32,
+medians of three runs. Every response 200, no transport errors.
+
+| Cell | RPS min / **median** / max | p50 ms | p99 ms | Hamster µs/req |
+|---|---|---:|---:|---:|
+| 22 B, HTTP/1.1 cleartext | 128,287 / **130,411** / 133,184 | 0.198 | 0.988 | 18.8 |
+| 22 B, HTTP/1.1 TLS | 114,666 / **117,682** / 120,377 | 0.218 | 1.011 | 19.7 |
+| 22 B, HTTP/2 TLS | 83,010 / **85,227** / 88,753 | 0.312 | 1.395 | 29.0 |
+| 1 MiB, HTTP/1.1 cleartext | 7,124 / **8,136** / 8,270 | 3.591 | 9.987 | 290 |
+| 1 MiB, HTTP/1.1 TLS | 3,924 / **3,973** / 4,085 | 7.875 | 18.287 | 462 |
+| 1 MiB, HTTP/2 TLS | 3,197 / **3,292** / 3,416 | 9.130 | 19.577 | 519 |
+
+Deterministic count, callgrind over the server's user space, 4,000 22-byte
+requests at C8 on warm connections: about 40,000 instructions per request
+over TLS HTTP/1.1 and about 73,000 over HTTP/2. `strace -c` counted the same
+seven system calls per request for both.
+
+FACT: on small responses TLS costs this server about 1 µs of CPU per
+request and 10% of throughput at C32, where the client's own TLS work
+shares the CPU. FACT: HTTP/2 costs about 9 µs more per request than
+TLS HTTP/1.1 and 28% of throughput; the extra instructions are in the
+`h2` crate (HPACK, stream state, the per-stream task it spawns), not in
+Hamster's handler graph, and no system call is added. FACT: on 1 MiB
+bodies TLS halves throughput: encryption is about 170 µs of the 462 µs
+per request, and the cleartext path's zero-copy advantage is gone.
+INFERENCE: nothing in Hamster's own code stands out on these paths; the
+HTTP/2 gap belongs to the protocol library and is the cost of a feature
+the roadmap requires, so it is recorded rather than worked on for 1.0.
+
+## Concurrency sweep and declared saturation points (Linux, 2026-12-14)
+
+Raw: [`linux_saturation_20261214.jsonl`](../benchmarks/results/linux_saturation_20261214.jsonl).
+Same host, client and build as the entry above, PHP 8.3.6 NTS CLI.
+`linux_saturation.py --runs 3`: each cell is measured at concurrency 1, 2,
+4 and so on, three runs per step, median per step. Requests per step grow
+with concurrency (static `max(20000, 2000·c)`, one worker
+`max(10000, 500·c)`, four workers `max(20000, 1000·c)`). The PHP sweeps
+stop at 64 because the pools run with `queue_capacity = 64`: past workers
+plus 64 waiting connections the pool answers 503 by design, and the sweep
+counts only responses PHP served. The **saturation point** is the lowest
+concurrency whose median reaches 95% of the cell's peak median. Every
+response 200, no transport errors.
+
+| Cell | C1 | C4 | C8 | C16 | C32 | C64 | C128 | C256 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| static 22 B | 22,744 | 61,570 | 80,030 | 102,016 | 124,238 | 127,095 | 136,821 | 142,538 |
+| PHP `/hello`, 1 worker | 11,146 | 15,958 | 17,105 | 17,599 | 16,833 | 17,331 | | |
+| PHP `/hello`, 4 workers | 12,500 | 35,619 | 52,789 | 51,262 | 58,235 | 56,698 | | |
+
+| Cell | Peak median RPS (at C) | Saturation point | p50 / p99 ms there | p50 / p99 ms at the last step |
+|---|---|---:|---|---|
+| static 22 B | 142,538 (C256) | C128, 136,821 | 0.832 / 2.659 | 1.388 / 4.301 (C256) |
+| PHP, 1 worker | 17,599 (C16) | C8, 17,105 | 0.454 / 0.655 | 3.660 / 5.421 (C64) |
+| PHP, 4 workers | 58,235 (C32) | C32, 58,235 | 0.529 / 0.964 | 1.105 / 1.616 (C64) |
+
+FACT: past its saturation point each cell holds its throughput while
+latency grows with the queue, linearly for PHP (one worker: p50 doubles
+with each doubling of concurrency from C8), with no collapse and no
+error up to the queue limit. FACT: four workers on four vCPUs, with the
+client on the same vCPUs, give 3.3 times one worker's throughput.
+INFERENCE: on this host the declared operating points are C128 for small
+static files and C8 per PHP worker; above them extra concurrency only adds
+waiting. They describe this four-vCPU shared host, not a dedicated server,
+and the sweep is the procedure to repeat on the target machine.
+
+
+## v0.9.1 against dev-linux after the 0.9.x improvements (Linux, 2026-12-14)
+
+Raw: [`linux_v091_vs_dev_linux_20261214.jsonl`](../benchmarks/results/linux_v091_vs_dev_linux_20261214.jsonl).
+
+**Builds and host.**
+- Base: the released `v0.9.1` (`e17545b`). Candidate: `dev-linux` at `abc06d4`. Both release builds made on the host.
+- The server code that differs between them is exactly these commits:
+  - `364ce04`: large static files inline;
+  - `af7240d`: 256 KiB PHP stdin pipe;
+  - `031ac2c`: memory and idle recycling, off here;
+  - `753953d`: X-Sendfile, off here;
+  - `6cb4350`: request headers encoded in place;
+  - `654aa44`: response headers shared with the frame;
+  - `fc56dfe`: `sd_notify`, inert without `NOTIFY_SOCKET`.
+- Same 4 vCPU Xeon, 15 GiB, oha 1.17.0 sharing the four vCPUs with the server, PHP 8.3.6 NTS CLI and `php-cgi` for the FastCGI cells.
+
+**Procedure.**
+- Both binaries run the same benchmark scripts and fixtures from `dev-linux`.
+- Binaries interleaved A B B A A B in every cell.
+- `linux_http.py --runs 5 static simple php php_browser fcgi`.
+- `linux_io.py --runs 3 --skip X-Sendfile large payload tls`. v0.9.1 cannot start the X-Sendfile cell's configuration; that cell's own A/B is the entry "X-Sendfile against a 1 MiB body".
+- Medians. "Change" is the median RPS ratio; "ranges overlap" marks cells where the min–max ranges of the two binaries overlap.
+- Every response as expected, no transport errors.
+
+### Small requests (`linux_http.py`)
+
+| Cell | v0.9.1 RPS min / **median** / max | dev-linux RPS min / **median** / max | Change | p99 ms (v0.9.1 → now) | Hamster µs (v0.9.1 → now) | Hamster RSS MiB (v0.9.1 → now) |
+|---|---|---|---:|---|---|---|
+| static 22 B C1 | 22,277 / **22,673** / 23,563 | 21,320 / **22,871** / 23,420 | +0.9% (ranges overlap) | 0.071 → 0.069 | 25.0 → 24.0 | 8.0 → 8.4 |
+| static 22 B C32 | 142,195 / **143,494** / 145,015 | 136,538 / **140,782** / 147,015 | -1.9% (ranges overlap) | 0.862 → 0.793 | 17.1 → 16.9 | 8.8 → 8.8 |
+| not_found C1 | 25,122 / **27,897** / 28,235 | 25,969 / **27,143** / 28,334 | -2.7% (ranges overlap) | 0.058 → 0.061 | 18.0 → 18.8 | 7.9 → 8.2 |
+| not_found C32 | 182,189 / **189,635** / 203,555 | 160,618 / **176,345** / 193,945 | -7.0% (ranges overlap) | 0.532 → 0.572 | 9.9 → 9.9 | 8.7 → 9.0 |
+| php_hello W1 C1 | 12,906 / **12,993** / 13,258 | 13,208 / **13,279** / 13,382 | +2.2% (ranges overlap) | 0.119 → 0.113 | 36.0 → 34.5 | 8.3 → 8.5 |
+| php_json W1 C1 | 12,749 / **13,199** / 13,396 | 12,906 / **13,216** / 13,532 | +0.1% (ranges overlap) | 0.114 → 0.124 | 37.5 → 34.5 | 8.4 → 8.5 |
+| php_echo 12 B W1 C1 | 11,036 / **11,240** / 11,466 | 11,154 / **11,381** / 11,793 | +1.3% (ranges overlap) | 0.133 → 0.130 | 61.0 → 59.0 | 8.6 → 8.6 |
+| php_hello W4 C4 | 36,889 / **38,576** / 38,903 | 37,711 / **38,851** / 39,415 | +0.7% (ranges overlap) | 0.201 → 0.204 | 35.4 → 34.0 | 8.6 → 8.7 |
+| php_hello W4 C32 | 57,999 / **62,674** / 66,215 | 58,195 / **63,904** / 67,579 | +2.0% (ranges overlap) | 0.852 → 0.819 | 28.4 → 26.8 | 9.2 → 9.7 |
+| php_hello browser W1 C1 | 11,042 / **11,365** / 11,474 | 11,847 / **12,061** / 12,130 | +6.1% | 0.154 → 0.121 | 40.5 → 38.5 | 8.2 → 8.6 |
+| php_hello browser W4 C32 | 50,863 / **53,855** / 56,607 | 52,407 / **56,698** / 61,930 | +5.3% (ranges overlap) | 0.878 → 0.853 | 32.8 → 29.8 | 9.5 → 9.8 |
+| php_page_headers browser W4 C32 | 47,850 / **48,823** / 51,302 | 52,036 / **53,910** / 58,530 | +10.4% | 0.971 → 1.055 | 38.4 → 31.0 | 9.4 → 10.0 |
+| fcgi_hello K4 C1 | 11,384 / **11,996** / 12,455 | 11,169 / **11,623** / 12,291 | -3.1% (ranges overlap) | 0.138 → 0.131 | 42.0 → 44.0 | 8.4 → 8.4 |
+| fcgi_hello K4 C4 | 27,670 / **29,716** / 30,661 | 28,061 / **30,121** / 31,056 | +1.4% (ranges overlap) | 0.255 → 0.257 | 44.0 → 44.0 | 9.1 → 9.2 |
+| fcgi_json K4 C16 | 35,753 / **37,217** / 37,740 | 33,758 / **37,051** / 37,578 | -0.4% (ranges overlap) | 0.867 → 1.164 | 38.0 → 38.0 | 9.3 → 9.7 |
+
+### Large files, 1 MiB PHP bodies, TLS and HTTP/2 (`linux_io.py`)
+
+| Cell | v0.9.1 RPS min / **median** / max | dev-linux RPS min / **median** / max | Change | p99 ms (v0.9.1 → now) | Hamster µs (v0.9.1 → now) | Hamster RSS MiB (v0.9.1 → now) |
+|---|---|---|---:|---|---|---|
+| static 64 KiB C1 | 17,875 / **17,875** / 18,108 | 17,837 / **17,993** / 19,082 | +0.7% (ranges overlap) | 0.086 → 0.091 | 33.0 → 33.0 | 8.4 → 8.6 |
+| static 64 KiB C32 | 77,001 / **82,068** / 92,221 | 83,628 / **86,805** / 90,465 | +5.8% (ranges overlap) | 1.453 → 1.307 | 26.8 → 26.4 | 9.2 → 9.4 |
+| static 65 KiB C1 | 11,169 / **11,294** / 11,794 | 17,969 / **18,502** / 18,599 | +63.8% | 0.139 → 0.081 | 84.0 → 31.0 | 8.5 → 8.5 |
+| static 65 KiB C32 | 35,402 / **36,768** / 38,035 | 84,486 / **84,929** / 91,298 | +131.0% | 1.879 → 1.384 | 74.0 → 25.6 | 13.6 → 9.5 |
+| static 1 MiB C1 | 1,315 / **1,527** / 1,637 | 2,310 / **2,425** / 3,764 | +58.8% | 0.925 → 0.597 | 652 → 390 | 9.1 → 8.7 |
+| static 1 MiB C32 | 4,309 / **4,423** / 4,515 | 8,434 / **8,776** / 8,808 | +98.4% | 15.121 → 8.794 | 606 → 266 | 19.7 → 10.0 |
+| POST 1 MiB /hello W4 C16 | 2,095 / **2,141** / 2,199 | 2,559 / **2,677** / 2,864 | +25.0% | 10.560 → 9.364 | 627 → 510 | 9.1 → 11.7 |
+| GET 1 MiB /big W4 C16 | 2,407 / **2,672** / 2,825 | 2,560 / **2,736** / 2,917 | +2.4% (ranges overlap) | 10.454 → 8.413 | 630 → 620 | 14.6 → 12.9 |
+| POST 1 MiB /large W4 C16 | 1,169 / **1,175** / 1,266 | 1,321 / **1,365** / 1,445 | +16.2% | 19.473 → 16.138 | 1243 → 1117 | 17.9 → 25.4 |
+| 22 B http/1.1 cleartext C32 | 123,002 / **126,740** / 130,841 | 127,384 / **132,980** / 133,107 | +4.9% (ranges overlap) | 0.919 → 0.910 | 17.9 → 17.8 | 10.4 → 10.6 |
+| 22 B http/1.1 TLS C32 | 112,186 / **116,291** / 123,142 | 112,246 / **117,766** / 123,274 | +1.3% (ranges overlap) | 1.012 → 0.995 | 20.0 → 20.2 | 12.4 → 12.6 |
+| 22 B h2 TLS C32 | 88,158 / **91,354** / 93,794 | 83,709 / **89,289** / 89,829 | -2.3% (ranges overlap) | 1.483 → 1.221 | 26.4 → 27.6 | 12.7 → 13.0 |
+| 1 MiB http/1.1 cleartext C32 | 4,026 / **4,106** / 4,319 | 7,567 / **7,718** / 7,780 | +88.0% | 12.918 → 9.558 | 667 → 300 | 18.3 → 11.3 |
+| 1 MiB http/1.1 TLS C32 | 2,449 / **2,647** / 2,711 | 3,733 / **4,009** / 4,163 | +51.5% | 22.035 → 20.280 | 798 → 450 | 22.7 → 13.0 |
+| 1 MiB h2 TLS C32 | 2,323 / **2,414** / 2,481 | 3,153 / **3,196** / 3,445 | +32.4% | 26.526 → 20.101 | 852 → 547 | 21.5 → 15.5 |
+
+### Deterministic count
+
+Callgrind over the server's user space: 4,000 `/page_headers` requests with the thirteen `BROWSER_HEADERS` of `linux_http.py`, C8, four workers, after 1,000 warm-up requests. The earlier entry used nine headers, so its absolute numbers differ.
+
+| Binary | Instructions per request | `malloc` calls per request |
+|---|---:|---:|
+| v0.9.1 (`e17545b`) | 72,693 | 79.0 |
+| dev-linux (`abc06d4`) | 54,327 | 22.0 |
+
+### Findings
+
+**Static files above 64 KiB.**
+- FACT: they are where the release moved most:
+  - 65 KiB at C32: 36,768 → 84,929 RPS (2.3x);
+  - 1 MiB at C32: 4,423 → 8,776 RPS (2.0x);
+  - 1 MiB over TLS HTTP/1.1: +51%;
+  - 1 MiB over HTTP/2: +32%.
+- FACT: Hamster CPU per 1 MiB response fell from 606 to 266 µs.
+- FACT: the server's RSS at the end of the 1 MiB C32 run fell from 19.7 to 10.0 MiB.
+- FACT: at 64 KiB, which v0.9.1 already read inline, nothing moved beyond the noise.
+
+**1 MiB PHP request bodies.**
+- FACT: POST of 1 MiB through the worker protocol:
+  - `/hello` (body ignored): +25%;
+  - `/large` (body read back): +16%;
+  - p99 lower in both.
+- FACT: a 1 MiB response body (`GET /big`) did not move. The stdin pipe change only affects the direction towards the worker.
+- FACT: the server's RSS after the POST cells was higher: 9.1 → 11.7 MiB and 17.9 → 25.4 MiB.
+- INFERENCE, not measured further: larger pipe writes let more of each body wait in user space at once, and the allocator keeps it. A 256 KiB pipe can hold up to 256 KiB per worker in the kernel, which RSS does not count.
+
+**PHP requests with many headers.**
+- FACT: the browser-shaped requests gained:
+  - `/page_headers` W4 C32: +10%, Hamster CPU 38.4 → 31.0 µs;
+  - `/hello` browser W1 C1: +6%, p99 0.154 → 0.121 ms.
+- FACT: in both cells the ranges do not overlap.
+- FACT: callgrind counts 25% fewer instructions and 72% fewer allocations per such request.
+- FACT: requests with oha's four headers gained 0–2% in RPS, inside the noise, and 1.5–3 µs of Hamster CPU.
+
+**Paths these commits do not touch.**
+- FACT: static 22 B, `not_found`, FastCGI and small TLS/HTTP/2 requests did not change beyond the noise. Every one of those cells has overlapping ranges.
+- FACT: `not_found` C32 shows a −7% median with an identical 9.9 µs of Hamster CPU per request, and its ranges overlap.
+- FACT: two p99s rose:
+  - `fcgi_json` K4 C16, 0.867 → 1.164 ms, on code that did not change;
+  - `/page_headers`, 0.971 → 1.055 ms, while its median latency fell.
+- INFERENCE: on this host, with the client on the same four vCPUs, one p99 sample per binary is not a resolved difference.
+
+**Overall.**
+- INFERENCE: nothing in this comparison is a regression that the CPU counts or the ranges support.
+- The gains are where the changes were aimed:
+  - large static files, over TLS too;
+  - request bodies sent to PHP;
+  - header-heavy PHP pages.
+- X-Sendfile, measured separately, takes a 1 MiB download from 2,873 to 5,295 RPS when an application uses it.
+
+
+## Windows `static_io` A/B (`blocking_pool` vs `inline`, small and large files, 2026-12-15)
+
+Raw: [`windows_static_io_ab_20261215.jsonl`](../benchmarks/results/windows_static_io_ab_20261215.jsonl).
+
+**Build and host.**
+- Release build `target/x86_64-pc-windows-msvc/release/hamster-wheel.exe` on `dev-win` (`rustc 1.98.1`, `hamster-wheel` 0.9.1 + 0.9.x `dev` improvements including inline large-file streaming `364ce04`).
+- Windows 11 Pro 10.0.26300 (Build 26300), Intel Core i5-12400 (6 cores / 12 logical), 31.8 GiB RAM, Balanced power plan, Microsoft Defender Real-Time Protection enabled.
+- Load driver: `benchmarks/static_http.ps1` (.NET `SocketsHttpHandler`, HTTP/1.1 keep-alive, same host).
+
+**Procedure.**
+- Each cell ran interleaved `blocking_pool`, `inline`, `inline`, `blocking_pool`, `blocking_pool`, `inline` (3 trials per mode, medians reported) against a temporary document root containing `index.html` (22 B) and 64 KiB, 65 KiB and 1 MiB binary files.
+- Warm-up: 1,000 requests for 22 B, 500 for 64–65 KiB, 100 for 1 MiB. Every response returned `200`.
+
+| Cell | `blocking_pool` RPS min / **median** / max | `inline` RPS min / **median** / max | Change | p50 ms (`bp` → `inline`) | p99 ms (`bp` → `inline`) | CPU µs/req (`bp` → `inline`) | Working set MiB (`bp` → `inline`) |
+|---|---|---|---:|---|---|---|---|
+| 22 B C1 (20k) | 5,467 / **5,646** / 5,943 | 7,078 / **7,166** / 7,278 | +26.9% | 0.169 → 0.126 | 0.313 → 0.280 | 160.9 → 113.3 | 7.6 → 7.5 |
+| 22 B C4 (40k) | 12,502 / **12,830** / 12,896 | 14,001 / **14,196** / 14,280 | +10.6% | 0.314 → 0.277 | 0.462 → 0.486 | 218.4 → 161.7 | 8.4 → 8.0 |
+| 22 B C8 (50k) | 14,798 / **14,856** / 15,193 | 14,688 / **14,730** / 14,986 | -0.8% (overlap) | 0.541 → 0.531 | 0.778 → 0.822 | 237.5 → 203.4 | 9.7 → 8.8 |
+| 22 B C32 (50k) | 12,188 / **13,359** / 14,216 | 13,881 / **14,249** / 14,282 | +6.7% (overlap) | 2.359 → 2.236 | 3.196 → 3.733 | 256.3 → 199.4 | 11.7 → 9.4 |
+| 64 KiB C1 (10k) | 4,449 / **4,452** / 4,645 | 5,905 / **6,095** / 6,254 | +36.9% | 0.210 → 0.142 | 0.453 → 0.388 | 176.6 → 123.4 | 7.7 → 7.5 |
+| 64 KiB C32 (20k) | 11,633 / **12,226** / 12,890 | 13,112 / **13,400** / 13,882 | +9.6% | 2.529 → 2.372 | 4.096 → 3.988 | 266.4 → 228.1 | 14.0 → 10.0 |
+| 65 KiB C1 (10k) | 4,289 / **4,424** / 4,564 | 6,013 / **6,036** / 6,052 | +36.4% | 0.217 → 0.143 | 0.423 → 0.358 | 204.7 → 120.3 | 7.9 → 7.6 |
+| 65 KiB C32 (20k) | 10,510 / **11,776** / 11,794 | 11,564 / **11,568** / 11,732 | -1.8% (overlap) | 2.638 → 2.753 | 4.340 → 4.652 | 378.9 → 288.3 | 16.3 → 9.8 |
+| 1 MiB C1 (1.5k) | 1,108 / **1,172** / 1,195 | 703 / **756** / 886 | -35.5% | 0.771 → 0.502 | 1.375 → 15.272 | 916.7 → 552.1 | 7.8 → 7.5 |
+| 1 MiB C32 (4k) | 2,324 / **3,176** / 3,590 | 2,755 / **3,907** / 3,928 | +23.0% (overlap) | 9.287 → 6.798 | 25.946 → 26.160 | 1523.4 → 1156.3 | 12.7 → 10.3 |
+
+**Findings.**
+- **Tokio hand-off is not the Windows static ceiling.** Removing the blocking-pool hand-off (`inline`) cuts server CPU by 22–30% and lifts C1 throughput by +27% (22 B) and +36% (64–65 KiB), yet by C8 both modes plateau at ~14.7–14.9k RPS. That confirms the Windows static bottleneck sits in the OS open / `GetFinalPathNameByHandleW` / minifilter path rather than Tokio scheduling.
+- **Large files at C32 vs C1.** Inline large-file streaming lowers CPU (1523 → 1156 µs) and working set (peak 20.5 → 14.0 MiB) at 1 MiB C32 (+23% median RPS), and removes the 64→65 KiB CPU step at C1 (123 → 120 µs). At 1 MiB C1, however, `inline` dropped from 1,172 to 756 RPS with p99 jumping from 1.38 ms to 15.27 ms while p50 fell (0.77 → 0.50 ms), showing a ~15 ms stall on single-connection synchronous reads.
+- **Policy confirmed.** `static_io = "auto"` stays on `blocking_pool` on Windows. Elevated WPR/ETW capture (`doc/WINDOWS_STATIC_PROFILING.md`) remains open to attribute the ~15k RPS kernel/Defender ceiling.
+
+
+## Windows concurrency sweep and declared saturation points (2026-12-15)
+
+Raw: [`windows_saturation_20261215.jsonl`](../benchmarks/results/windows_saturation_20261215.jsonl).
+
+**Build, host and procedure.**
+- Same release binary and Windows 11 Pro host (i5-12400 6C/12T, 31.8 GiB RAM, Defender enabled, PHP 8.5.13 NTS x64).
+- Script: `benchmarks/windows_saturation.ps1 -Cells static, static_inline, php_w1, php_w4 -Runs 3` (.NET `SocketsHttpHandler`, 1,000-request warm-up per trial, 3 runs per step, median trial by RPS).
+- `static` (`blocking_pool`, default) and `static_inline` (`static_io = "inline"`) sweep C1–C256 on `/` (22 B); `php_w1` and `php_w4` (`queue_capacity = 64`) sweep C1–C64 on `/hello`.
+- Declared saturation point: lowest concurrency reaching ≥ 95% of peak median RPS. Every cell recorded **0 transport errors and 0 unexpected statuses** across all 96 trials.
+
+### Declared saturation summary
+
+| Cell | Peak median RPS (at C) | Declared saturation | Sat p50 / p99 ms | Highest C | Last median RPS | Last p50 / p99 ms | Median spread |
+|---|---:|---|---|---:|---:|---|---:|
+| `static` (default `blocking_pool`) | 16,208 (C8) | **C8** — 16,208 RPS | 0.495 / 0.704 | C256 | 12,949 | 19.410 / 26.522 | 6.2% |
+| `static_inline` (`static_io = "inline"`) | 16,022 (C8) | **C4** — 15,939 RPS | 0.245 / 0.439 | C256 | 14,592 | 17.222 / 36.869 | 3.4% |
+| `php_w1` (1 PHP 8.5.13 worker) | 20,148 (C32) | **C4** — 20,028 RPS | 0.195 / 0.322 | C64 | 19,644 | 3.175 / 4.217 | 3.8% |
+| `php_w4` (4 PHP 8.5.13 workers) | 63,102 (C64) | **C16** — 61,287 RPS | 0.229 / 0.633 | C64 | 63,102 | 0.948 / 2.274 | 4.1% |
+
+### Per-step medians
+
+| Concurrency | `static` RPS (p50 / p99 ms, CPU µs, RSS MiB) | `static_inline` RPS (p50 / p99 ms, CPU µs, RSS MiB) | `php_w1` RPS (p50 / p99 ms, server/php µs) | `php_w4` RPS (p50 / p99 ms, server/php µs) |
+|---:|---|---|---|---|
+| 1 | 6,214 (0.154 / 0.292, 138.5, 7.6) | 7,429 (0.120 / 0.344, 100.0, 7.4) | 9,109 (0.104 / 0.224, 125.0 / 31.2) | 9,199 (0.104 / 0.217, 112.5 / 18.8) |
+| 2 | 9,835 (0.198 / 0.329, 156.2, 7.9) | 13,690 (0.133 / 0.278, 70.8, 7.6) | 16,162 (0.119 / 0.233, 114.1 / 21.9) | 18,402 (0.104 / 0.195, 93.8 / 18.8) |
+| 4 | 14,486 (0.278 / 0.409, 207.3, 8.2) | **15,939** (0.245 / 0.439, 158.3, 8.0) | **20,028** (0.195 / 0.322, 110.9 / 17.2) | 32,918 (0.118 / 0.201, 108.6 / 25.8) |
+| 8 | **16,208** (0.495 / 0.704, 202.1, 9.4) | 16,022 (0.490 / 0.742, 186.5, 8.4) | 19,888 (0.389 / 0.651, 114.1 / 29.7) | 54,075 (0.140 / 0.280, 94.5 / 20.3) |
+| 16 | 14,134 (1.109 / 1.572, 253.9, 10.4) | 14,801 (1.080 / 1.517, 202.1, 9.0) | 19,752 (0.791 / 1.071, 103.1 / 12.5) | **61,287** (0.229 / 0.633, 111.7 / 25.0) |
+| 32 | 14,085 (2.255 / 2.946, 261.7, 11.2) | 15,280 (2.088 / 3.476, 181.2, 9.3) | 20,148 (1.551 / 2.142, 116.2 / 20.5) | 62,640 (0.463 / 1.541, 100.1 / 20.0) |
+| 64 | 13,809 (4.563 / 6.099, 258.3, 13.9) | 14,925 (4.225 / 8.249, 192.4, 10.3) | 19,644 (3.175 / 4.217, 122.1 / 17.6) | 63,102 (0.948 / 2.274, 94.5 / 19.5) |
+| 128 | 12,929 (9.726 / 14.115, 260.7, 16.4) | 14,569 (8.649 / 18.054, 188.0, 11.6) | — | — |
+| 256 | 12,949 (19.410 / 26.522, 265.0, 23.3) | 14,592 (17.222 / 36.869, 188.7, 14.7) | — | — |
+
+**Findings.**
+- **PHP workers hold flat past saturation with no 15.625 ms timer-quantum regression.** `php_w1` saturates at C4 (20,028 RPS, p99 0.322 ms; working set 8.6 MiB server / 16.3 MiB PHP) and stays flat through C64 (19,644 RPS, p99 4.217 ms). `php_w4` saturates at C16 (61,287 RPS, p99 0.633 ms) and peaks at 63,102 RPS at C64 (p99 2.274 ms; working set 11.6 MiB server / 65.1 MiB PHP across 4 workers).
+- **Static saturation confirms the ~16k RPS Windows ceiling and `blocking_pool` tail-latency advantage.** Both `static` (peak 16,208 RPS at C8) and `static_inline` (peak 16,022 RPS at C8, saturated by C4) top out at the same ~16k RPS ceiling and hold stable throughput through C256 without errors. Past saturation (C64–C256), `blocking_pool` keeps substantially tighter p99 latency than `inline` (6.10 vs 8.25 ms at C64; 14.12 vs 18.05 ms at C128; 26.52 vs 36.87 ms at C256), reinforcing `blocking_pool` as the Windows default.
+
+
+## Windows static ETW profile (C4 and C8, 2026-12-15)
+
+Captured following `doc/WINDOWS_STATIC_PROFILING.md` on the same Windows 11 Pro host (Build 26300, Intel Core i5-12400 6C/12T, 31.8 GiB RAM, Balanced power plan, Microsoft Defender Real-Time Protection enabled) with the uninstrumented release binary `target/x86_64-pc-windows-msvc/release/hamster-wheel.exe`. ETL files were analyzed locally with `xperf` + `ntkrnlmp.pdb` and deleted afterward (never committed).
+
+**Capture conditions and observer overhead.**
+- Command: elevated `wpr -start GeneralProfile -start FileIO -start Minifilter -filemode` around `benchmarks/static_http.ps1 -Runs 1 -Requests 100000 -Concurrency 4` (and `-Concurrency 8`), 1,000 warm-up requests, default built-in config (`static_io = "blocking_pool"`, `/` = `public/index.html`, 22 B).
+- Attached filesystem minifilters on `D:` (`fltmc instances -v D:`): `UCPD` (385250.5), `WdFilter` (328010, Microsoft Defender), `bfs` (150000), `Wof` (40700), `FileInfo` (40500).
+- Observer effect: enabling verbose `FileIO` + `Minifilter` stack walks logged 2.42M minifilter callbacks in C4 (0 dropped events; RPS 5,858 vs 12,830 uninstrumented) and dropped 9.56M events in C8 (RPS 7,826 vs 14,856 uninstrumented). Symbol resolution with `ntkrnlmp.pdb` confirmed 57.2% (C4) and 59.2% (C8) of `hamster-wheel.exe` sampled CPU was ETW stack-walking overhead (`RtlpLookupFunctionEntryForStackWalks`, `RtlpUnwindPrologue`, `EtwpLogKernelEvent`). All CPU shares below exclude those ETW stack-walk functions; the C4 trace (0 lost events) establishes exact per-request IRP counts and C4→C8 steady-state deltas.
+
+**Per-request kernel I/O and minifilter cost (C4, 101,000 total requests including warm-up; 0 physical disk I/O on `index.html`).**
+- **Physical disk I/O:** `0` events for `public/index.html` in both C4 and C8 (100% warm cache).
+- **8 `FileIo` IRPs per 22-byte HTTP request** (2-second steady-state window 5s–7s, 11,783 requests at C4; 10,360 requests at C8):
+  - `1× Create` (`File::open`): mean **30.3 µs → 45.0 µs** (C4 → C8, +49%)
+  - `2× QueryInfo:FileNameInformation` + `1× QueryInfo:FileNormalizedNameInformation` (all three issued inside one `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)` call): **20.7 → 100.1 µs** (4.8×) and **23.1 → 74.9 µs** (3.2×)
+  - `1× QueryInfo:FileAllInformation` (`file.metadata()`, returning `STATUS_BUFFER_OVERFLOW` `0x80000005` on the trailing name buffer): **19.6 → 74.2 µs** (3.8×)
+  - `1× Read`: **20.4 → 87.4 µs** (4.3×)
+  - `1× Cleanup`: **20.3 → 80.4 µs** (4.0×)
+  - `1× Close`: **17.6 → 30.3 µs** (1.7×)
+- **24 minifilter callbacks per request** (2,423,990 callbacks across 101,000 C4 requests): `fileinfo.sys` (16/req: 8 `QUERY_INFORMATION`, 2 `CREATE`, 2 `READ`, 2 `CLEANUP`, 2 `CLOSE`), `Wof.sys` (6/req), `WdFilter.sys` (5/req: 2 `CREATE`, 2 `READ`, 1 `CLEANUP`), `bfs.sys` (2/req), `UCPD.sys` (1/req).
+- **Microsoft Defender service (`MsMpEng.exe`)** consumed **9.7% (C4)** and **8.2% (C8)** of all non-idle system CPU (comparable to the load generator `pwsh.exe` at 13.2% / 8.8%), even though every request served the same cached 22-byte static file.
+
+**CPU, thread activity and lock contention (2-second steady-state window 5s–7s).**
+
+| Metric | C4 (0 dropped events) | C8 | C4 → C8 |
+|---|---:|---:|---|
+| Active hot threads in `hamster-wheel.exe` | 10 (5 blocking + 5 async) | 18 (10 blocking + 8 async) | +8 threads |
+| Blocking-pool share of server CPU (`cswitch`) | 76.1% | 81.5% | +5.4 pp |
+| Non-ETW CPU share: `ntoskrnl.exe` / FS+minifilters / `hamster-wheel.exe` / net | 55.3% / 13.0% / 14.0% / 7.0% | 59.6% / 12.3% / 12.1% / 6.4% | kernel share rises |
+| `hw-blocking` waits on `Executive` (count / mean / p95 µs) | 11,258 / 21.4 / 44 | 34,254 / 119.4 / 513 | 3.0× count, 5.6× mean |
+| `hw-blocking` waits on `WrResource` (count / mean / p95 µs) | 5,678 / 20.6 / 39 | 32,776 / 119.3 / 599 | 5.8× count, 5.8× mean |
+| `ReadyThread` wakeups: `hw-blocking → hw-blocking` | 20,560 (1.74/req) | 73,319 (7.08/req) | **3.6× (lock convoy)** |
+| `ReadyThread` wakeups: `hw-async → hw-blocking` (Tokio handoff) | 13,273 (1.13/req) | 11,924 (1.15/req) | flat (~1.14/req) |
+| Context switches in / cross-core migrations | 32,402/s / 62.0% | 55,958/s / 69.8% | +73% switches |
+| Thread ready time (mean / p50 / p99 µs) | 10.3 / 10 / 22 | 36.9 / 11 / 615 | p99 28× |
+
+**Interpretation (per `doc/WINDOWS_STATIC_PROFILING.md` checklist).**
+- **Primary cause: NTFS / Filter Manager kernel lock contention (`Executive` + `WrResource`) on the hot file (`index.html`).** Blocking-pool threads serialize behind each other inside `FileNameInformation`, `FileNormalizedNameInformation`, `FileAllInformation`, `Read` and `Cleanup`, creating a 3.6× jump in `hw-blocking → hw-blocking` wakeups and a 3.2×–4.8× jump in per-IRP duration between C4 and C8 while Tokio handoffs stay fixed at ~1.14/request.
+- **Secondary amplification: scheduling churn from lock wakeups** raises context switches (+73%), cross-core migrations (62% → 70%) and p99 ready time (22 → 615 µs) at C8, while `MsMpEng.exe` (Defender) adds ~8–10% system-wide CPU load.
+- **Conclusion:** This closes the open Windows ETW profiling investigation and aligns completely with the uninstrumented `static_io` A/B above: moving I/O inline cannot break the ~16k RPS ceiling because every request still executes the same 8 kernel `FileIo` IRPs and 24 minifilter callbacks against one hot FCB. Future post-1.0 Windows static speedups will require either reducing per-request `QueryInfo` IRPs or introducing containment-preserving handle/metadata caching.
+
+## FastCGI: CGI parameters without allocations, threads beside local `php-cgi` (Linux, 2026-12-19)
+
+Raw: [`benchmarks/results/fastcgi_20261219/`](../benchmarks/results/fastcgi_20261219/).
+
+**Host.** 4 vCPU Intel Xeon @ 2.10 GHz, kernel 6.18, 15 GiB, shared virtual machine (not the
+host of the 2026-12-13/14 entries, so compare only within this entry). `php-cgi` 8.3.6 with
+`PHP_FCGI_CHILDREN=4`, `PHP_FCGI_MAX_REQUESTS=0`; PHP-FPM 8.3.6; FrankenPHP 1.14.1 (PHP 8.6.0),
+the official static binary. Release builds; "before" is `dev` at `63bf2e2`.
+
+**Why this cell.** Classic `json` at 4 processes and 16 connections was the only cell of the
+FrankenPHP comparison below 1.5x (1.36x on 2026-12-14, accepted then as a property of the
+FastCGI design). On this host the same `dev` measured 1.51x. `strace -c` gave Hamster 6.7
+system calls per request, none of them avoidable without dropping the idle-connection check;
+Callgrind gave **45,931 user-space instructions and 42 allocations per request**, most of them
+in building the CGI parameters: `format!` per header, `to_string` for two addresses and two
+ports, a copy of every header value, a separate parameter buffer copied again into the
+preamble, and the script's three strings cloned out of the resolution cache.
+
+**Changes.**
+- The preamble is built in one buffer: BEGIN_REQUEST, then the parameters written straight after
+  a placeholder for their PARAMS record header, filled in once the length is known (a block over
+  65,535 bytes is split into records afterwards).
+- Parameter values are borrowed; addresses and ports are formatted on the stack; `HTTP_*` names
+  are converted in place; values are taken as they are when they are visible ASCII and through
+  `String::from_utf8_lossy` otherwise, as before. A header set with a `_` in a name falls back to
+  the earlier collect-then-join path, so `X-A` and `X_A` still end up joined in one variable.
+- A resolved script is shared (`Arc`) with `SCRIPT_FILENAME` and `PATH_TRANSLATED` computed once
+  at resolution, so the cache hands it out without cloning.
+- The response head is a view of the first STDOUT record when it arrives whole in it, and header
+  values are views of it (`HeaderValue::from_maybe_shared`); the blank-line search scans line
+  feeds only.
+- `server.threads`, when absent, now counts the processes of local FastCGI servers as it counts
+  PHP workers: `concurrency` for every server on a loopback address or a Unix domain socket. On
+  4 CPUs with one local `php-cgi` server at `concurrency = 4`, that is 2 threads instead of 4.
+
+Two unit tests pin the behaviour: the parameter block is compared byte for byte with the earlier
+builder over five requests (HTTP/1.0, 1.1 and 2, IPv4 and IPv6 including a mapped address,
+HTTPS, repeated `Cookie` and other fields, `Proxy`, a Latin-1 value, a 300-byte value, a tab,
+`PATH_INFO`, names with `_`), and the blank-line search is compared with the earlier one over
+every string of up to 8 bytes of `\r`, `\n`, `a`, `:` plus 20,000 longer ones.
+
+**Instructions** (Callgrind, server user space, 3,000 requests `/bench.php?workload=json`, C4,
+1 thread):
+
+| | Before | After |
+|---|---:|---:|
+| Instructions per request | 45,931 | 35,355 (-23%) |
+| Allocations per request | 42 | 13 |
+
+**Threads** (`dev` before the change, `threads` set explicitly, `json` C16, medians of 3):
+1 thread 23,700 RPS, 2 threads 33,678, 3 threads 31,485, 4 threads (the old default) 31,028.
+At C4 `hello`, 2 threads gave 23,959 RPS against 21,187 for 4; at C1 the two were within noise
+(9,811 and 9,231).
+
+**A/B with `benchmarks/linux_http.py fcgi`** (5 runs each, alternating, default threads):
+
+| Cell | Before RPS | After RPS | Hamster µs/request before → after | p99 ms before → after |
+|---|---:|---:|---:|---:|
+| `fcgi_hello` K4 C1 | 8,199 | 8,405 (+3%) | 58 → 56 | 0.26 → 0.22 |
+| `fcgi_hello` K4 C4 | 16,259 | 20,610 (+27%) | 82 → 56 | 0.51 → 0.41 |
+| `fcgi_json` K4 C16 | 25,017 | 28,144 (+12%) | 62 → 47 | 1.17 → 1.15 |
+
+No unexpected status and no error in any run. The script reported no `php-cgi` CPU on this host,
+so the table has Hamster's only.
+
+**Against FrankenPHP 1.14.1** (`benchmarks/frankenphp_linux.py classic`, medians of 3, runs
+interleaved H F F H H F):
+
+| Cell | Before | After, run 1 | After, run 2 | After, PHP-FPM (`--fpm`) |
+|---|---:|---:|---:|---:|
+| classic `hello` 4 C1 | 1.79x | 2.12x | 2.25x | 2.51x |
+| classic `json` 4 C16 | 1.57x (1.51x in the `all` run) | 1.84x | 2.00x | 1.86x |
+
+Absolute medians after: `hello` C1 10,347 and 9,885 RPS against 4,891 and 4,392; `json` C16
+33,515 and 34,469 against 18,217 and 17,208. The FrankenPHP side moves by ±10% between runs on
+this host; every Hamster run of the cell is above every FrankenPHP run.
+
+Not run: the two `HAMSTER_PHP_APPS` tests in `tests/php_cgi.rs` (DokuWiki and FlatPress); this
+host's network policy refuses `download.dokuwiki.org`. The other 25 tests of that file passed
+against `php-cgi` and PHP-FPM over TCP and a Unix socket.
+
+## Hamster, FrankenPHP and RoadRunner on one host (Linux, 2026-12-19)
+
+Raw: [`benchmarks/results/roadrunner_20261219/three_way_linux.jsonl`](../benchmarks/results/roadrunner_20261219/three_way_linux.jsonl).
+Command: `benchmarks/frankenphp_linux.py --frankenphp … --roadrunner … static worker compress classic`.
+
+**Servers.**
+- Hamster: release build of `dev` at `63bf2e2`, workers on PHP 8.3.6 CLI.
+- FrankenPHP 1.14.1, the official static binary (PHP 8.6.0 embedded), as in the earlier entries.
+- RoadRunner 3.5.0 (2026-12-15, the latest release), the official `roadrunner-3.5.0-linux-amd64.tar.gz`
+  (SHA-256 `0a5ca942…a3d2a`). Its workers run `benchmarks/roadrunner/worker.php` on the same PHP 8.3.6
+  CLI as Hamster's, through `spiral/roadrunner-http` 4.x `HttpWorker` (no PSR-7 objects), with the
+  packages pinned in `benchmarks/roadrunner/composer.lock`.
+
+**Host.** The 4-vCPU Xeon @ 2.10 GHz of the entry above, same day. Each cell ran H F R R F H H F R,
+a fresh server per run, medians of 3. FrankenPHP's numbers on this host moved by up to 40% between
+this run and the one above (classic `hello` C1 2,940 against 4,891 RPS), so compare within a run.
+
+**Which cells RoadRunner has.**
+- Static: the `static` middleware. It hands a directory request to PHP, so RoadRunner is asked for
+  `/index.html`, the same 22-byte file the other two serve for `/`. No metadata cache (`cache_ttl`
+  unset), as in the other two.
+- Worker: `pool.num_workers` 1 or 4, the same routes and bodies as the other two.
+- Compress: the `compression` middleware (new in 3.5.0) in front of `static`. All three answer the
+  same `Accept-Encoding` with zstd at the library's default level: 13,443 bytes from Hamster, 14,304
+  from RoadRunner.
+- Classic: none. RoadRunner accepts FastCGI from a web server but does not run per-request scripts.
+- Laravel and rows: none here. They would need an Octane application set up for RoadRunner, which
+  this host does not have.
+
+| Cell | Hamster | FrankenPHP | RoadRunner | H/F | H/R | CPU µs/request H / F / R | p99 ms H / F / R |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| static 22 B C1 | 18,028 | 6,917 | 9,106 | 2.61x | 1.98x | 30 / 182 / 135 | 0.10 / 0.33 / 0.24 |
+| static 22 B C32 | 99,117 | 49,093 | 77,688 | 2.02x | 1.28x | 24 / 59 / 33 | 1.18 / 7.06 / 4.27 |
+| worker hello W1 C1 | 10,133 | 4,572 | 3,002 | 2.22x | 3.38x | 72 / 274 / 396 | 0.18 / 0.49 / 0.71 |
+| worker json W1 C1 | 9,510 | 3,424 | 2,717 | 2.78x | 3.50x | 79 / 364 / 429 | 0.18 / 0.59 / 0.78 |
+| worker echo 12 B W1 C1 | 8,309 | 3,409 | 2,033 | 2.44x | 4.09x | 111 / 344 / 541 | 0.22 / 0.64 / 0.91 |
+| worker hello W4 C4 | 27,333 | 13,690 | 7,201 | 2.00x | 3.80x | 70 / 175 / 352 | 0.31 / 0.87 / 1.44 |
+| worker hello W4 C32 | 43,903 | 18,210 | 10,553 | 2.41x | 4.16x | 58 / 136 / 275 | 1.20 / 5.41 / 5.45 |
+| classic hello 4 C1 | 9,346 | 2,940 | n/a | 3.18x | n/a | 50 / 412 / n/a | 0.22 / 0.65 / n/a |
+| classic json 4 C16 | 26,686 | 16,297 | n/a | 1.64x | n/a | 54 / 155 / n/a | 1.13 / 3.40 / n/a |
+| compress html 32 KiB zstd C1 | 2,950 | 1,421 | 2,031 | 2.08x | 1.45x | 264 / 770 / 578 | 0.64 / 1.13 / 1.01 |
+| compress html 32 KiB zstd C32 | 14,213 | 9,013 | 13,234 | 1.58x | 1.07x | 241 / 389 / 261 | 5.85 / 32.94 / 22.13 |
+
+CPU is the whole process tree (server and PHP workers) per request. Memory (PSS, MiB, H / F / R):
+static 5-6 / 69-76 / 77-79; worker W1 26 / 102 / 77; worker W4 55-56 / 109-112 / 112-114; compress
+8-13 / 89-136 / 80-93. No run of any server returned an unexpected status or an error.
+
+**Findings.**
+- PHP worker cells in the table above: Hamster is 3.4x to 4.2x RoadRunner, but that RoadRunner ran
+  without `ext-protobuf`. It sends each request's context to PHP as protobuf, and without the C
+  extension `composer require spiral/roadrunner-http` decodes it with the pure-PHP `google/protobuf`
+  package: 38.7 µs for this benchmark's 150-byte context, against 0.8 µs with the extension
+  (20,000 decodes in PHP). The rerun below loads the extension and is the comparison to use.
+- Static C32: RoadRunner (Go `net/http`) is 1.28x behind Hamster and 1.58x ahead of FrankenPHP.
+  Its CPU per request (33 µs) is close to Hamster's (24 µs).
+- Compress C32: within 7%. Both servers spend nearly all their CPU in zstd at the same level
+  (241 against 261 µs per request), so the cell measures the compressor more than the server.
+- Below 1.5x against RoadRunner: static C32 (1.28x), compress C1 (1.45x) and compress C32 (1.07x).
+  Against FrankenPHP every cell of this run is above 1.5x.
+
+**Worker cells again, RoadRunner with `ext-protobuf`.** Raw:
+[`three_way_worker_ext_protobuf.jsonl`](../benchmarks/results/roadrunner_20261219/three_way_worker_ext_protobuf.jsonl).
+`ext-protobuf` 5.37.1, the version of the `google/protobuf` package the lock pins, built with
+`phpize` from `php/ext/google/protobuf` of the official protobuf repository at tag `v37.1`, and
+loaded into RoadRunner's workers only (`--roadrunner-protobuf`). Same host, same day, right after
+the run above.
+
+| Cell | Hamster | FrankenPHP | RoadRunner | H/F | H/R | CPU µs/request H / F / R | p99 ms H / F / R |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| worker hello W1 C1 | 11,224 | 5,796 | 5,909 | 1.94x | 1.90x | 66 / 216 / 216 | 0.13 / 0.39 / 0.30 |
+| worker json W1 C1 | 11,789 | 5,203 | 5,666 | 2.27x | 2.08x | 64 / 242 / 226 | 0.13 / 0.46 / 0.33 |
+| worker echo 12 B W1 C1 | 9,801 | 4,488 | 5,062 | 2.18x | 1.94x | 98 / 258 / 250 | 0.18 / 0.60 / 0.41 |
+| worker hello W4 C4 | 28,841 | 16,802 | 13,736 | 1.72x | 2.10x | 68 / 144 / 172 | 0.26 / 0.71 / 0.73 |
+| worker hello W4 C32 | 47,600 | 18,882 | 21,126 | 2.52x | 2.25x | 56 / 131 / 127 | 0.98 / 5.13 / 3.17 |
+
+No unexpected status or error. The extension roughly doubled RoadRunner (W1 `hello` 3,002 to 5,909
+RPS, 396 to 216 µs CPU per request), more than the 38 µs of decoding alone: an estimate made from
+the decode cost before this rerun, that Hamster would stay about 3x ahead, was wrong. With the
+extension, RoadRunner and FrankenPHP are close on worker cells, and Hamster is 1.90x to 2.25x
+RoadRunner. INFERENCE: the remaining gap is RoadRunner's second hop, Go `net/http` to the goridge
+pipe and back, against Hamster's one frame each way, plus the PHP side building a payload per
+response.
+
+## Compressed copies of static files (Linux, 2026-12-19)
+
+Raw: [`benchmarks/results/compress_cache_20261219/`](../benchmarks/results/compress_cache_20261219/).
+
+**Why.** In the three-way run of the same day (FrankenPHP 1.14.1 and RoadRunner 3.5.0), the
+`compress html 32 KiB zstd` cells were Hamster's weakest: 1.45x and 1.07x against RoadRunner. Every
+server spent nearly all its CPU in zstd at the same level (241 against 261 µs per request at C32),
+compressing the same unchanged page on every request.
+
+**Change.** A `static` location with `compress` keeps the compressed copy of each file it serves
+whole, per encoding, keyed on the file's version (device, inode, status change time, length), up to
+`compress_cache` bytes (default 8 MiB, 0 for none; files up to 1 MiB; Unix only). See
+`doc/COMPRESSION.md`, "Cache". A file rewritten with the same length and its old modification time
+put back is compressed again: `compressed_copies_follow_the_file_not_its_dates` in
+`tests/static_files.rs` checks it, and fails when the change time is left out of the key.
+
+**A/B** (same host, `dev` at `63bf2e2` against this branch, 5 runs each, alternating, Hamster
+CPU per request):
+
+| Cell | Before RPS | After RPS | CPU µs/request before → after | p99 ms before → after |
+|---|---:|---:|---:|---:|
+| compress 32 KiB zstd C1 | 2,700 | 16,371 (6.1x) | 288.5 → 38.0 | 0.71 → 0.11 |
+| compress 32 KiB zstd C32 | 13,392 | 77,520 (5.8x) | 257.3 → 31.1 | 5.98 → 1.43 |
+| static 22 B C1 | 18,671 | 18,641 | 30.0 → 30.0 | 0.092 → 0.093 |
+| static 22 B C32 | 101,598 | 99,086 | 23.4 → 23.8 | 1.05 → 1.05 |
+
+The 22-byte static cells, which have no compression, moved within the run-to-run spread (C32 runs
+spanned 98,896 to 105,249 before and 96,081 to 102,965 after).
+
+**Against FrankenPHP and RoadRunner** (`frankenphp_linux.py --roadrunner … compress`, the harness of
+PR #57, medians of 3):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | H/F | H/R | CPU µs/request H / F / R |
+|---|---:|---:|---:|---:|---:|---:|
+| compress 32 KiB zstd C1 | 15,237 | 1,179 | 1,677 | 12.92x | 9.09x | 38.5 / 907.5 / 692.0 |
+| compress 32 KiB zstd C32 | 82,420 | 8,612 | 13,092 | 9.57x | 6.30x | 28.6 / 403.2 / 264.0 |
+
+FrankenPHP's `encode` and RoadRunner's `compression` middleware compress on every request and keep
+no copy, so these cells now compare caching against recompressing, not two compressors. A
+location that serves precompressed sidecars (`precompressed`) skips compression in all three
+servers' terms; this cache is for assets nobody precompressed.
+
+## HTTP/3 against HTTP/1.1 and HTTP/2, Hamster and FrankenPHP (Linux, 2026-12-19)
+
+Command: `benchmarks/http3_linux.py --frankenphp frankenphp-1.14.1 --oha oha-1.17.0-http3 --seconds 8`
+(branch `claude/http3`). Results: `benchmarks/results/http3_20261219/`.
+
+- Host: 4 vCPU Xeon 2.10 GHz, kernel 6.18, client (oha built with
+  `--features http3`, which uses quinn and h3) on the same four vCPUs.
+- Both servers serve the same two files over TLS from one throwaway ECDSA
+  P-256 certificate on 127.0.0.1:8443: Hamster `server.tls.http3 = true`,
+  FrankenPHP 1.14.1 (Caddy) `protocols h1 h2 h3`, `file_server`.
+- Each cell: H F F H H F, a fresh server per run, 8 s each; medians of three.
+  CPU is the server's process tree per request; RSS at the end of the run.
+- oha counts requests cut by the end of the run as errors: at most one per
+  connection per run here, in both servers' rows.
+
+| File | Protocol | C | Hamster RPS | FrankenPHP RPS | H/F | Hamster CPU/req | FrankenPHP CPU/req | Hamster p99 | FrankenPHP p99 |
+|---|---|---|---|---|---|---|---|---|---|
+| 22 B | HTTP/1.1 | 16 | 79,291 | 52,311 | 1.52x | 28.8 µs | 49.7 µs | 0.65 ms | 3.21 ms |
+| 22 B | HTTP/1.1 | 64 | 94,093 | 55,871 | 1.68x | 25.4 µs | 48.9 µs | 1.97 ms | 10.28 ms |
+| 22 B | HTTP/2 | 16 | 61,672 | 18,787 | 3.28x | 36.7 µs | 138.4 µs | 0.80 ms | 4.11 ms |
+| 22 B | HTTP/2 | 64 | 71,480 | 19,147 | 3.73x | 32.6 µs | 143.4 µs | 2.76 ms | 11.88 ms |
+| 22 B | HTTP/3 | 16 | 39,856 | 15,767 | 2.53x | 62.4 µs | 160.2 µs | 1.04 ms | 4.31 ms |
+| 22 B | HTTP/3 | 64 | 48,835 | 17,298 | 2.82x | 52.2 µs | 157.0 µs | 2.62 ms | 11.39 ms |
+| 100 KB | HTTP/1.1 | 16 | 29,742 | 18,869 | 1.58x | 66.0 µs | 119.4 µs | 1.28 ms | 4.21 ms |
+| 100 KB | HTTP/1.1 | 64 | 34,904 | 21,774 | 1.60x | 57.0 µs | 108.1 µs | 4.95 ms | 11.41 ms |
+| 100 KB | HTTP/2 | 16 | 21,477 | 8,579 | 2.50x | 94.2 µs | 285.6 µs | 1.75 ms | 6.31 ms |
+| 100 KB | HTTP/2 | 64 | 25,653 | 9,226 | 2.78x | 79.1 µs | 277.9 µs | 6.25 ms | 21.26 ms |
+| 100 KB | HTTP/3 | 16 | 9,845 | 5,461 | 1.80x | 225.8 µs | 457.3 µs | 3.74 ms | 8.65 ms |
+| 100 KB | HTTP/3 | 64 | 11,712 | 6,172 | 1.90x | 191.2 µs | 420.9 µs | 10.23 ms | 25.74 ms |
+
+RSS at the end of a run: Hamster 12–17 MiB over TCP, 14–31 MiB over HTTP/3;
+FrankenPHP 75–108 MiB.
+
+- FACT: every cell is above the owner's 1.5x goal; HTTP/3 is 1.80–2.82x.
+- FACT: on both servers HTTP/3 costs more CPU per request than HTTP/2: for
+  Hamster 1.6–1.7x on the 22 B file and 2.4x on 100 KB. Each QUIC packet
+  (at most 1,452 bytes here) is encrypted and sent on its own, where TLS over
+  TCP encrypts 16 KiB records and the kernel segments them.
+- INFERENCE: HTTP/3's gains are on lossy and high-latency networks (no
+  head-of-line blocking across streams, faster connection setup), which a
+  loopback benchmark cannot show. These numbers bound its CPU cost.
+
+**HTTP/1.1 and PHP against `dev` (same day, same host).** The change moves
+every request through one `RequestService` and one request body type, so the
+TCP paths were measured against `dev` 63bf2e2, alternating arms, cleartext
+HTTP/1.1, oha `-n`:
+
+| Cell | dev median (range) | this branch median (range) |
+|---|---|---|
+| static 22 B C1, 7 runs | 20,610 (19,669–21,042) | 20,239 (19,445–20,683) |
+| static 22 B C32, 5 runs | 105,154 (104,012–111,311) | 105,723 (103,019–108,960) |
+| PHP worker W1 `/hello` C1, 7 runs | 11,556 (11,189–11,874) | 11,668 (11,212–12,235) |
+| PHP worker W4 `/hello` C16, 5 runs | 49,733 (47,359–50,624) | 48,399 (47,369–51,893) |
+
+- FACT: every pair of ranges overlaps. callgrind, static 22 B C1: 29,272 →
+  29,556 instructions per request (+1.0%), the rest being inlining moved
+  between functions.
+- FACT: a first build wrapped the shared service's future in a second one
+  for hyper; that copied the request state once more (+665 instructions per
+  request in `memcpy`) and C1 cells were 3.6–4.2% slower with ranges apart.
+  The future is now returned as is.
+
+### 2026-12-19 — Streamed PHP responses against FrankenPHP (Linux)
+
+Asked for: streaming. A PHP worker can now send a response of unknown length
+piece by piece (`STREAM_HEAD`/`STREAM_CHUNK`/`STREAM_END`, doc/PHP_WORKER.md,
+"Streamed responses"). The `stream` group of `benchmarks/frankenphp_linux.py`
+compares it with FrankenPHP's worker writing the same pieces with `echo` and
+`flush()`.
+
+**Setup.** Same 4 vCPU host as the entries above, FrankenPHP 1.14.1, four
+workers each, order H F F H H F, a fresh server per run. `/sse?chunks=20` is
+an opening comment and 20 events of 16 bytes, each flushed;
+`/stream?chunks=16&bytes=65536` is 1 MiB in 16 flushed pieces. Raw rows:
+`benchmarks/results/frankenphp_linux_stream_20261219.jsonl`.
+
+| Cell | Hamster RPS (runs) | FrankenPHP RPS (runs) | H/F | p99 ms H / F | CPU µs per request H / F |
+|---|---|---|---:|---|---|
+| SSE 20 events W4 C16 | 22,406 / 24,235 / 25,492 | 12,413 / 12,441 / 12,690 | 1.95 | 1.09 / 3.70 | 108 / 200 |
+| SSE 20 events W4 C64 | 23,095 / 23,669 / 25,089 | 10,778 / 13,468 / 14,211 | 1.76 | 3.74 / 12.17 | 107 / 180 |
+| 1 MiB in 64 KiB pieces W4 C16 | 1,910 / 1,940 / 2,108 | 4,445 / 4,719 / 4,764 | 0.41 | 10.9 / 8.4 | 1,503 / 523 |
+
+- FACT: event streams run at 1.76-1.95x FrankenPHP, with a third of its p99
+  and about half its CPU per request; the ranges do not overlap.
+- FACT: a stream of large pieces runs at 0.41x. So does a large response that
+  is not streamed: `GET /big?bytes=1048576` on the same pool gave about 1,700
+  RPS at C16. The stream is not the cause.
+- FACT: per 1 MiB response, the server process spent about 720 µs of system
+  time and the PHP worker about 330 µs; FrankenPHP spent about 320 µs of
+  system time in all. FrankenPHP's PHP runs inside the server and writes to
+  the socket once; Hamster's worker writes the body into a pipe, the server
+  reads it out and then writes it to the socket.
+- FACT: on this host one GiB through a pipe with `dd` costs 0.77 s of system
+  time, about 750 µs per MiB for the writer and reader together. A small
+  Python copy loop of 64 KiB writes measured 1.5 GB/s through a default pipe,
+  2.4 GB/s through a 1 MiB pipe and 5.0 GB/s through a Unix socket pair, with
+  the reader spending 655, 432 and 167 µs of system time per MiB.
+- FACT: the same 1 MiB stream through a pool with `prefork = true`, whose
+  workers talk over a Unix socket, gave 2,621 RPS against 2,020 for the pipe
+  pool, with 620 against 850 µs of server system time.
+- INFERENCE: large bodies are bound by the copy between processes. Moving
+  workers from pipes to a Unix socket pair is the next I/O change to try;
+  it narrows the gap but does not close it, because the body still crosses
+  one more process boundary than in FrankenPHP.
+
+### 2026-12-19 — PHP worker stdout over a Unix socket pair (Linux)
+
+Asked for: I/O. A large PHP response was bound by the copy through the
+worker's stdout pipe (a 1 MiB response ran at 0.41x FrankenPHP in the stream
+benchmarks). This compares `dev` (63bf2e2) with a spawned worker whose stdout,
+stdin or both are a Unix socket pair, release builds, 4 vCPU host, four or one
+`fixtures/php-worker/worker.php` workers, oha, runs alternated. CPU is the
+whole process tree. Raw rows:
+`benchmarks/results/worker_socket_ab_20261219.jsonl`.
+
+**Why.** On this host a 64 KiB write loop measured 1.5 GB/s through a default
+pipe, 2.4 GB/s through a 1 MiB pipe and 5.0 GB/s through a socket pair; the
+reader spent 655, 432 and 167 µs of system time per MiB.
+
+| Cell | dev RPS | stdout socket | stdin socket | both | CPU µs dev / stdout |
+|---|---:|---:|---:|---:|---|
+| GET 1 MiB W4 C16 | 2,292 | 3,095 (+35%) | 2,327 | 3,111 (+29%*) | 1,273 / 937 |
+| POST 1 MiB echoed W4 C16 | 1,308 | 1,378 (+5%) | 1,350 | 1,676 (+31%*) | 2,085 / 2,000 |
+| GET 64 KiB W4 C16 (5 runs) | 28,505 | 28,713 (+1%) | | 27,508* | 95 / 93 |
+| hello W1 C1 | 12,424 | 12,544 (+1%) | 11,215 (−10%) | 11,145 (−12%*) | 61 / 61 |
+| json W1 C1 (5 runs) | 11,545 | 11,554 (0%) | | 11,543* | 67 / 66 |
+| hello W4 C32 (5 runs) | 53,765 | 50,887 (−5%) | 50,515 | 48,196 (−11%*) | 50 / 52 |
+
+\* from the first comparison, dev against both directions, whose own dev
+medians were 2,417, 1,276, 26,077, 12,650, 12,070 and 53,949.
+
+- FACT: a socket on stdout takes a 1 MiB response from 2,292 to 3,095 RPS
+  with 26% less CPU per request; the ranges do not overlap.
+- FACT: a socket on stdin costs a small request about 12 µs of CPU and 10%
+  of its rate at one connection, and gains a 1 MiB upload 3%.
+- FACT: with only stdout on a socket, small requests at one connection did
+  not change; at four workers and C32, five runs each put it 5% lower
+  (49,834-51,551 against 51,254-54,705), with 2 µs more CPU, and a second
+  pair of runs read 51,872/54,023 against 54,258/53,782.
+- Decision: stdout only. Large responses gain a third, small ones are at
+  worst a few percent at saturation, where Hamster is 2.2x FrankenPHP.
+- INFERENCE: a 1 MiB response is still below FrankenPHP, whose PHP writes
+  to the client socket from inside the server; the body still crosses one
+  more process boundary here.
+
+### 2026-12-19 — Large PHP response bodies through a shared in-memory file (Linux)
+
+Follows the stdout socket entry above, and is measured against it: the
+socket build (the base of this change) and the same build with the shared
+body file, release builds, same host, four or one workers of
+`fixtures/php-worker/worker.php` from this change, oha, runs alternated. Raw
+rows: `benchmarks/results/worker_shared_body_ab_20261219.jsonl`.
+
+| Cell | socket RPS (runs) | shared file RPS (runs) | Change | CPU µs socket / shared |
+|---|---|---|---:|---|
+| GET 1 MiB W4 C16 | 2,816 / 3,017 / 3,044 | 3,437 / 3,633 / 3,659 | +20% | 977 / 780 |
+| GET 64 KiB W4 C16 | 26,508 / 26,663 / 27,185 | 26,666 / 26,762 / 27,502 | 0% | 103 / 98 |
+| POST 1 MiB echoed W4 C16 (5 runs) | 1,468-1,520, median 1,480 | 1,420-1,454, median 1,430 | −3% | 1,865 / 1,865 |
+| hello W4 C32 (5 runs) | median 47,078 | median 50,044 | not on this path | 57 / 52 |
+
+- FACT: a 1 MiB response costs 20% less CPU and serves 20% more requests.
+- FACT: a 1 MiB upload echoed back serves 3% fewer, with the same CPU; the
+  ranges are 14 requests per second apart.
+- FACT: reading the body on a blocking thread instead (`spawn_blocking` from
+  256 KiB) gave +4% on GET and −9% on POST, so the read stays on the
+  connection's thread: about 100 µs for 1 MiB, 1 ms for 8 MiB, which is why
+  a shared body is capped at 2 MiB.
+- FACT: against FrankenPHP 1.14.1 writing 1 MiB with one `echo` and
+  `flush()`, three alternated runs each at C16: Hamster 3,482 / 3,423 /
+  3,469, FrankenPHP 3,744 / 3,819 / 3,667, 0.93x. From `dev` (about 2,300)
+  the two I/O changes together are +51% on this cell.
+- INFERENCE: the POST cell loses a little because the 100 µs read holds up
+  the uploads that the same connection thread is reading.
+
+### 2026-12-20 — Small worker frames on a pipe, large payloads on a socket (Linux)
+
+Asked for: every cell at 1.5x FrankenPHP or more. Measured on `dev`
+(22ecc05), SSE with 20 events had fallen from 1.76x to 1.46x FrankenPHP at
+C64 since the stdout socket. This compares `dev` (stdout on a socket pair),
+`dev` with stdout back on a pipe, and this change (stdout a pipe, payloads of
+frames of 32 KiB or more on a socket pair, `HAMSTER_BULK_FD`), release
+builds, 4 vCPU host, four or one `fixtures/php-worker/worker.php` workers,
+oha, runs alternated. CPU is the whole process tree per request. Raw rows:
+`benchmarks/results/worker_bulk_ab_20261220.jsonl`.
+
+**Why.** Kernel profile (perf) of the server during SSE: a socket allocates,
+charges and frees a buffer for every write, a pipe appends a small write to a
+page it holds. `cpu2` split for SSE C64: socket server 30 µs user / 32 µs
+system and PHP 26 / 19; pipe server 30 / 22 and PHP 28 / 9. Large writes
+are the other way round (the stdout socket entry of 2026-12-19).
+
+| Cell | socket (dev) RPS | pipe RPS | split RPS | CPU µs socket / split |
+|---|---:|---:|---:|---|
+| SSE 20 events W4 C16 (5 runs) | 20,098 | 22,701 | 23,599 (+17%) | 126 / 108 |
+| SSE 20 events W4 C64 (5 runs) | 19,910 | 23,990 | 22,228 (+12%) | 135 / 116 |
+| hello W1 C1 | 11,380 | 11,652 | 11,747 | 62 / 60 |
+| json W1 C1 | 11,748 | 11,525 | 12,173 | 61 / 59 |
+| hello W4 C32 | 46,951 | 46,877 | 48,599 | 55 / 53 |
+| GET 1 MiB W4 C16 | 2,785 | | 3,281 | 990 / 830 |
+| GET 4 MiB W4 C16 (5 runs) | 406 | 299* | 414 | 7,680 / 7,633 |
+| stream 16 × 64 KiB W4 C16 | 2,144 | 1,991* | 2,370 | 1,230 / 1,113 |
+| POST 1 MiB echoed W4 C16 (5 runs) | 1,202 | | 1,191 | 2,220 / 2,250 |
+
+\* from the first comparison, before the split build's fixes below.
+
+- FACT: SSE gains 12-17% with 10-15% less CPU per request; the split build
+  is within noise of the plain pipe there, and the ranges of five runs
+  overlap between them.
+- FACT: large bodies and streamed 64 KiB pieces stay at the socket's speed,
+  where the plain pipe was 7-26% slower; small responses and uploads do not
+  change.
+- FACT: two things in the first split build cost large bodies 20%: PHP opens
+  a socket descriptor as a socket stream, which writes with a timeout (each
+  write that fills the socket returned `EAGAIN` and waited in `poll()`;
+  fixed with `stream_set_timeout($socket, -1)`), and the reader initialized
+  the caller's whole unfilled buffer before every socket read (now read
+  through `ReadBuf::take`). Returning one frame part per read cost small
+  responses 7%; a read now returns every frame the pipe buffer holds.
+- FACT: against FrankenPHP 1.14.1, three alternated runs each: SSE C16
+  22,199 / 12,086 (1.84x), SSE C64 23,159 / 14,057 (1.65x), 1 MiB in one
+  piece 3,574 / 3,913 (0.91x), 1 MiB in 16 pieces of 64 KiB 2,251 / 4,033
+  (0.56x).
+- INFERENCE: the two 1 MiB cells cannot reach 1.5x this way. Profiled at
+  C16, sending the body to the client (`tcp_sendmsg`) costs both servers
+  about the same, and is most of FrankenPHP's 430-610 µs per request; here
+  the body also crosses from PHP to the server, which costs the reader about
+  as much again (`unix_stream_recvmsg` 25% of server CPU) plus the worker's
+  writes. Closing the gap would need the body to reach the client socket
+  without passing through the server.
+
+### 2026-12-20 — Small static files kept per location (Linux)
+
+Asked for: every cell at 1.5x or more. On `dev` (22ecc05) a 22-byte static
+file at C32 ran 1.19x RoadRunner 3.5.0 (128,772 / 108,561), and 1.03-1.17x
+in two reruns today. Each GET made six system calls (`openat`, `statx`,
+`readlink` of `/proc/self/fd/N`, `read`, `close`, and the response `writev`);
+perf put `pid_revalidate`, `__d_lookup_rcu` and `down_read_killable` among
+the top kernel symbols. This compares the build before the change with
+`SmallFileCache` (doc/STATIC_CONTAINMENT.md, "Kept small files"), release
+builds, 4 vCPU host, `public/index.html`, oha, five runs alternated. Raw
+rows: `benchmarks/results/static_small_file_cache_20261220.jsonl`.
+
+| Cell | before RPS (median) | kept RPS (median) | Change | CPU µs before / kept |
+|---|---:|---:|---:|---|
+| static 22 B C32 | 125,695 (108,549-142,945) | 141,798 (129,537-152,839) | +13% | 18.1 / 12.9 |
+| static 22 B C1 | 20,774 (20,372-21,930) | 23,111 (21,544-23,794) | +11% | 25.6 / 21.6 |
+
+`benchmarks/frankenphp_linux.py static` with the change, twice (median of
+three runs each):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | vs FrankenPHP | vs RoadRunner |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1, run 1 | 21,009 | 10,624 | 14,924 | 1.98x | 1.41x |
+| static 22 B C1, run 2 | 23,904 | 10,735 | 13,504 | 2.23x | 1.77x |
+| static 22 B C32, run 1 | 162,701 | 62,766 | 109,186 | 2.59x | 1.49x |
+| static 22 B C32, run 2 | 147,442 | 59,787 | 97,818 | 2.47x | 1.51x |
+
+- FACT: a kept file costs one `statx` by path; CPU per request fell 29% at
+  C32 and 16% at C1.
+- FACT: `tests/containment_race.rs` with `HAMSTER_RACE_SECONDS=15` in
+  release, both `static_io` modes, passed: no byte from outside the root.
+- FACT: at C32 Hamster now spends 12.9 µs per request and RoadRunner 23-25;
+  oha takes about half of the four vCPUs at these rates, which is why the
+  rate ratio (about 1.5x) is smaller than the CPU ratio (1.8-1.9x).
+- INFERENCE: the C32 cell sits at the 1.5x line on this host, inside its
+  run-to-run spread; the rest of Hamster's time is mostly the kernel's TCP
+  work and Tokio's wake-ups, not the file.
+
+### 2026-12-20 — Streamed chunks that are already waiting, sent in one write (Linux)
+
+Asked for: every cell at 1.5x or more. A 1 MiB body streamed in 16 pieces of
+64 KiB cost the server about 870 µs of system time per request, against 387
+for the same megabyte as one shared body; `strace` showed one `writev` per
+piece, and the gap was in `tcp_sendmsg`. `WorkerBody` now joins the chunks
+already waiting in its channel (at most 256 KiB, never waiting for one) into
+one frame. Release builds, 4 vCPU host, four workers, oha, three runs
+alternated against `dev` (ae62ffe). Raw rows:
+`benchmarks/results/stream_join_ab_20261220.jsonl`.
+
+| Cell | dev RPS (median) | joined RPS (median) | CPU µs dev / joined |
+|---|---:|---:|---|
+| stream 16 × 64 KiB C16 | 1,913 | 2,337 (+22%) | 1,377 / 1,170 |
+| SSE 20 events C64 | 23,267 | 23,073 | 110 / 115 |
+| SSE 20 events C16 | 23,204 | 22,631 | 112 / 117 |
+
+- FACT: against FrankenPHP 1.14.1, three alternated runs: stream 16 × 64
+  KiB 2,292 / 4,792 (0.48x), 1 MiB in one piece 3,127 / 3,190 (0.98x), SSE
+  C64 28,251 / 15,481 (1.82x).
+- FACT, the ceiling on this host: a static 1 MiB file served by nginx 1.24
+  with `sendfile` (no PHP, no copy into user space) ran 6,329-6,682 RPS at
+  C16, Hamster's static handler 4,979-6,235, while FrankenPHP's PHP-built
+  1 MiB ran 3,900-5,100. With the server on two vCPUs and oha on the other
+  two (`taskset`), Hamster against FrankenPHP: 1 MiB in one piece 1.03x, in
+  16 pieces 0.60x, SSE C64 2.88x; static 22 B C32 against RoadRunner 2.49x.
+- INFERENCE: a PHP-built 1 MiB body cannot reach 1.5x FrankenPHP on this
+  host, since even a static file with no PHP stays within 1.3-1.7x of it;
+  the client's own reading of 1 MiB per request takes much of the four
+  vCPUs.
+
+## Hamster, FrankenPHP and RoadRunner, shared and pinned CPUs (Linux, 2026-12-20)
+
+`benchmarks/frankenphp_linux.py --pin` runs every server process on the first
+half of the CPUs and oha on the second, through `taskset`; without it they
+share all four vCPUs, as before. On this host oha takes about half of the
+machine for small responses, so in the shared mode the server that needs
+less CPU cannot turn all of it into requests. Build: `dev` (ae62ffe, with
+#63-#65) plus the stream change of #66; FrankenPHP 1.14.1; RoadRunner 3.5.0
+with ext-protobuf; classic cells on PHP-FPM over a Unix socket. Medians of
+three runs per server, alternated. Raw rows:
+`benchmarks/results/threeway_shared_20261220.jsonl` and
+`benchmarks/results/threeway_pinned_20261220.jsonl`.
+
+| Cell | Hamster / FrankenPHP shared | pinned | Hamster / RoadRunner shared | pinned |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 2.50x | 2.32x | 2.14x | 1.66x |
+| static 22 B C32 | 2.22x | 4.12x | 1.38x | 2.30x |
+| worker hello W1 C1 | 2.02x | 2.19x | 2.47x | 2.02x |
+| worker json W1 C1 | 2.62x | 2.41x | 1.86x | 1.92x |
+| worker echo 12 B W1 C1 | 1.98x | 1.99x | 1.94x | 1.60x |
+| worker hello W4 C4 | 1.74x | 2.46x | 1.96x | 1.77x |
+| worker hello W4 C32 | 2.36x | 2.75x | 2.06x | 1.84x |
+| stream sse 20 events W4 C16 | 1.88x | 2.49x |  |  |
+| stream sse 20 events W4 C64 | 2.07x | 2.33x |  |  |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 0.53x | 0.49x |  |  |
+| classic hello 4 C1 | 1.83x | 2.33x |  |  |
+| classic json 4 C16 | 1.79x | 2.29x |  |  |
+| compress html 32 KiB zstd C1 | 11.48x | 10.43x | 8.29x | 7.36x |
+| compress html 32 KiB zstd C32 | 10.86x | 16.52x | 7.69x | 11.40x |
+
+- FACT: shared, two cells are under 1.5x: static 22 B C32 against
+  RoadRunner (1.38x; 1.49-1.51x in two runs earlier the same day) and the
+  1 MiB stream (0.53x). Pinned, only the 1 MiB stream is (0.49x).
+- FACT, the ceiling of the 1 MiB cell, pinned the same way: nginx 1.24
+  serving a static 1 MiB file with `sendfile` ran 4,004-4,190 RPS at C16;
+  FrankenPHP's PHP-built 1 MiB stream ran 4,103 (median); Hamster's static
+  handler 3,132-3,237. Shared, nginx ran 6,329-6,682 against FrankenPHP's
+  3,990.
+- INFERENCE: pinned, FrankenPHP is already at the rate nginx reaches with
+  zero-copy `sendfile` on this host, so no server could be 1.5x faster on
+  this cell here; the limit is moving 1 MiB through loopback TCP on two
+  vCPUs. Hamster is at about half of it, which is where the remaining work
+  is.
+
+### 2026-12-20 — Streamed chunks through a shared ring (Linux)
+
+Asked for: the 1 MiB stream cell at 1.5x FrankenPHP. A worker now writes
+streamed chunks of 32 KiB or more into a 4 MiB ring in memory that Hamster
+maps, and Hamster sends the client views of it (doc/PHP_WORKER.md, "Stream
+ring"). Release builds, 4 vCPU host, four workers, oha C16, three runs
+alternated; the base is `dev` with #66 (chunks already waiting joined into
+one write). Raw rows: `benchmarks/results/stream_ring_20261220.jsonl`.
+
+| Build | 1 MiB in 16 × 64 KiB, RPS (runs) | CPU µs |
+|---|---|---:|
+| bulk socket (#66) | 2,207 / 2,245 / 2,255 | 1,217 |
+| ring, one view per chunk | 3,305 / 3,869 / 4,512 | 713 |
+| ring, chunks already read in joined into one view | 4,733 / 4,838 / 4,928 | 560 |
+
+- FACT: against FrankenPHP 1.14.1, shared CPUs: 4,741 / 4,025 (1.18x), CPU
+  587 / 610 µs per request; pinned (server on two vCPUs, oha on two): 3,197
+  / 3,349 (0.95x). SSE C64 in the same runs: 1.78x shared, 2.49x pinned.
+- FACT: the cell's ceiling pinned is nginx serving a static 1 MiB file with
+  `sendfile`, 4,004-4,190 RPS (entry above).
+- INFERENCE: Hamster now spends what FrankenPHP spends on this cell, most of
+  it the kernel's TCP send of 1 MiB, which any server pays; 1.5x would need
+  half of that, below what nginx does with no PHP at all.
+
+### 2026-12-20 — Streamed chunks copied into the ring with FFI (Linux)
+
+Asked for: the 1 MiB stream cell, the lowest of the comparison, without
+settings an operator has to change. Where PHP has FFI, `protocol.php` now maps
+the stream ring and copies each chunk with `FFI::memcpy` instead of
+`write(2)` (doc/PHP_WORKER.md, "Stream ring"). Release build of `dev` after
+#68, 4 vCPU host, four workers, `/stream?chunks=16&bytes=65536`, oha C16, a
+2 s warm-up then 6 s measured, `HAMSTER_RING_FFI=0` and the default
+alternated.
+
+| CPUs | Ring written with `write(2)`, mean RPS | With `FFI::memcpy`, mean RPS | Runs each |
+|---|---:|---:|---:|
+| shared | 4,595 | 5,203 | 10 |
+| server on vCPUs 0-1, oha on 2-3 | 3,038 | 3,644 | 6 |
+
+- FACT: FFI was ahead in 7 of 10 shared pairs and 5 of 6 pinned ones; this
+  cell varies by up to 40% between runs on this host.
+- FACT: PHP CPU per request, three runs each: 190-305 µs with `write(2)`
+  (sys 122-203 µs), 167-198 µs with FFI (sys 17-22 µs).
+- FACT: a minimal C server on the same host, one thread per connection
+  writing each 64 KiB piece into a memfd and then to the socket, served
+  4,136 RPS; filling a pipe and `splice`-ing it to the socket instead, 4,238
+  (three runs each). Zero-copy sending was dropped on that.
+- FACT: against FrankenPHP 1.14.1 with `benchmarks/frankenphp_linux.py
+  stream`, two runs each: shared 5,625 / 4,218 (1.33x) and 5,273 / 4,269
+  (1.24x); `--pin` 4,526 / 3,576 (1.27x) and 3,691 / 3,190 (1.16x). SSE in
+  the same runs 2.04x shared, 2.52-3.12x pinned. Raw rows:
+  `benchmarks/results/stream_ring_ffi_20261220.jsonl`.
+
+### 2026-12-20 — Apache with mod_php as a fourth arm (Linux)
+
+Asked for: the traditional PHP setup, Apache with PHP configured as a basic
+XAMPP install is, beside FrankenPHP and RoadRunner. `frankenphp_linux.py
+--apache /usr/sbin/apache2` (Apache 2.4.58, libapache2-mod-php8.3, PHP 8.3.6):
+prefork MPM, mod_php, StartServers 5, MinSpareServers 5, MaxSpareServers 10,
+MaxRequestWorkers 250, MaxConnectionsPerChild 0, KeepAlive On,
+MaxKeepAliveRequests 100, KeepAliveTimeout 5, no OPcache and no
+distribution conf.d, no access log, `output_buffering=0`. Its worker and
+stream cells run the FrankenPHP worker's routes as a per-request script, its
+classic cells `fixtures/php-cgi/bench.php`; Hamster's classic cells go
+through PHP-FPM (`--fpm`, four static workers, Unix socket). Release build of
+`dev` after #69, 4 vCPU host, each arm three times alternating. Raw rows:
+`benchmarks/results/apache_four_way_20261220.jsonl`.
+
+Shared CPUs, median RPS of three runs (Hamster's ratio to each):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | Apache + mod_php |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 20,011 | 7,801 (2.57x) | 11,369 (1.76x) | 14,264 (1.40x) |
+| static 22 B C32 | 100,420 | 53,282 (1.88x) | 88,192 (1.14x) | 55,148 (1.82x) |
+| worker hello W1 C1 | 9,083 | 4,835 (1.88x) | 5,150 (1.76x) | 7,545 (1.20x) |
+| worker json W1 C1 | 9,871 | 4,539 (2.17x) | 5,060 (1.95x) | 7,119 (1.39x) |
+| worker echo 12 B W1 C1 | 8,435 | 4,235 (1.99x) | 4,210 (2.00x) | 6,422 (1.31x) |
+| worker hello W4 C4 | 26,073 | 14,833 (1.76x) | 13,687 (1.90x) | 40,916 (0.64x) |
+| worker hello W4 C32 | 39,083 | 18,623 (2.10x) | 21,454 (1.82x) | 25,600 (1.53x) |
+| stream sse 20 events W4 C16 | 20,478 | 10,375 (1.97x) | — | 15,189 (1.35x) |
+| stream sse 20 events W4 C64 | 19,274 | 10,891 (1.77x) | — | 14,974 (1.29x) |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 5,330 | 4,087 (1.30x) | — | 3,714 (1.44x) |
+| classic hello 4 C1 | 9,030 | 4,776 (1.89x) | — | 11,203 (0.81x) |
+| classic json 4 C16 | 31,110 | 16,458 (1.89x) | — | 35,852 (0.87x) |
+| compress html 32 KiB zstd C1 | 17,961 | 1,606 (11.18x) | 2,164 (8.30x) | — |
+| compress html 32 KiB zstd C32 | 93,007 | 8,902 (10.45x) | 13,859 (6.71x) | — |
+
+Servers on vCPUs 0-1, oha on 2-3 (`--pin`):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | Apache + mod_php |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 20,604 | 8,816 (2.34x) | 11,956 (1.72x) | 14,227 (1.45x) |
+| static 22 B C32 | 100,856 | 32,138 (3.14x) | 54,540 (1.85x) | 44,123 (2.29x) |
+| worker hello W1 C1 | 10,253 | 4,052 (2.53x) | 5,675 (1.81x) | 7,922 (1.29x) |
+| worker json W1 C1 | 11,346 | 4,858 (2.34x) | 5,263 (2.16x) | 6,508 (1.74x) |
+| worker echo 12 B W1 C1 | 9,281 | 3,823 (2.43x) | 5,547 (1.67x) | 7,946 (1.17x) |
+| worker hello W4 C4 | 30,121 | 11,854 (2.54x) | 16,476 (1.83x) | 19,013 (1.58x) |
+| worker hello W4 C32 | 34,098 | 12,118 (2.81x) | 19,344 (1.76x) | 20,625 (1.65x) |
+| stream sse 20 events W4 C16 | 16,792 | 7,256 (2.31x) | — | 10,230 (1.64x) |
+| stream sse 20 events W4 C64 | 18,101 | 7,479 (2.42x) | — | 8,799 (2.06x) |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 4,325 | 3,561 (1.21x) | — | 3,535 (1.22x) |
+| classic hello 4 C1 | 9,048 | 3,854 (2.35x) | — | 10,138 (0.89x) |
+| classic json 4 C16 | 28,367 | 11,242 (2.52x) | — | 33,668 (0.84x) |
+| compress html 32 KiB zstd C1 | 18,161 | 1,703 (10.66x) | 2,459 (7.39x) | — |
+| compress html 32 KiB zstd C32 | 98,676 | 5,644 (17.48x) | 8,193 (12.04x) | — |
+
+- FACT: CPU per request, shared run: classic hello Hamster with PHP-FPM
+  90 µs, Apache 48 µs; classic json 78 and 54 µs; worker hello W4 C4 70
+  and 71 µs; worker hello W1 C1 79 and 105 µs.
+- FACT: under 1.5x against Apache: worker hello W4 C4 shared (0.64x), both
+  classic cells in both modes (0.81-0.89x), SSE shared (1.29-1.35x), worker
+  W1 C1 cells (1.17-1.39x but json pinned), static C1 (1.40-1.45x) and the
+  1 MiB stream (1.22-1.44x).
+- FACT: static 22 B C32 against RoadRunner was 1.14x shared in this run
+  (Hamster 100,420), against 1.44-1.53x in the three runs earlier the same
+  day (Hamster 117,093-135,413); this cell moves with oha's share of the host.
+- INFERENCE: mod_php answers in the process that read the request, with no
+  hop to another process; for a script of a few lines that costs less than
+  Hamster's frame round trip to a worker or to PHP-FPM, even with PHP
+  compiling the script on every request. With four shared vCPUs Apache's
+  prefork children use all of them at C4, while Hamster's four workers wait on
+  the server between requests; with the servers on two vCPUs Hamster leads
+  1.58x.
+
+### 2026-12-20 — Real application pages against Apache with mod_php (Linux)
+
+Asked for: pages that do what an application does on each request, beyond a
+login page, against the traditional setup. `frankenphp_linux.py --apache
+/usr/sbin/apache2 --skip-frankenphp --laravel /tmp/pms-scratch --symfony
+/tmp/sfdemo app symfony`, once with shared CPUs and once with `--pin`.
+
+- **Laravel** (the scratch app, Laravel 12.77): `laravel_app.py` adds a
+  `bench_items` table of 10,000 rows to its SQLite database and three routes
+  in the `web` group. `/bench/db` reads 20 rows by primary key and returns
+  JSON. `/bench/session` reads and writes a file session through Laravel's
+  `FileSessionHandler` (a visit counter and a small cart); the session
+  belongs to the client connection, so each keep-alive connection is one
+  returning visitor. `/bench/upload` takes a 256 KiB multipart file and
+  returns its size and SHA-256.
+- **Symfony**: Symfony Demo 2.9.0 (Symfony 7.4, Doctrine ORM, Twig, SQLite;
+  the last release for PHP 8.3), `APP_ENV=prod`, container warmed and assets
+  compiled. Its JavaScript vendor packages could not be fetched on this host,
+  so they are empty files; pages render the same HTML. The blog index runs
+  the paginated Doctrine query of the latest posts with their tags; the blog
+  post page loads one post with its comments.
+
+Hamster: four workers (`laravel_worker.php`, `symfony_worker.php`), PHP
+8.3.6 CLI with OPcache. Apache 2.4.58 prefork with mod_php 8.3.6, set up as
+in the Laravel entry above (the distribution's extensions; once without
+OPcache, once with it), Symfony through `FallbackResource /index.php`.
+Apache without OPcache got 500 requests a run. 4 vCPU host, three runs each,
+alternating; pinned: servers on vCPU 0-1, oha on 2-3. Every request of every
+arm answered 200. Raw rows: `benchmarks/results/real_apps_shared_20261220.jsonl`
+and `real_apps_pinned_20261220.jsonl`.
+
+| Cell | CPUs | Server | RPS | Hamster's ratio | p50 ms | p99 ms | CPU µs/req |
+|---|---|---|---:|---:|---:|---:|---:|
+| laravel db 20 rows W4 C1 | shared | Hamster | 628 | — | 1.55 | 2.97 | 1,450 |
+| laravel db 20 rows W4 C1 | shared | Apache + mod_php, no OPcache | 12 | 52.33x | 81.40 | 134.72 | 82,560 |
+| laravel db 20 rows W4 C1 | shared | Apache + mod_php, OPcache | 122 | 5.15x | 7.86 | 12.87 | 6,437 |
+| laravel db 20 rows W4 C16 | shared | Hamster | 1,970 | — | 7.85 | 12.28 | 1,393 |
+| laravel db 20 rows W4 C16 | shared | Apache + mod_php, no OPcache | 35 | 56.29x | 443.48 | 906.19 | 83,280 |
+| laravel db 20 rows W4 C16 | shared | Apache + mod_php, OPcache | 434 | 4.54x | 34.18 | 66.99 | 5,610 |
+| laravel file session W4 C16 | shared | Hamster | 1,713 | — | 9.17 | 13.58 | 1,487 |
+| laravel file session W4 C16 | shared | Apache + mod_php, no OPcache | 38 | 45.08x | 409.18 | 1220.25 | 76,740 |
+| laravel file session W4 C16 | shared | Apache + mod_php, OPcache | 434 | 3.95x | 33.89 | 78.31 | 5,508 |
+| laravel upload 256 KiB W4 C4 | shared | Hamster | 817 | — | 4.26 | 10.20 | 3,007 |
+| laravel upload 256 KiB W4 C4 | shared | Apache + mod_php, no OPcache | 41 | 19.93x | 83.38 | 174.18 | 70,140 |
+| laravel upload 256 KiB W4 C4 | shared | Apache + mod_php, OPcache | 386 | 2.12x | 9.05 | 20.89 | 6,070 |
+| symfony blog index W4 C1 | shared | Hamster | 101 | — | 9.09 | 16.84 | 9,635 |
+| symfony blog index W4 C1 | shared | Apache + mod_php, no OPcache | 9.969 | 10.13x | 93.46 | 160.22 | 99,760 |
+| symfony blog index W4 C1 | shared | Apache + mod_php, OPcache | 56 | 1.80x | 17.80 | 24.95 | 17,815 |
+| symfony blog index W4 C16 | shared | Hamster | 319 | — | 49.25 | 68.87 | 9,118 |
+| symfony blog index W4 C16 | shared | Apache + mod_php, no OPcache | 25 | 12.76x | 594.53 | 3429.38 | 116,820 |
+| symfony blog index W4 C16 | shared | Apache + mod_php, OPcache | 176 | 1.81x | 88.09 | 156.97 | 16,748 |
+| symfony blog post W4 C16 | shared | Hamster | 348 | — | 44.93 | 63.21 | 8,370 |
+| symfony blog post W4 C16 | shared | Apache + mod_php, no OPcache | 27 | 12.89x | 566.62 | 3412.87 | 108,260 |
+| symfony blog post W4 C16 | shared | Apache + mod_php, OPcache | 176 | 1.98x | 90.06 | 139.89 | 16,734 |
+| laravel db 20 rows W4 C1 | pinned | Hamster | 564 | — | 1.64 | 3.20 | 1,607 |
+| laravel db 20 rows W4 C1 | pinned | Apache + mod_php, no OPcache | 11 | 51.27x | 83.06 | 123.31 | 84,820 |
+| laravel db 20 rows W4 C1 | pinned | Apache + mod_php, OPcache | 124 | 4.55x | 7.63 | 13.23 | 6,357 |
+| laravel db 20 rows W4 C16 | pinned | Hamster | 1,255 | — | 12.46 | 18.74 | 1,563 |
+| laravel db 20 rows W4 C16 | pinned | Apache + mod_php, no OPcache | 20 | 62.75x | 777.10 | 1602.88 | 97,060 |
+| laravel db 20 rows W4 C16 | pinned | Apache + mod_php, OPcache | 229 | 5.48x | 67.66 | 138.30 | 6,836 |
+| laravel file session W4 C16 | pinned | Hamster | 1,258 | — | 12.50 | 18.11 | 1,523 |
+| laravel file session W4 C16 | pinned | Apache + mod_php, no OPcache | 25 | 50.32x | 627.65 | 871.25 | 77,380 |
+| laravel file session W4 C16 | pinned | Apache + mod_php, OPcache | 296 | 4.25x | 50.88 | 104.21 | 5,292 |
+| laravel upload 256 KiB W4 C4 | pinned | Hamster | 648 | — | 5.95 | 12.35 | 2,853 |
+| laravel upload 256 KiB W4 C4 | pinned | Apache + mod_php, no OPcache | 29 | 22.34x | 136.10 | 164.67 | 67,720 |
+| laravel upload 256 KiB W4 C4 | pinned | Apache + mod_php, OPcache | 302 | 2.15x | 12.72 | 21.78 | 5,413 |
+| symfony blog index W4 C1 | pinned | Hamster | 134 | — | 7.26 | 10.80 | 7,270 |
+| symfony blog index W4 C1 | pinned | Apache + mod_php, no OPcache | 12 | 11.17x | 84.81 | 101.74 | 85,000 |
+| symfony blog index W4 C1 | pinned | Apache + mod_php, OPcache | 79 | 1.70x | 12.95 | 14.32 | 12,560 |
+| symfony blog index W4 C16 | pinned | Hamster | 263 | — | 59.15 | 95.13 | 7,592 |
+| symfony blog index W4 C16 | pinned | Apache + mod_php, no OPcache | 21 | 12.52x | 752.62 | 979.73 | 94,160 |
+| symfony blog index W4 C16 | pinned | Apache + mod_php, OPcache | 155 | 1.70x | 100.74 | 186.65 | 12,818 |
+| symfony blog post W4 C16 | pinned | Hamster | 265 | — | 58.27 | 86.84 | 7,516 |
+| symfony blog post W4 C16 | pinned | Apache + mod_php, no OPcache | 21 | 12.62x | 769.83 | 922.96 | 96,020 |
+| symfony blog post W4 C16 | pinned | Apache + mod_php, OPcache | 146 | 1.82x | 107.70 | 179.20 | 13,644 |
+
+- FACT: against Apache with OPcache Hamster served 4.5-5.5 times the
+  requests on the database page, 3.9-4.2 times on the session page, 2.1
+  times on the upload and 1.7-2.0 times on Symfony Demo; against Apache
+  without OPcache 10-63 times.
+- FACT: Symfony Demo's own work is most of each request. The same kernel
+  handling the blog index 300 times in one PHP process took 6.8 ms a request
+  with the distribution's `php.ini` and 8.4 ms with this benchmark's
+  (`PHPRC` points at a file that does not set `zend.assertions = -1`, so
+  `assert()` calls run, in every arm alike). Hamster's workers used 7.3-9.6
+  ms of CPU a request, Apache with OPcache 12.6-17.8 ms, which boots the
+  kernel again each time.
+- FACT: in the upload, SHA-256 of 256 KiB took 0.9 ms of PHP and creating,
+  writing and removing the temporary file 0.38 ms (measured alone); the
+  adapter's multipart parser took 27 µs. Hamster's CPU per request rose from
+  1.4 ms on the database page to 2.9-3.0 ms.
+- INFERENCE: the ratio falls as the application's own work per request
+  rises, since a persistent worker saves the boot and nothing else. On these
+  pages every cell stayed above 1.5x Apache with OPcache.
+
+### 2026-12-20 — Laravel against Apache with mod_php (Linux)
+
+Asked for: the Laravel cells against the traditional setup, with the same PHP
+on both sides. `frankenphp_linux.py --apache /usr/sbin/apache2
+--skip-frankenphp --laravel /tmp/pms-scratch laravel` (the scratch app of
+`prepare_scratch_app.sh`; FrankenPHP left out, its embedded PHP 8.6 cannot
+boot it). Hamster: four `laravel_worker.php` workers, PHP 8.3.6 CLI with
+OPcache. Apache 2.4.58: prefork and mod_php 8.3.6 as a basic XAMPP install
+(Laravel's own `public/.htaccess` through mod_rewrite, AllowOverride All),
+the distribution's mod_php extensions, once without OPcache (XAMPP's default)
+and once with it. Same `APP_ENV=production` environment for every arm.
+Apache without OPcache got 500 requests a run. 4 vCPU host, three runs each,
+alternating. Raw rows: `benchmarks/results/apache_laravel_20261220.jsonl`.
+
+| Cell | CPUs | Server | RPS | Hamster's ratio | p50 ms | p99 ms | CPU µs/req |
+|---|---|---|---:|---:|---:|---:|---:|
+| laravel /login W4 C1 | shared | Hamster | 827 | — | 1.10 | 2.33 | 1,093 |
+| laravel /login W4 C1 | shared | Apache + mod_php, no OPcache | 14 | 59.07x | 66.86 | 114.30 | 67,420 |
+| laravel /login W4 C1 | shared | Apache + mod_php, OPcache | 143 | 5.78x | 6.41 | 15.40 | 5,380 |
+| laravel /login W4 C16 | shared | Hamster | 2,415 | — | 6.39 | 10.63 | 1,111 |
+| laravel /login W4 C16 | shared | Apache + mod_php, no OPcache | 39 | 61.92x | 401.25 | 933.86 | 74,960 |
+| laravel /login W4 C16 | shared | Apache + mod_php, OPcache | 451 | 5.35x | 33.15 | 71.74 | 4,943 |
+| laravel welcome W4 C1 | shared | Hamster | 735 | — | 1.29 | 2.38 | 1,245 |
+| laravel welcome W4 C1 | shared | Apache + mod_php, no OPcache | 12 | 61.25x | 76.70 | 112.72 | 77,620 |
+| laravel welcome W4 C1 | shared | Apache + mod_php, OPcache | 142 | 5.18x | 6.68 | 12.01 | 5,505 |
+| laravel welcome W4 C16 | shared | Hamster | 1,820 | — | 8.52 | 13.19 | 1,476 |
+| laravel welcome W4 C16 | shared | Apache + mod_php, no OPcache | 36 | 50.56x | 427.79 | 789.24 | 81,220 |
+| laravel welcome W4 C16 | shared | Apache + mod_php, OPcache | 442 | 4.12x | 31.62 | 68.86 | 5,416 |
+| laravel /login W4 C1 | pinned | Hamster | 847 | — | 1.10 | 2.46 | 1,053 |
+| laravel /login W4 C1 | pinned | Apache + mod_php, no OPcache | 14 | 60.50x | 69.64 | 103.41 | 70,380 |
+| laravel /login W4 C1 | pinned | Apache + mod_php, OPcache | 152 | 5.57x | 6.35 | 10.17 | 5,083 |
+| laravel /login W4 C16 | pinned | Hamster | 1,596 | — | 9.78 | 15.01 | 1,242 |
+| laravel /login W4 C16 | pinned | Apache + mod_php, no OPcache | 23 | 69.39x | 651.35 | 1002.60 | 83,500 |
+| laravel /login W4 C16 | pinned | Apache + mod_php, OPcache | 296 | 5.39x | 52.59 | 102.20 | 5,386 |
+| laravel welcome W4 C1 | pinned | Hamster | 618 | — | 1.59 | 3.17 | 1,445 |
+| laravel welcome W4 C1 | pinned | Apache + mod_php, no OPcache | 11 | 56.18x | 76.75 | 138.04 | 84,980 |
+| laravel welcome W4 C1 | pinned | Apache + mod_php, OPcache | 136 | 4.54x | 7.31 | 11.67 | 5,810 |
+| laravel welcome W4 C16 | pinned | Hamster | 1,240 | — | 12.64 | 18.75 | 1,574 |
+| laravel welcome W4 C16 | pinned | Apache + mod_php, no OPcache | 22 | 56.36x | 718.35 | 980.31 | 90,160 |
+| laravel welcome W4 C16 | pinned | Apache + mod_php, OPcache | 276 | 4.49x | 57.90 | 105.63 | 5,580 |
+
+- FACT: Hamster served 4.1-5.8 times the requests of Apache with OPcache and
+  50-69 times those of Apache without it, with about a fifth of the CPU per
+  request of Apache with OPcache (1,053-1,574 µs against 4,943-5,810 µs).
+- INFERENCE: mod_php boots Laravel again on every request (about 5 ms of CPU
+  with OPcache, 67-90 ms without); Hamster's workers keep it booted, which is
+  where a persistent worker pays on a real application.
+
+The other Apache cells were run again with the distribution's mod_php
+extensions loaded, as a PHP install has them (the run above this entry loaded
+none). Hamster against Apache, median RPS of three runs; raw rows:
+`benchmarks/results/apache_extensions_20261220.jsonl`.
+
+| Cell | Hamster RPS shared | Apache RPS shared | Ratio shared | Hamster RPS pinned | Apache RPS pinned | Ratio pinned |
+|---|---:|---:|---:|---:|---:|---:|
+| static 22 B C1 | 20,125 | 14,299 | 1.41x | 21,053 | 14,010 | 1.50x |
+| static 22 B C32 | 100,832 | 45,562 | 2.21x | 83,491 | 49,920 | 1.67x |
+| worker hello W1 C1 | 10,212 | 8,033 | 1.27x | 10,667 | 7,866 | 1.36x |
+| worker json W1 C1 | 9,924 | 7,902 | 1.26x | 10,804 | 7,985 | 1.35x |
+| worker echo 12 B W1 C1 | 7,246 | 6,501 | 1.11x | 12,719 | 8,284 | 1.54x |
+| worker hello W4 C4 | 27,795 | 37,437 | 0.74x | 29,612 | 18,965 | 1.56x |
+| worker hello W4 C32 | 35,252 | 19,152 | 1.84x | 33,967 | 18,879 | 1.80x |
+| stream sse 20 events W4 C16 | 18,398 | 10,732 | 1.71x | 16,947 | 10,145 | 1.67x |
+| stream sse 20 events W4 C64 | 16,159 | 12,571 | 1.29x | 15,485 | 11,743 | 1.32x |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 3,842 | 3,032 | 1.27x | 4,961 | 2,644 | 1.88x |
+| classic hello 4 C1 | 8,674 | 10,379 | 0.84x | 9,424 | 11,701 | 0.81x |
+| classic json 4 C16 | 23,935 | 28,302 | 0.85x | 27,626 | 30,337 | 0.91x |
+
+- FACT: within run-to-run noise of the run without extensions; the classic
+  cells stay below 1 (0.81-0.91x) and worker hello W4 C4 with shared CPUs at
+  0.74x.

@@ -302,7 +302,12 @@ fn url_encode(value: &Path) -> String {
 async fn wait_for_marker(path: &Path) -> String {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(value) = tokio::fs::read_to_string(path).await {
+            // PHP's file_put_contents creates the file before it writes the
+            // pid, so an existing but empty marker is not there yet; every
+            // marker the fixtures write has content.
+            if let Ok(value) = tokio::fs::read_to_string(path).await
+                && !value.is_empty()
+            {
                 break value;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -570,7 +575,7 @@ async fn protocol_php_decoder_passes_adversarial_checks() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"40 checks passed\n");
+    assert_eq!(output.stdout, b"47 checks passed\n");
 }
 
 #[tokio::test]
@@ -594,7 +599,7 @@ async fn laravel_octane_adapter_stages_response_until_cleanup_commit() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("23 checks passed"),
+        String::from_utf8_lossy(&output.stdout).contains("30 checks passed"),
         "the check script must report every verified boundary"
     );
 }
@@ -4906,6 +4911,823 @@ async fn the_configured_body_limit_sets_where_413_starts() {
         refused.starts_with(b"HTTP/1.1 413 "),
         "one byte over the lowered limit is 413, got {:?}",
         String::from_utf8_lossy(&refused[..refused.len().min(64)])
+    );
+    server.stop().await;
+}
+
+fn worker_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php")
+}
+
+async fn max_worker_memory_recycles_after_growth(options: &str) {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("max_worker_memory = 67108864\n{options}"),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_worker_memory(), Some(64 * 1024 * 1024));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker under the limit keeps serving in the same generation.
+    for _ in 0..3 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    // Retaining 96 MiB in a global puts resident memory past 64 MiB; the
+    // response still completes, and the generation is replaced after it.
+    let retained = server
+        .request(&close_request("/retain?bytes=100663296"))
+        .await;
+    assert!(retained.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(
+        recycled.workers[0].spawn_reason,
+        WorkerSpawnReason::MaxMemory
+    );
+    assert_eq!(recycled.workers[0].consecutive_failures, 0);
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_worker_memory_recycles_a_forked_worker_past_the_limit() {
+    max_worker_memory_recycles_after_growth("prefork = true\n").await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_recycles_only_a_worker_that_served_and_went_quiet() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 1\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    assert_eq!(pool.max_idle_time(), Some(Duration::from_secs(1)));
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A worker that has never served is not replaced for idling: a fresh
+    // generation would only be as cold as the one it replaces.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+
+    assert!(
+        server
+            .request(&close_request("/hello"))
+            .await
+            .starts_with(b"HTTP/1.1 200 OK\r\n")
+    );
+    let recycled = wait_for_pool(pool, |snapshot| {
+        snapshot.ready_workers == 1 && snapshot.workers[0].generation > initial
+    })
+    .await;
+    assert_eq!(recycled.workers[0].generation, initial + 1);
+    assert_eq!(recycled.workers[0].spawn_reason, WorkerSpawnReason::MaxIdle);
+
+    // Its replacement has served nothing, so it stays.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(pool.snapshot().workers[0].generation, initial + 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn max_idle_time_keeps_a_busy_worker() {
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        "max_idle_time = 2\n",
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot().workers[0].generation;
+
+    // A request every 300 ms for three seconds: the worker is never idle for
+    // two, so it is never replaced although it outlives the idle limit.
+    for _ in 0..10 {
+        assert!(
+            server
+                .request(&close_request("/hello"))
+                .await
+                .starts_with(b"HTTP/1.1 200 OK\r\n")
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(pool.snapshot().workers[0].generation, initial);
+    server.stop().await;
+}
+
+fn response_text(response: &[u8]) -> String {
+    String::from_utf8_lossy(response).into_owned()
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn sendfile_root_serves_the_file_a_response_names() {
+    let directory = marker_path("sendfile");
+    std::fs::create_dir_all(directory.join("files")).unwrap();
+    std::fs::write(directory.join("files/report.txt"), "file from disk").unwrap();
+    std::fs::write(directory.join("outside.txt"), "outside").unwrap();
+    let files = directory.join("files");
+    let runtime = Arc::new(php_runtime_with_env_options(
+        1,
+        &worker_fixture(),
+        &[],
+        false,
+        &format!("sendfile_root = {}\n", toml_literal(&files)),
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+
+    // A forged X-Sendfile-Type from the client is replaced, so the
+    // application sees what Hamster supports, not what the client claims.
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Accel-Redirect\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nfile from disk"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
+    );
+    assert!(
+        lower.contains("\r\ncontent-disposition: attachment"),
+        "{response}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 14\r\n"), "{response}");
+    assert!(lower.contains("\r\netag: "), "{response}");
+    assert!(!lower.contains("\r\nx-sendfile:"), "{response}");
+
+    // An absolute value beneath the root is accepted; a range is honoured.
+    let absolute = url_encode(&files.canonicalize().unwrap().join("report.txt"));
+    let response = response_text(
+        &server
+            .request(
+                format!(
+                    "GET /sendfile?path={absolute} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nfile"), "{response}");
+
+    // Nothing outside the root, however it is spelled.
+    let outside = url_encode(&directory.join("outside.txt"));
+    for path in ["..%2Foutside.txt".to_owned(), outside] {
+        let response = response_text(
+            &server
+                .request(&close_request(&format!("/sendfile?path={path}")))
+                .await,
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 500 ") || response.starts_with("HTTP/1.1 404 "),
+            "{path}: {response}"
+        );
+        assert!(!response.contains("outside"), "{path}: {response}");
+    }
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=missing.txt"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{response}"
+    );
+
+    // Any status but 200 keeps the application's body, without the header.
+    let response = response_text(
+        &server
+            .request(&close_request("/sendfile?path=report.txt&status=403"))
+            .await,
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    assert!(!response.to_ascii_lowercase().contains("\r\nx-sendfile:"));
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn without_sendfile_root_the_header_passes_through() {
+    let server = TestServer::start().await;
+    let response = response_text(
+        &server
+            .request(
+                b"GET /sendfile?path=report.txt HTTP/1.1\r\nHost: localhost\r\nX-Sendfile-Type: X-Sendfile\r\nConnection: close\r\n\r\n",
+            )
+            .await,
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\nbody from PHP"), "{response}");
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\nx-sendfile: report.txt\r\n"),
+        "{response}"
+    );
+    // Unchanged from before the key existed: what the client sent.
+    assert!(
+        lower.contains("\r\nx-sendfile-type-seen: x-sendfile\r\n"),
+        "{response}"
+    );
+    server.stop().await;
+}
+
+fn php_stream_runtime(request_timeout: u64, extra: &str) -> config::RuntimeConfig {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
+    let source = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n{extra}\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = 1\nqueue_capacity = 8\nrequest_timeout = {request_timeout}\n",
+        toml_literal(&executable),
+        toml_literal(&script)
+    );
+    config::compile_str(&source, Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("PHP stream config should compile")
+}
+
+/// Reads from `stream` until `needle` has arrived, returning all bytes read.
+async fn read_until(stream: &mut TcpStream, received: &mut Vec<u8>, needle: &[u8]) {
+    while !received
+        .windows(needle.len())
+        .any(|window| window == needle)
+    {
+        let mut chunk = [0_u8; 4096];
+        let count = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            .await
+            .expect("stream data should arrive")
+            .expect("read stream");
+        assert_ne!(
+            count,
+            0,
+            "connection closed before {:?}: {}",
+            String::from_utf8_lossy(needle),
+            String::from_utf8_lossy(received)
+        );
+        received.extend_from_slice(&chunk[..count]);
+    }
+}
+
+/// A streamed response (SSE) reaches the client piece by piece as the worker
+/// writes it, chunked and without Content-Length, and ends cleanly; the same
+/// worker then serves the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_streamed_response_reaches_the_client_as_it_is_written() {
+    let server = TestServer::start_runtime(Arc::new(php_stream_runtime(5, ""))).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let started = Instant::now();
+    stream
+        .write_all(&close_request("/sse?chunks=3&ms=400"))
+        .await
+        .unwrap();
+    let mut received = Vec::new();
+    read_until(&mut stream, &mut received, b"data: event 0\n\n").await;
+    let first = started.elapsed();
+    let (head, _) = split_response(&received);
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
+    assert!(
+        head.contains("content-type: text/event-stream\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("transfer-encoding: chunked\r\n"), "{head}");
+    assert!(!head.contains("content-length"), "{head}");
+    assert!(
+        first < Duration::from_millis(350),
+        "the first event must not wait for the rest: {first:?}"
+    );
+    read_until(&mut stream, &mut received, b"data: event 2\n\n").await;
+    assert!(started.elapsed() >= Duration::from_millis(800));
+    // The chunked body ends with its last-chunk marker, then the connection closes.
+    read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
+    let (_, body) = split_response(&received);
+    let body = String::from_utf8_lossy(body);
+    assert!(body.contains(": open\n\n"), "{body}");
+
+    let state = server.request(&close_request("/state")).await;
+    assert_eq!(json_number(split_response(&state).1, "request"), 2);
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    server.stop().await;
+}
+
+/// A large stream piece is split across frames and arrives whole, in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_streamed_piece_larger_than_a_frame_arrives_whole() {
+    let server = TestServer::start_runtime(Arc::new(php_stream_runtime(30, ""))).await;
+    let response = server
+        .request(b"GET /stream?chunks=2&bytes=9000000 HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .await;
+    let (head, body) = split_response(&response);
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.0 200 ok\r\n"), "{head}");
+    // HTTP/1.0 has no chunked coding: the body runs to the close.
+    assert!(!head.contains("transfer-encoding"), "{head}");
+    assert_eq!(body.len(), 18_000_000);
+    let pattern = b"0123456789abcdef";
+    assert!(
+        body[..9_000_000]
+            .iter()
+            .chain(&body[9_000_000..])
+            .enumerate()
+            .all(|(index, byte)| *byte == pattern[(index % 9_000_000) % 16])
+    );
+    server.stop().await;
+}
+
+/// A client that leaves a stream is reported to the worker, which stops
+/// early; the worker is kept and serves the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker() {
+    let server = TestServer::start_runtime(Arc::new(php_stream_runtime(5, ""))).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+    let marker = std::env::temp_dir().join(format!(
+        "hamster-stream-cancel-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_file(&marker);
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(&close_request(&format!(
+            "/stream?chunks=100000&ms=10&cancel_marker={}",
+            marker.display()
+        )))
+        .await
+        .unwrap();
+    let mut received = Vec::new();
+    read_until(&mut stream, &mut received, b"chunk 2\n").await;
+    drop(stream);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let note = loop {
+        if let Ok(note) = std::fs::read_to_string(&marker) {
+            break note;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the worker should learn that its client left"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let _ = std::fs::remove_file(&marker);
+    #[cfg(not(windows))]
+    {
+        let at: u64 = note.trim_start_matches("cancelled at ").parse().unwrap();
+        assert!(at < 1000, "{note}");
+    }
+    let _ = note;
+
+    let state = server.request(&close_request("/state")).await;
+    assert!(state.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
+/// A stream that goes quiet for longer than the request timeout is cut, not
+/// ended as if complete, and its worker is replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_stream_that_goes_quiet_is_cut_and_its_worker_replaced() {
+    let server = TestServer::start_runtime(Arc::new(php_stream_runtime(1, ""))).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+    let started = Instant::now();
+    let response = server
+        .request(&close_request(
+            "/stream-stall?chunks=2&ms=300&stall_ms=5000",
+        ))
+        .await;
+    let elapsed = started.elapsed();
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+    assert!(text.contains("chunk 1\n"), "{text}");
+    assert!(
+        !text.ends_with("\r\n0\r\n\r\n"),
+        "a cut stream must not look whole: {text}"
+    );
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
+    wait_for_pool(pool, |snapshot| {
+        snapshot.live_workers == 1 && snapshot.total_respawns > initial.total_respawns
+    })
+    .await;
+    server.stop().await;
+}
+
+/// A worker that dies inside a stream cuts the client's body short and is
+/// replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_worker_that_dies_inside_a_stream_cuts_it_short() {
+    let server = TestServer::start_runtime(Arc::new(php_stream_runtime(5, ""))).await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+    let response = server
+        .request(&close_request("/stream-exit?chunks=3"))
+        .await;
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+    assert!(text.contains("chunk 0\n"), "{text}");
+    assert!(!text.ends_with("\r\n0\r\n\r\n"), "{text}");
+    wait_for_pool(pool, |snapshot| {
+        snapshot.live_workers == 1 && snapshot.total_respawns > initial.total_respawns
+    })
+    .await;
+    let small = server.request(&close_request("/stream?chunks=1")).await;
+    assert!(String::from_utf8_lossy(&small).contains("chunk 0\n"));
+    server.stop().await;
+}
+
+/// A compressed stream is flushed per piece, so compression does not hold an
+/// event back until the stream ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_compressed_stream_still_arrives_piece_by_piece() {
+    let server =
+        TestServer::start_runtime(Arc::new(php_stream_runtime(5, "compress = [\"gzip\"]\n"))).await;
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(
+            b"GET /sse?chunks=2&ms=1500 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let mut received = Vec::new();
+    read_until(&mut stream, &mut received, b"\r\n\r\n").await;
+    let head = String::from_utf8_lossy(split_response(&received).0).to_ascii_lowercase();
+    assert!(head.contains("content-encoding: gzip\r\n"), "{head}");
+    // Wait for body bytes past the head before the second event is written.
+    let head_length = split_response(&received).0.len();
+    let mut body_bytes = received.len() - head_length;
+    while body_bytes < 20 {
+        let mut chunk = [0_u8; 4096];
+        let count = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(count, 0);
+        body_bytes += count;
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1200),
+        "the first compressed event must be flushed at once: {:?}",
+        started.elapsed()
+    );
+    drop(stream);
+    server.stop().await;
+}
+
+/// The data of a chunked HTTP/1.1 body.
+#[cfg(target_os = "linux")]
+fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    loop {
+        let line = body
+            .windows(2)
+            .position(|pair| pair == b"\r\n")
+            .expect("chunk size line");
+        let size = usize::from_str_radix(std::str::from_utf8(&body[..line]).unwrap().trim(), 16)
+            .expect("chunk size");
+        body = &body[line + 2..];
+        if size == 0 {
+            return data;
+        }
+        data.extend_from_slice(&body[..size]);
+        assert_eq!(&body[size..size + 2], b"\r\n");
+        body = &body[size + 2..];
+    }
+}
+
+/// On Linux the payloads of frames of 32 KiB or more go through the worker's
+/// bulk socket while smaller frames stay on its stdout pipe: streamed pieces
+/// and bodies on both sides of that size, mixed with small frames, arrive
+/// exactly and in order, and the worker is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn large_frames_through_the_bulk_socket_arrive_exactly_and_in_order() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        false,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    let bulk = server.request(&close_request("/bulk")).await;
+    assert_eq!(split_response(&bulk).1, b"yes");
+    let pattern = b"0123456789abcdef";
+    let expected =
+        |bytes: usize| -> Vec<u8> { (0..bytes).map(|index| pattern[index % 16]).collect() };
+    for (chunks, bytes) in [
+        (3, 32_000),
+        (5, 32_760),
+        (4, 32_768),
+        (3, 100_000),
+        (2, 1_048_576),
+    ] {
+        let response = server
+            .request(&close_request(&format!(
+                "/stream?chunks={chunks}&bytes={bytes}"
+            )))
+            .await;
+        let (head, body) = split_response(&response);
+        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
+        let body = if head.contains("transfer-encoding: chunked") {
+            decode_chunked(body)
+        } else {
+            body.to_vec()
+        };
+        assert_eq!(body, expected(bytes).repeat(chunks), "{chunks} x {bytes}");
+    }
+    for bytes in [32_700, 32_768, 50_000, 3_000_000] {
+        let response = server
+            .request(&close_request(&format!("/big?bytes={bytes}")))
+            .await;
+        assert_eq!(split_response(&response).1, &expected(bytes)[..], "{bytes}");
+        let small = server.request(&close_request("/")).await;
+        assert!(split_response(&small).1.starts_with(b"Hello"));
+    }
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
+/// On Linux streamed chunks of 32 KiB or more go through the worker's
+/// stream ring: a stream several times the ring's size, read by a client
+/// that first stalls until the ring is full and the worker falls back to
+/// the bulk socket, arrives exactly; so do others after it, and the worker
+/// is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn streams_through_the_ring_wrap_and_fall_back_without_losing_a_byte() {
+    streams_through_the_ring(&[], None).await;
+}
+
+/// The same through the ring's file, as a worker without FFI writes it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn streams_through_the_ring_file_without_ffi_without_losing_a_byte() {
+    streams_through_the_ring(&[("HAMSTER_RING_FFI", "0")], Some("file")).await;
+}
+
+/// Streams 12 MiB to a client that stalls, so the ring wraps and fills and
+/// chunks fall back to the bulk socket, then streams of other sizes. With
+/// `writes` set, the worker must write the ring that way ("file" or
+/// "mapped"); otherwise either.
+#[cfg(target_os = "linux")]
+async fn streams_through_the_ring(env: &[(&str, &str)], writes: Option<&str>) {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1, &script, env, false,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+    let ring = server.request(&close_request("/ring")).await;
+    let way = String::from_utf8_lossy(split_response(&ring).1).into_owned();
+    match writes {
+        Some(expected) => assert_eq!(way, expected),
+        None => assert!(way == "file" || way == "mapped", "ring: {way}"),
+    }
+    let pattern = b"0123456789abcdef";
+    let piece = |bytes: usize| -> Vec<u8> { (0..bytes).map(|index| pattern[index % 16]).collect() };
+
+    // 12 MiB in pieces of 1 MiB; the client reads nothing for a while.
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(&close_request("/stream?chunks=12&bytes=1048576"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, body) = split_response(&received);
+    assert!(String::from_utf8_lossy(head).starts_with("HTTP/1.1 200 OK\r\n"));
+    assert_eq!(decode_chunked(body), piece(1_048_576).repeat(12));
+
+    for (chunks, bytes) in [(40, 65_536), (3, 3_000_000), (7, 40_000)] {
+        let response = server
+            .request(&close_request(&format!(
+                "/stream?chunks={chunks}&bytes={bytes}"
+            )))
+            .await;
+        let (_, body) = split_response(&response);
+        assert_eq!(
+            decode_chunked(body),
+            piece(bytes).repeat(chunks),
+            "{chunks} x {bytes}"
+        );
+    }
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
+/// On Linux a large body goes through the worker's shared body file
+/// (RESPONSE_SHARED): every size around its bounds arrives exactly, before
+/// cleanup too, and the worker is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn bodies_through_the_shared_body_file_arrive_exactly() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/php-worker/worker.php");
+    let server = TestServer::start_runtime(Arc::new(php_runtime_with_env_and_early_response(
+        1,
+        &script,
+        &[],
+        true,
+    )))
+    .await;
+    let pool = server.runtime.php_worker().unwrap();
+    let initial = pool.snapshot();
+
+    let shared = server.request(&close_request("/shared-body")).await;
+    assert_eq!(split_response(&shared).1, b"yes");
+    let pattern = b"0123456789abcdef";
+    for (path, bytes) in [
+        ("/big", 65_535),
+        ("/big", 65_536),
+        ("/big", 2_097_152),
+        ("/big", 2_097_153),
+        ("/big", 8_000_000),
+        ("/big", 100_000),
+        ("/early-big", 2_000_000),
+        ("/big", 9_000_000),
+        ("/big", 70_000),
+    ] {
+        let response = server
+            .request(&close_request(&format!("{path}?bytes={bytes}")))
+            .await;
+        let (head, body) = split_response(&response);
+        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+        assert!(
+            head.starts_with("http/1.1 200 ok\r\n"),
+            "{path} {bytes}: {head}"
+        );
+        assert!(
+            head.contains(&format!("content-length: {bytes}\r\n")),
+            "{head}"
+        );
+        assert_eq!(body.len(), bytes, "{path} {bytes}");
+        assert!(
+            body.iter()
+                .enumerate()
+                .all(|(index, byte)| *byte == pattern[index % 16]),
+            "{path} {bytes}: a stale or torn body"
+        );
+    }
+    let after = pool.snapshot();
+    assert_eq!(after.total_respawns, initial.total_respawns);
+    assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
+/// Laravel's response()->stream() and response()->eventStream() reach the
+/// client piece by piece through the Octane adapter's stream frames, and the
+/// same worker serves the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a freshly prepared Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
+async fn laravel_streamed_responses_reach_the_client_as_they_are_printed() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("fixtures/php-worker/laravel_worker.php");
+    let app = PathBuf::from(
+        std::env::var_os("HAMSTER_LARAVEL_TEST_PATH")
+            .expect("HAMSTER_LARAVEL_TEST_PATH must identify the Octane-enabled test app"),
+    );
+    let php_ini = std::env::var_os("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.join("php.ini"));
+    let app = app.to_string_lossy().replace('\\', "/");
+    let php_ini = php_ini.to_string_lossy().replace('\\', "/");
+    let runtime = Arc::new(php_runtime_with_env(
+        1,
+        &script,
+        &[
+            ("HAMSTER_LARAVEL_PATH", &app),
+            ("PHPRC", &php_ini),
+            ("HAMSTER_PMS_PROBE", "1"),
+        ],
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let initial = server.runtime.php_worker().unwrap().snapshot().workers[0].clone();
+
+    for (path, first, last) in [
+        (
+            "/__hamster/stream?chunks=3&ms=400",
+            &b"line 0\n"[..],
+            &b"line 2\n"[..],
+        ),
+        (
+            "/__hamster/event-stream?events=3&ms=400",
+            // Laravel writes the data line and its newlines apart, so they
+            // arrive as separate chunks.
+            &b"data: event 0"[..],
+            &b"data: event 2"[..],
+        ),
+    ] {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        let started = Instant::now();
+        stream.write_all(&close_request(path)).await.unwrap();
+        let mut received = Vec::new();
+        read_until(&mut stream, &mut received, first).await;
+        let first_at = started.elapsed();
+        let head = String::from_utf8_lossy(split_response(&received).0).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{path}: {head}");
+        assert!(
+            head.contains("transfer-encoding: chunked\r\n"),
+            "{path}: {head}"
+        );
+        assert!(!head.contains("content-length"), "{path}: {head}");
+        read_until(&mut stream, &mut received, last).await;
+        let last_at = started.elapsed();
+        assert!(
+            last_at - first_at >= Duration::from_millis(700),
+            "{path}: the first piece must not wait for the rest ({first_at:?}, {last_at:?})"
+        );
+        read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
+    }
+
+    let response = server
+        .request(b"GET /up HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let after = server.runtime.php_worker().unwrap().snapshot().workers[0].clone();
+    assert_eq!(
+        (after.generation, after.pid),
+        (initial.generation, initial.pid)
     );
     server.stop().await;
 }

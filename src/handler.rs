@@ -3,7 +3,6 @@ use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 use bytes::Bytes;
 use hyper::{
     Request, Response, StatusCode,
-    body::Incoming,
     header::{CONTENT_TYPE, HeaderName, HeaderValue, SERVER},
 };
 
@@ -11,14 +10,16 @@ use hyper::{
 use crate::body_budget::BodyBudget;
 use crate::{
     access::AccessPolicy,
-    compression::Compression,
+    compression::{CompressCache, Compression},
     config::SERVER_NAME,
     content_coding::Precompressed,
     fastcgi::FastCgiBackend,
     php_worker::PhpWorkerPool,
     proxy::{Upstream, UpstreamGroup},
     redirect::Redirect,
+    request_body::RequestBody,
     response_body::ResponseBody,
+    sendfile::Sendfile,
     static_files,
     static_files::StaticIo,
     transport::ConnectionInfo,
@@ -53,6 +54,11 @@ pub enum Handler {
         /// Decided once per generation by [`StaticIo::runs_inline`].
         inline: bool,
         precompressed: Precompressed,
+        /// Whole-file responses carry their file's version, for a
+        /// compression cache wrapped around this handler.
+        versioned: bool,
+        /// Small files read whole, for this generation of the location.
+        cache: Option<Arc<static_files::SmallFileCache>>,
     },
     Simple {
         status: StatusCode,
@@ -60,6 +66,9 @@ pub enum Handler {
     },
     PhpWorker {
         pool: Arc<PhpWorkerPool>,
+        /// `php.sendfile_root`: responses naming a file with `X-Sendfile`
+        /// are answered from it (doc/PHP_WORKER.md, "X-Sendfile").
+        sendfile: Option<Arc<Sendfile>>,
     },
     Proxy {
         upstreams: Arc<UpstreamGroup>,
@@ -73,6 +82,8 @@ pub enum Handler {
     Compressed {
         inner: Box<Handler>,
         compression: Compression,
+        /// Compressed copies of a static location's files (`compress_cache`).
+        cache: Option<Arc<CompressCache>>,
     },
     /// Any handler above, with the location's own response headers set on
     /// every response it gives.
@@ -133,6 +144,8 @@ impl Handler {
             access,
             inline,
             precompressed,
+            versioned: false,
+            cache: static_files::SmallFileCache::for_location(inline).map(Arc::new),
         }
     }
 
@@ -145,7 +158,17 @@ impl Handler {
     }
 
     pub fn php_worker(pool: Arc<PhpWorkerPool>) -> Self {
-        Self::PhpWorker { pool }
+        Self::PhpWorker {
+            pool,
+            sendfile: None,
+        }
+    }
+
+    pub(crate) fn php_worker_with_sendfile(
+        pool: Arc<PhpWorkerPool>,
+        sendfile: Option<Arc<Sendfile>>,
+    ) -> Self {
+        Self::PhpWorker { pool, sendfile }
     }
 
     pub fn proxy(upstream: Arc<Upstream>) -> Self {
@@ -181,6 +204,26 @@ impl Handler {
         Self::Compressed {
             inner: Box::new(inner),
             compression,
+            cache: None,
+        }
+    }
+
+    /// [`Self::compressed`] keeping up to `cache_bytes` of compressed copies
+    /// when `inner` serves static files; any other handler, or zero bytes,
+    /// keeps none.
+    pub fn compressed_with_cache(inner: Self, compression: Compression, cache_bytes: u64) -> Self {
+        let mut inner = inner;
+        let cache = match &mut inner {
+            Self::Static { versioned, .. } if cache_bytes > 0 => {
+                *versioned = true;
+                Some(Arc::new(CompressCache::new(cache_bytes)))
+            }
+            _ => None,
+        };
+        Self::Compressed {
+            inner: Box::new(inner),
+            compression,
+            cache,
         }
     }
 
@@ -235,7 +278,7 @@ impl Handler {
 
     pub(crate) async fn serve(
         &self,
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> Result<HandlerResponse, Infallible> {
@@ -245,6 +288,8 @@ impl Handler {
                 access,
                 inline,
                 precompressed,
+                versioned,
+                cache,
             } => {
                 static_files::serve(
                     request,
@@ -252,6 +297,8 @@ impl Handler {
                     access,
                     *inline,
                     *precompressed,
+                    *versioned,
+                    cache.as_deref(),
                 )
                 .await
             }
@@ -266,15 +313,27 @@ impl Handler {
                 }
                 Ok(response)
             }
-            Self::Compressed { inner, compression } => {
+            Self::Compressed {
+                inner,
+                compression,
+                cache,
+            } => {
                 let negotiated = compression.negotiate(request.method(), request.headers());
                 let response =
                     Box::pin(inner.serve(request, connection, body_read_timeout)).await?;
-                Ok(negotiated.apply(response).await)
+                Ok(negotiated.apply(response, cache.as_deref()).await)
             }
-            Self::PhpWorker { pool } => Ok(pool
+            Self::PhpWorker {
+                pool,
+                sendfile: None,
+            } => Ok(pool
                 .serve_http(request, connection, body_read_timeout)
                 .await),
+            // Boxed so the common case above keeps its future size.
+            Self::PhpWorker {
+                pool,
+                sendfile: Some(sendfile),
+            } => Ok(Box::pin(sendfile.serve(pool, request, connection, body_read_timeout)).await),
             // Boxed: these two futures are several times the size of the PHP
             // worker's, and every request's future is as large as the largest
             // branch, so leaving them inline makes each PHP or static request

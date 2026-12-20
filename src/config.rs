@@ -40,6 +40,7 @@ use crate::router::{
     Handler, HostRouter, LocationRouter, RouterBuildError, VirtualHost, normalize_location,
     valid_hostname,
 };
+use crate::sendfile::Sendfile;
 use crate::static_files::StaticIo;
 use crate::tls::{
     CertificateSource, DEFAULT_HANDSHAKE_TIMEOUT, MAX_HANDSHAKE_TIMEOUT, TlsListener, TlsName,
@@ -240,6 +241,10 @@ struct RawTls {
     handshake_timeout: Option<u64>,
     #[serde(default = "default_tls_http2")]
     http2: bool,
+    /// HTTP/3 over QUIC on the same address, UDP (doc/HTTP3.md). Off until
+    /// it has had the fuzzing and soak time HTTP/2 had.
+    #[serde(default)]
+    http3: bool,
     #[serde(default)]
     redirect_cleartext: bool,
     min_version: Option<String>,
@@ -272,18 +277,21 @@ struct RawCertificate {
 
 /// The thread count used when `server.threads` is not set.
 ///
-/// Without PHP workers, one thread per CPU. PHP workers are processes that
-/// need CPUs of their own, and server threads beyond what is left over only
-/// wake each other up: on 4 CPUs with 4 workers, 2 threads served 8 to 15%
-/// more worker requests per second than 4 and used less CPU per request
-/// (doc/BENCHMARKS.md, 2026-12-13). At least 2 remain, so one busy
+/// Without PHP processes on this machine, one thread per CPU. PHP workers,
+/// and the processes behind FastCGI servers reached over loopback or a Unix
+/// domain socket, need CPUs of their own, and server threads beyond what is
+/// left over only wake each other up: on 4 CPUs with 4 workers, 2 threads
+/// served 8 to 15% more worker requests per second than 4 and used less CPU
+/// per request (doc/BENCHMARKS.md, 2026-12-13); with 4 local `php-cgi`
+/// processes, 2 threads served 8 to 13% more FastCGI requests per second at
+/// 4 and 16 connections (2026-12-19). At least 2 remain, so one busy
 /// connection never holds up the rest, unless the machine has a single CPU.
-pub const fn default_runtime_threads(cpus: usize, php_workers: usize) -> usize {
+pub const fn default_runtime_threads(cpus: usize, php_processes: usize) -> usize {
     let cpus = if cpus == 0 { 1 } else { cpus };
-    if php_workers == 0 {
+    if php_processes == 0 {
         return cpus;
     }
-    let left = cpus.saturating_sub(php_workers);
+    let left = cpus.saturating_sub(php_processes);
     let floor = if cpus < 2 { cpus } else { 2 };
     if left < floor { floor } else { left }
 }
@@ -296,6 +304,10 @@ const MAX_THREADS: usize = 1024;
 /// response that fits in one, and at most 4 GiB.
 const MIN_PHP_MAX_RESPONSE_SIZE: u64 = crate::php_protocol::MAX_FRAME_LEN as u64;
 const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// A PHP CLI worker at rest is already tens of MiB; below this a limit would
+/// replace every worker after every request.
+const MIN_WORKER_MEMORY: u64 = 16 * 1024 * 1024;
+const MAX_WORKER_MEMORY: u64 = 1024 * 1024 * 1024 * 1024;
 
 const fn default_tls_http2() -> bool {
     true
@@ -348,6 +360,7 @@ struct RawLocation {
     precompressed: Option<Vec<String>>,
     compress: Option<Vec<String>>,
     compress_min_length: Option<u64>,
+    compress_cache: Option<u64>,
     php: Option<RawPhpWorker>,
     proxy: Option<RawProxy>,
     fastcgi: Option<RawFastCgi>,
@@ -420,6 +433,15 @@ struct RawPhpWorker {
     startup_timeout: Option<u64>,
     max_requests: Option<u64>,
     max_worker_age: Option<u64>,
+    /// Resident memory, in bytes, past which a worker is replaced after the
+    /// request that took it there. Linux and Windows only.
+    max_worker_memory: Option<u64>,
+    /// Seconds a worker that has served a request may stay idle before it is
+    /// replaced.
+    max_idle_time: Option<u64>,
+    /// Directory an `X-Sendfile` response header may name a file beneath.
+    /// Absent: the header is passed through untouched, as before.
+    sendfile_root: Option<PathBuf>,
     /// Extra environment for the worker process. The server never interprets
     /// these; they let a worker script be told where its application lives
     /// without the server needing to know what kind of application it is.
@@ -727,8 +749,9 @@ impl RuntimeConfig {
     }
 
     /// How many threads the server runs on: `server.threads` when set,
-    /// otherwise [`default_runtime_threads`] for this machine's CPUs and this
-    /// configuration's PHP workers.
+    /// otherwise [`default_runtime_threads`] for this machine's CPUs, this
+    /// configuration's PHP workers and the processes of its local FastCGI
+    /// servers.
     ///
     /// Decided once at startup. A reload may change the number of PHP
     /// workers but not the threads; `server.threads` itself is part of the
@@ -736,8 +759,13 @@ impl RuntimeConfig {
     pub fn runtime_threads(&self) -> usize {
         self.threads.unwrap_or_else(|| {
             let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-            let php_workers = self.php_pools.iter().map(|pool| pool.worker_count()).sum();
-            default_runtime_threads(cpus, php_workers)
+            let php_workers: usize = self.php_pools.iter().map(|pool| pool.worker_count()).sum();
+            let fastcgi: usize = self
+                .fastcgi_backends
+                .iter()
+                .map(|backend| backend.local_processes())
+                .sum();
+            default_runtime_threads(cpus, php_workers + fastcgi)
         })
     }
 
@@ -891,6 +919,9 @@ where
         Invocation::Validate(_) => Err(ConfigError::Arguments(
             "--validate is not a server invocation".to_owned(),
         )),
+        Invocation::Version | Invocation::Help => Err(ConfigError::Arguments(
+            "--version and --help are not server invocations".to_owned(),
+        )),
     }
 }
 
@@ -906,16 +937,53 @@ pub enum Invocation {
         selection: ConfigSelection,
         command: crate::control::Command,
     },
+    /// Print the version and build, and exit.
+    Version,
+    /// Print the usage, and exit.
+    Help,
 }
 
-const USAGE: &str = "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate]";
+const USAGE: &str =
+    "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate] | --version | --help";
+
+/// What `--help` prints: the usage, then one line per option.
+pub const HELP: &str =
+    "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate] | --version | --help
+
+  --config PATH      the configuration file; without it, the built-in configuration
+  --validate         compile the configuration, print what it would serve, start nothing
+  --control COMMAND  send ping, status, stop, reload or reload-certificates to the
+                     running server the configuration names
+  --version, -V      print the version and build
+  --help, -h         print this
+
+--config may come before or after the other option.";
 
 pub fn parse_invocation<I, S>(arguments: I) -> Result<Invocation, ConfigError>
 where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
 {
-    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    let mut arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    match arguments.as_slice() {
+        [flag] if flag == "--version" || flag == "-V" => return Ok(Invocation::Version),
+        [flag] if flag == "--help" || flag == "-h" => return Ok(Invocation::Help),
+        _ => {}
+    }
+    // `--config PATH` may come first or last: `--validate --config x` reads
+    // as naturally as `--config x --validate`. Anywhere else it is an error
+    // below, as any unknown arrangement is.
+    if let [.., flag, path] = arguments.as_slice()
+        && flag == "--config"
+        && arguments.len() > 2
+        && arguments[0] != "--config"
+        && arguments[arguments.len() - 3] != "--control"
+    {
+        let path = path.clone();
+        arguments.truncate(arguments.len() - 2);
+        arguments.insert(0, path);
+        arguments.insert(0, OsString::from("--config"));
+    }
     // The control endpoint's name lives in the configuration, so a client
     // invocation reads the same file the server was started with.
     let (selection, rest) = match arguments.as_slice() {
@@ -1029,6 +1097,7 @@ fn builtin_raw_config() -> RawConfig {
                     precompressed: None,
                     compress: None,
                     compress_min_length: None,
+                    compress_cache: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -1043,6 +1112,7 @@ fn builtin_raw_config() -> RawConfig {
                     precompressed: None,
                     compress: None,
                     compress_min_length: None,
+                    compress_cache: None,
                     php: None,
                     proxy: None,
                     fastcgi: None,
@@ -1182,6 +1252,8 @@ struct ValidatedLocation {
     path: String,
     handler: ValidatedHandler,
     compression: Option<Compression>,
+    /// `compress_cache` in bytes, for a static location that compresses.
+    compress_cache: u64,
     headers: Option<crate::handler::LocationHeaders>,
 }
 
@@ -1201,11 +1273,14 @@ enum ValidatedHandler {
         startup_timeout: Duration,
         max_requests: Option<u64>,
         max_worker_age: Option<Duration>,
+        max_worker_memory: Option<u64>,
+        max_idle_time: Option<Duration>,
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
         max_request_body: usize,
         prefork: bool,
+        sendfile_root: Option<PathBuf>,
     },
     Proxy {
         /// `(host, port, authority)` of each upstream, in configuration order.
@@ -1489,6 +1564,12 @@ pub(crate) fn validate_raw(
                 location.compress.as_deref(),
                 location.compress_min_length,
             )?;
+            let compress_cache = validate_compress_cache(
+                &context,
+                &location.handler,
+                compression.is_some(),
+                location.compress_cache,
+            )?;
             let handler = match location.handler.as_str() {
                 "redirect" => {
                     for (key, present) in [
@@ -1669,6 +1750,32 @@ pub(crate) fn validate_raw(
                             "{context}.php.max_worker_age must be at least 1 second when configured"
                         )));
                     }
+                    if let Some(bytes) = php.max_worker_memory {
+                        if !cfg!(any(target_os = "linux", windows)) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory is supported only on Linux and Windows"
+                            )));
+                        }
+                        if !(MIN_WORKER_MEMORY..=MAX_WORKER_MEMORY).contains(&bytes) {
+                            return Err(ConfigError::Validation(format!(
+                                "{context}.php.max_worker_memory must be between {MIN_WORKER_MEMORY} and {MAX_WORKER_MEMORY} bytes"
+                            )));
+                        }
+                    }
+                    if php.max_idle_time == Some(0) {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.max_idle_time must be at least 1 second when configured"
+                        )));
+                    }
+                    if php
+                        .sendfile_root
+                        .as_ref()
+                        .is_some_and(|root| root.as_os_str().is_empty())
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.sendfile_root must not be empty"
+                        )));
+                    }
                     for name in php.env.keys() {
                         if name.is_empty() {
                             return Err(ConfigError::Validation(format!(
@@ -1763,11 +1870,16 @@ pub(crate) fn validate_raw(
                         startup_timeout,
                         max_requests: php.max_requests,
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
+                        max_worker_memory: php.max_worker_memory,
+                        max_idle_time: php.max_idle_time.map(Duration::from_secs),
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
                         max_request_body,
                         prefork: php.prefork,
+                        sendfile_root: php
+                            .sendfile_root
+                            .map(|root| resolve_path(base_directory, root)),
                     }
                 }
                 "proxy" => {
@@ -1831,6 +1943,7 @@ pub(crate) fn validate_raw(
                 path,
                 handler,
                 compression,
+                compress_cache,
                 headers,
             });
         }
@@ -2103,6 +2216,7 @@ fn validate_tls(tls: RawTls, base_directory: &Path) -> Result<TlsSource, ConfigE
         listen,
         handshake_timeout,
         http2: tls.http2,
+        http3: tls.http3,
         options: crate::tls::TlsOptions {
             min_version,
             session_cache,
@@ -2546,12 +2660,32 @@ pub(crate) fn compile_validated_from(
                     startup_timeout,
                     max_requests,
                     max_worker_age,
+                    max_worker_memory,
+                    max_idle_time,
                     env,
                     respond_before_cleanup,
                     max_response_size,
                     max_request_body,
                     prefork,
+                    sendfile_root,
                 } => {
+                    // Outside the pool's fingerprint: it changes what the
+                    // handler does with a response, not the workers, so a
+                    // reload may change it without replacing the pool.
+                    let sendfile = sendfile_root
+                        .map(|configured| {
+                            canonical_directory(
+                                &configured,
+                                &format!(
+                                    "hosts[{host_index}] ({:?}).locations[{location_index}].php.sendfile_root",
+                                    host.name
+                                ),
+                            )
+                            .map(|root| {
+                                Arc::new(Sendfile::new(root, configured, Arc::clone(&host.access)))
+                            })
+                        })
+                        .transpose()?;
                     let executable = canonical_file(
                         &executable,
                         &format!(
@@ -2572,7 +2706,7 @@ pub(crate) fn compile_validated_from(
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2604,11 +2738,13 @@ pub(crate) fn compile_validated_from(
                             startup_timeout,
                             max_requests,
                             max_worker_age,
+                            max_worker_memory,
+                            max_idle_time,
                             body_budget: Arc::clone(&body_budget),
                         })),
                     };
                     php_pools.push(Arc::clone(&pool));
-                    Handler::php_worker(pool)
+                    Handler::php_worker_with_sendfile(pool, sendfile)
                 }
                 ValidatedHandler::Proxy {
                     endpoints,
@@ -2694,7 +2830,9 @@ pub(crate) fn compile_validated_from(
                 }
             };
             let handler = match location.compression {
-                Some(compression) => Handler::compressed(handler, compression),
+                Some(compression) => {
+                    Handler::compressed_with_cache(handler, compression, location.compress_cache)
+                }
                 None => handler,
             };
             let handler = match location.headers {
@@ -2909,8 +3047,8 @@ fn fingerprint_tls(source: &TlsSource) -> String {
         .collect::<Vec<_>>()
         .join("|");
     format!(
-        "{}|{:?}|{}|{:?}|{certificates}",
-        source.listen, source.handshake_timeout, source.http2, source.options
+        "{}|{:?}|{}|{}|{:?}|{certificates}",
+        source.listen, source.handshake_timeout, source.http2, source.http3, source.options
     )
 }
 
@@ -3207,6 +3345,41 @@ fn validate_compress(
     .ok_or_else(|| ConfigError::Validation(format!("{context}.compress lists an encoding twice")))
 }
 
+/// `compress_cache`: bytes of compressed copies a static location with
+/// `compress` keeps (doc/COMPRESSION.md, "Cache"). Absent: the default there;
+/// 0: none. Refused without `compress` and on any other handler.
+fn validate_compress_cache(
+    context: &str,
+    handler: &str,
+    compresses: bool,
+    value: Option<u64>,
+) -> Result<u64, ConfigError> {
+    let Some(value) = value else {
+        return Ok(if compresses && handler == "static" {
+            compression::DEFAULT_CACHE_BYTES
+        } else {
+            0
+        });
+    };
+    if !compresses {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache needs {context}.compress"
+        )));
+    }
+    if handler != "static" {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache is only for handler \"static\": other responses are not files with a version to key on"
+        )));
+    }
+    if value > compression::MAX_CACHE_BYTES {
+        return Err(ConfigError::Validation(format!(
+            "{context}.compress_cache must be at most {} bytes",
+            compression::MAX_CACHE_BYTES
+        )));
+    }
+    Ok(value)
+}
+
 /// `precompressed = ["br", "zstd", "gzip"]`: the sidecar suffixes a static
 /// location may serve, in the server's order of preference.
 fn validate_precompressed(context: &str, values: &[String]) -> Result<Precompressed, ConfigError> {
@@ -3461,6 +3634,34 @@ mod tests {
         assert!(parse_arguments(["--config", "custom.toml", "--validate"]).is_err());
         assert!(parse_invocation(["--validate", "extra"]).is_err());
         assert!(parse_invocation(["--validate", "--control", "stop"]).is_err());
+    }
+
+    #[test]
+    fn takes_config_after_the_other_option_and_answers_version_and_help() {
+        assert_eq!(
+            parse_invocation(["--validate", "--config", "custom.toml"]).unwrap(),
+            Invocation::Validate(ConfigSelection::File(PathBuf::from("custom.toml")))
+        );
+        assert_eq!(
+            parse_invocation(["--control", "reload", "--config", "custom.toml"]).unwrap(),
+            Invocation::Control {
+                selection: ConfigSelection::File(PathBuf::from("custom.toml")),
+                command: crate::control::Command::Reload,
+            }
+        );
+        // Twice, or with nothing to read, is still an error.
+        assert!(parse_invocation(["--config", "a.toml", "--config", "b.toml"]).is_err());
+        assert!(parse_invocation(["--validate", "--config"]).is_err());
+        assert!(parse_invocation(["--validate", "--config", "a.toml", "extra"]).is_err());
+        for flag in ["--version", "-V"] {
+            assert_eq!(parse_invocation([flag]).unwrap(), Invocation::Version);
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(parse_invocation([flag]).unwrap(), Invocation::Help);
+        }
+        assert!(parse_invocation(["--version", "--config", "a.toml"]).is_err());
+        assert!(parse_arguments(["--version"]).is_err());
+        assert!(HELP.starts_with(USAGE), "--help opens with the usage line");
     }
 
     #[test]
@@ -4179,6 +4380,60 @@ listen = \"127.0.0.1:8080\"{hosts}"
         assert!(matches!(
             compile_str(not_found, Path::new("unused")),
             Err(ConfigError::Validation(message)) if message.contains("compress is not valid for handler \"not_found\"")
+        ));
+    }
+
+    #[test]
+    fn compress_cache_defaults_on_for_static_compression_and_is_bounded() {
+        let current = env::current_dir().unwrap();
+        let with = |extra: &str| {
+            minimal(&current).replace(
+                "handler = \"static\"",
+                &format!("handler = \"static\"\n{extra}"),
+            )
+        };
+        let cached = |source: &str| {
+            let runtime = compile_str(source, Path::new("unused")).unwrap();
+            let router = runtime.router_arc();
+            match router.route(&localhost(), "/").unwrap() {
+                Handler::Compressed { cache, inner, .. } => {
+                    let versioned = matches!(
+                        **inner,
+                        Handler::Static {
+                            versioned: true,
+                            ..
+                        }
+                    );
+                    assert_eq!(cache.is_some(), versioned, "{source}");
+                    cache.is_some()
+                }
+                other => panic!("not compressed: {:?}", other.kind()),
+            }
+        };
+        assert!(cached(&with("compress = [\"gzip\"]")), "on by default");
+        assert!(cached(&with(
+            "compress = [\"gzip\"]\ncompress_cache = 1024"
+        )));
+        assert!(!cached(&with("compress = [\"gzip\"]\ncompress_cache = 0")));
+        for (extra, error) in [
+            ("compress_cache = 1024", "compress_cache needs"),
+            (
+                "compress = [\"gzip\"]\ncompress_cache = 1073741825",
+                "compress_cache must be at most 1073741824 bytes",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    compile_str(&with(extra), Path::new("unused")),
+                    Err(ConfigError::Validation(ref message)) if message.contains(error)
+                ),
+                "{extra}"
+            );
+        }
+        let proxy = "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"proxy\"\ncompress = [\"gzip\"]\ncompress_cache = 1024\n[hosts.locations.proxy]\nupstream = \"http://127.0.0.1:9\"\n";
+        assert!(matches!(
+            compile_str(proxy, Path::new("unused")),
+            Err(ConfigError::Validation(message)) if message.contains("compress_cache is only for handler \"static\"")
         ));
     }
 

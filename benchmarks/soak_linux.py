@@ -34,7 +34,17 @@ are all exercised. Requests in flight on the killed origin may fail; the
 proxy client's non-200 responses and errors are counted apart, per cycle,
 together with whether that cycle killed the origin.
 
-  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full] [--proxy]
+With `--http3` the TLS listener also serves HTTP/3 (`server.tls.http3`) and a
+client (4 connections) runs on it over QUIC; `--oha` must then name an oha
+built with `--features http3`.
+
+With `--stream` two more PHP pools take the paths the worker protocol's
+shared memory serves: `/stream` (2 workers, 4 connections) sends 1 MiB in 16
+pieces of 64 KiB through the stream ring, and `/echo` (2 workers, 4
+connections) takes a 256 KiB POST and sends it back, a body over the inline
+limit each way.
+
+  benchmarks/soak_linux.py --minutes 60 [--cycle 60] [--php PATH] [--bin HAMSTER] [--full] [--proxy] [--http3] [--stream]
 
 Build release first. Ports 8080, 8443 and 9090 must be free. Prints one JSON
 line per cycle and a summary line.
@@ -209,10 +219,27 @@ def proxy_counters():
     return counters
 
 
-def config(directory, cert, key, php, full=None, proxy=False):
+def stream_locations(php):
+    """The `--stream` pools: the stream ring and large bodies both ways."""
+    return "".join(f"""
+[[hosts.locations]]
+path = "{path}"
+handler = "php_worker"
+
+[hosts.locations.php]
+executable = "{php}"
+script = "{REPO}/fixtures/php-worker/worker.php"
+workers = 2
+queue_capacity = 64
+""" for path in ("/stream", "/echo"))
+
+
+def config(directory, cert, key, php, full=None, proxy=False, http3=False, stream=False):
     server_extra, locations_extra, static_extra = full or ("", "", "")
     if proxy:
         locations_extra += proxy_location()
+    if stream:
+        locations_extra += stream_locations(php)
     prefork = "prefork = true\n" if full else ""
     text = f"""[server]
 listen = "127.0.0.1:8080"
@@ -223,6 +250,7 @@ listen = "127.0.0.1:9090"
 [server.tls]
 listen = "127.0.0.1:8443"
 http2 = true
+http3 = {"true" if http3 else "false"}
 
 [[server.tls.certificates]]
 cert = "{cert}"
@@ -266,15 +294,20 @@ def content_encodings():
     return answers
 
 
-def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=None):
+def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=None,
+        http3=False, body_file=None):
     command = [binary, "--no-tui", "--output-format", "json", "-z", f"{seconds}s",
                "-c", str(connections)]
+    if body_file:
+        command += ["-m", "POST", "-D", body_file]
     if encoding:
         command += ["-H", f"Accept-Encoding: {encoding}"]
     if url.startswith("https"):
         command.append("--insecure")
     if streams:
         command += ["--http2", "-p", str(streams)]
+    if http3:
+        command += ["--http-version", "3"]
     if not keepalive:
         command.append("--disable-keepalive")
     if url.startswith("http://"):
@@ -283,14 +316,16 @@ def oha(binary, url, seconds, connections, streams=0, keepalive=True, encoding=N
     return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
 
-def summarize(process):
+def summarize(process, success="200"):
+    """One client's cycle; `non_200` counts answers other than `success`
+    (201 for `/echo`, which answers a POST with 201 Created)."""
     out, _ = process.communicate()
     result = json.loads(out)
     codes = result.get("statusCodeDistribution", {})
     errors = dict(result.get("errorDistribution", {}))
     return dict(requests=sum(codes.values()), rps=round(result["summary"]["requestsPerSec"]),
                 p99_ms=round(result["latencyPercentiles"]["p99"] * 1e3, 2),
-                non_200=sum(n for code, n in codes.items() if code != "200"),
+                non_200=sum(n for code, n in codes.items() if code != success),
                 # oha abandons the requests still in flight when `-z` ends;
                 # those are the client's, not failures.
                 cut_at_deadline=errors.pop("aborted due to deadline", 0),
@@ -339,6 +374,10 @@ def main():
                         help="add a proxy location over two Hamster origins with a health "
                              "check, and kill and restart one origin now and then")
     parser.add_argument("--origin-restart-every", type=int, default=3)
+    parser.add_argument("--stream", action="store_true",
+                        help="add the stream ring and 256 KiB echo pools and clients")
+    parser.add_argument("--http3", action="store_true",
+                        help="serve HTTP/3 on the TLS listener and add an HTTP/3 client")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as directory:
@@ -353,7 +392,11 @@ def main():
             origin_root = origin_site(directory)
             for port in ORIGIN_PORTS:
                 origins[port] = start_origin(directory, args.bin, origin_root, port)
-        path = config(directory, cert, key, os.path.realpath(args.php), full, args.proxy)
+        path = config(directory, cert, key, os.path.realpath(args.php), full, args.proxy,
+                      args.http3, args.stream)
+        echo_body = os.path.join(directory, "echo.body")
+        with open(echo_body, "wb") as handle:
+            handle.write(b"0123456789abcdef" * (256 * 1024 // 16))
         log = open(os.path.join(directory, "server.log"), "w")
         server = subprocess.Popen([args.bin, "--config", path], stdout=log, stderr=log)
         totals = dict(cycles=0, requests=0, non_200=0, errors=0, reloads=0)
@@ -382,8 +425,17 @@ def main():
                     "h2_static": oha(args.oha, "https://localhost:8443/", args.cycle, 2, 8),
                     "worker": oha(args.oha, "http://127.0.0.1:8080/hello", args.cycle, 8),
                 }
+                if args.http3:
+                    clients["h3_static"] = oha(args.oha, "https://localhost:8443/", args.cycle,
+                                               4, http3=True)
                 if args.full:
                     clients["fpm"] = oha(args.oha, "http://127.0.0.1:8080/fpm/", args.cycle, 4)
+                if args.stream:
+                    clients["stream"] = oha(
+                        args.oha, "http://127.0.0.1:8080/stream?chunks=16&bytes=65536",
+                        args.cycle, 4)
+                    clients["echo"] = oha(args.oha, "http://127.0.0.1:8080/echo", args.cycle, 4,
+                                          body_file=echo_body)
                 kill_origin = args.proxy and cycle % args.origin_restart_every == 0
                 if args.proxy:
                     clients["proxy"] = oha(args.oha, "http://127.0.0.1:8080/app/index.html",
@@ -398,7 +450,8 @@ def main():
                     time.sleep(min(5, args.cycle / 4))
                     origins[ORIGIN_PORTS[1]] = start_origin(directory, args.bin, origin_root,
                                                             ORIGIN_PORTS[1])
-                results = {name: summarize(process) for name, process in clients.items()}
+                results = {name: summarize(process, "201" if name == "echo" else "200")
+                           for name, process in clients.items()}
                 proxy_result = results.pop("proxy", None)
                 if server.poll() is not None:
                     raise SystemExit(f"server exited with {server.returncode} in cycle {cycle}")

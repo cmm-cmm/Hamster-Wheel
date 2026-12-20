@@ -323,3 +323,203 @@ Proxy counters at cycle 43: `failovers_total` 112, `connect_failures_total` 112,
 - **Containment:** when the soak driver was terminated externally at minute 43,
   Windows's kill-on-close Job Object reclaimed all four PHP worker processes
   immediately with zero orphan processes left running.
+
+# Soak run, Linux, HTTP/3 with the 2026-12-19 changes together (2026-12-19)
+
+The first run with HTTP/3 under load, on one tree holding the three changes
+of that day that touch the request path: FastCGI parameters without copies
+(#56), the compressed-copy cache (#58) and HTTP/3 (#59), merged locally for
+this run only. Raw data:
+[`soak_linux_http3_20261219.jsonl`](../benchmarks/results/soak_linux_http3_20261219.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 20 --cycle 60 --full --http3 --oha oha-1.17.0-http3`
+
+- **Binary:** release build of `claude/http3` (d65f47a) merged with
+  `claude/compress-cache` (58c56b2) and `claude/fastcgi-params-threads`
+  (b136793); the one conflict, in `src/fastcgi.rs`, was a function signature.
+- **Host:** 4 vCPU Xeon 2.10 GHz, kernel 6.18. oha 1.17.0 built with
+  `--features http3`, for every client.
+- **Configuration:** the `--full` stack (rotating server and access logs,
+  request ids, a compressed 16 KiB page with `compress_cache` at its default
+  8 MiB, PHP worker pool with `prefork`, PHP-FPM over a Unix socket) plus
+  `server.tls.http3 = true`.
+- **Six clients per cycle:** the five `--full` ones and `h3_static`
+  (4 HTTP/3 connections to `/`). SIGUSR1 and SIGHUP every fifth cycle.
+- Part of the run shared the CPUs with a fuzzer and two builds, which is why
+  rates vary by about a factor of two between cycles.
+
+## Result
+
+FACT: 20 cycles, **29,679,961 requests, 0 non-200 responses, 0 client
+errors**, 4 configuration and 4 certificate reloads, `/ready` 200 after every
+cycle, exit code 0 on SIGTERM.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 11,574,761 | 5,483 / 12,652 |
+| h1_churn | 3,552,146 | 1,710 / 3,767 |
+| h2_static | 8,548,695 | 4,104 / 9,492 |
+| worker (4 prefork workers) | 2,538,640 | 1,237 / 2,738 |
+| h3_static | 1,980,712 | 1,005 / 2,106 |
+| fpm | 1,485,007 | 721 / 1,588 |
+
+- **Server RSS** after each cycle (KiB): 16,976, 17,336, 17,448, 17,544,
+  17,672, 18,232 (x4), 18,308, 19,016 (x4), 19,076, 19,244, 19,280 (x3),
+  19,292. It rose by 2.3 MiB, mostly in the first eleven minutes, and by
+  0.3 MiB over the last nine.
+- **Descriptors** 29-32, **threads** 8, **worker processes** 5 (four workers
+  and the prefork parent) in every sample.
+- **Logs:** 63 server log lines: 33 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline, as in earlier runs), 8 reload,
+  10 certificate and 4 worker lines. None about HTTP/3.
+
+INFERENCE: twenty minutes is long enough to show that HTTP/3 and the
+compressed-copy cache do not fail under steady mixed load, and short of what
+a slow leak needs. The rise flattening after minute 11 fits caches and
+allocator arenas filling (the compressed-copy cache holds one 16 KiB page in
+three codings). A 60-minute run, like the earlier ones, is still to do.
+
+# Overload, Linux (2026-12-20)
+
+`benchmarks/overload_linux.py --seconds 10` drives one server past each of
+its limits for ten seconds and checks how it fails: only the success status
+and the limit's own answer, no client errors but requests oha cuts at its
+deadline, 2,000 ordinary requests all served right after, and the process's
+RSS, descriptors, threads and workers before and after. A fresh server per
+phase, 4 vCPU host.
+
+| Phase | Limit | Load | Answers | Client errors | Recovery | RSS before → after (KiB) |
+|---|---|---|---|---|---:|---|
+| `php_queue` | 2 workers, `queue_capacity = 8`, 50 ms in PHP | 64 connections | 394 × 200, 1,449,362 × 503 (p99 1.3 ms) | none | 0.08 s | 9,660 → 10,948 |
+| `body_budget` | `max_body_memory = 4 MiB` | 32 connections posting 1 MiB | 146 × 201, 40,569 × 503 | none | 0.11 s | 9,352 → 34,976 |
+| `connections` | `max_connections = 64` | 512 clients, a new connection per request | 505,748 × 200 (p99 7.4 ms) | none | 0.05 s | 9,288 → 13,972 |
+| `slow_php` | `request_timeout = 1`, 2 workers, 3 s in PHP | 8 connections | 18 × 504, 1,245 × 503 | none | 0.38 s | 9,584 → 9,996 |
+
+Descriptors and threads were the same before and after in every phase, and
+every pool had its workers back.
+
+## Finding, fixed: a body refusal did not say it closed the connection
+
+The first run's `body_budget` phase had 16,271 client errors ("connection
+closed before message completed") besides its 503s. A PHP worker request
+refused before its body was read (the budget, a declared size over the
+limit, a body timeout or an invalid body) cannot leave another request on
+the connection, and Hyper closes it after the response, but the 503 did not
+carry `Connection: close`. oha, like any client that pools connections, sent
+its next request into the closing connection. The refusal now says
+`Connection: close` (`body_admission_response` in `src/php_worker.rs`,
+asserted in `the_body_budget_caps_concurrent_bodies_and_releases_every_one`),
+and the same phase had no client errors.
+
+- FACT: RSS after `body_budget` stayed higher than before (35 MiB against
+  9 MiB). Five rounds of eight seconds of the same load on one server ended
+  at 40.6, 45.7, 42.7, 43.2 and 45.5 MiB: it levels off rather than grows.
+- INFERENCE: the allocator keeping the freed 1 MiB bodies and responses
+  (up to 4 MiB admitted, four 1 MiB echoes, socket buffers) for reuse.
+- Two first expectations were wrong and were changed, not the server: with
+  keep-alive, the 64 admitted connections keep their slots for the whole
+  run and the other 448 wait in the backlog throughout (which is what the
+  limit is for), so the phase opens a new connection per request; and a
+  pool whose workers are all being replaced after a timeout answers 503 at
+  once instead of queueing, so `slow_php` accepts 503 and requires at least
+  one 504.
+
+# Soak run, Linux, stream ring and large bodies (2026-12-20)
+
+`benchmarks/soak_linux.py --minutes 30 --cycle 60 --full --stream`, on the
+tree of `claude/stability-checks` (dev after #71, plus the body-refusal fix
+above). `--stream` is new: two more PHP pools, `/stream` (2 workers, 4
+connections, 1 MiB in 16 pieces of 64 KiB through the stream ring of #68 and
+#69) and `/echo` (2 workers, 4 connections, a 256 KiB POST sent back, over
+the inline limit each way), next to the `--full` clients of 2026-12-13
+(compressed static over HTTP/1.1, connection churn, HTTP/2, the `/hello`
+pool with prefork and `max_requests`, PHP-FPM over a Unix socket), with a
+configuration and certificate reload every five cycles. 4 vCPU host; the
+`worker_ring` fuzz target ran beside it for the first twenty minutes. Raw
+rows: `benchmarks/results/soak_stream_20261220.jsonl`.
+
+The run was stopped by the session's 30-minute limit on background
+commands a few seconds before the script's own end, so the 29 cycle lines
+are recorded and the summary line (exit code, server log) is not.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 13,808,249 | 5,921 / 10,471 |
+| h1_churn | 4,490,849 | 1,959 / 3,341 |
+| h2_static | 9,964,097 | 4,284 / 7,602 |
+| worker (4 prefork workers) | 2,993,681 | 1,286 / 2,262 |
+| fpm | 1,773,565 | 760 / 1,337 |
+| stream (1 MiB through the ring) | 1,345,131 | 580 / 1,023 |
+| echo (256 KiB each way) | 848,848 | 375 / 626 |
+
+- FACT: 29 cycles, **35,224,420 requests, 0 unexpected statuses, 0 client
+  errors**, 5 configuration and 5 certificate reloads, `/ready` 200 after
+  every cycle.
+- FACT: server RSS after each cycle 28,852 KiB at the first, 29,928 KiB at
+  the last; it rose by 0.8 MiB in the first fifteen minutes and by 0.3 MiB
+  in the last fifteen. Descriptors 52-55, threads 7-9, worker processes 9
+  (4 `/hello` workers and their prefork parent, 2 + 2 for the new pools) in
+  every sample.
+- INFERENCE: thirty minutes of the stream ring and large bodies under mixed
+  load show no growth beyond what caches and allocator arenas take early,
+  and no failure. The 60-minute run of the same clients follows.
+
+# Soak run, Linux, 60 minutes on dev after #72-#74 (2026-12-20)
+
+The 60-minute run of the 30-minute one above, on `dev` with the day's three
+merges together: the real-application benchmark (#72), one write and no
+`wait4` per PHP request (#73) and the stability checks with the
+body-refusal fix (#74). Raw rows:
+[`soak_stream60_20261220.jsonl`](../benchmarks/results/soak_stream60_20261220.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 60 --cycle 60 --full --stream`, release
+build of `dev` at f49ac29, 4 vCPU Xeon 2.10 GHz, kernel 6.18. Same seven
+clients and the same reload every five cycles as the 30-minute run. Fuzz
+targets ran on the same host for most of the hour, which is why rates vary
+by up to a factor of 2.7 between cycles.
+
+## Result
+
+FACT: 59 cycles, **61,697,416 requests, 0 unexpected statuses, 0 client
+errors**, 11 configuration and certificate reloads, `/ready` 200 after
+every cycle, exit code 0 on SIGTERM, server log rotated into
+`access.jsonl`, `.1` and `.2`.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 24,229,940 | 3,798 / 10,439 |
+| h1_churn | 7,729,613 | 1,238 / 3,333 |
+| h2_static | 17,442,799 | 2,787 / 7,624 |
+| worker (4 prefork workers) | 5,300,536 | 844 / 2,261 |
+| fpm | 3,146,220 | 497 / 1,335 |
+| stream (1 MiB through the ring) | 2,345,787 | 382 / 1,018 |
+| echo (256 KiB each way) | 1,502,521 | 235 / 627 |
+
+- **Server RSS** after cycles 1, 6, 11 ... 56 (KiB): 28,248, 29,000,
+  29,276, 29,368, 29,636, 29,700, 29,908, 30,160, 30,180, 30,196, 30,348,
+  30,384. It rose by 1.4 MiB in the first half hour and by 0.65 MiB in the
+  second.
+- **PHP workers' RSS** together: 217,048 KiB after the first cycle,
+  217,080 KiB after the last.
+- **Descriptors** 51-55, **threads** 8-9, **worker processes** 9 in every
+  sample.
+- **Logs:** 157 server log lines: 103 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline, as in every earlier run), 22 reload,
+  24 certificate and 8 worker lines.
+
+INFERENCE: an hour of mixed load, the stream ring and large bodies leaves no
+error and no growth in descriptors, threads or workers. The main process's
+RSS still rises slowly, by about 0.65 MiB in the second half hour; that is
+small next to the 28 MiB baseline and fits allocator arenas, but an hour
+cannot rule out a leak of a few hundred bytes a minute. A run of several
+hours on a real host would.
+
+## Not covered by this run
+
+- HTTP/3 (`--http3`): its last soak is the 20-minute run of 2026-12-19.
+- Windows: the last Windows soak is 2026-12-14.
+- A real host: this is a 4 vCPU VM shared with fuzzers.

@@ -119,7 +119,26 @@ the pathname after validation, taking HEAD metadata from the pathname, the old
 canonicalize-then-open model, and a string-prefix containment check each fail
 at least one of them.
 
-Performance: see `benchmarks/results/static_containment_20260921.md`.
+Raced on Windows (2026-12-15): `tests/containment_race.rs` races three NTFS
+shapes against eight concurrent clients under both `static_io = "inline"` and
+`"blocking_pool"`: `/flip/secret.txt` (junction retargeted atomically in place
+via `FSCTL_SET_REPARSE_POINT` between an inside directory and an outside
+directory), `/nest/sub/secret.txt` (intermediate junction retargeted atomically
+in place between an inside tree and an outside tree), and `/swap/secret.txt`
+(real directory renamed back and forth against an outside junction). Every
+response must be `200` with the inside bytes, `403`, or `404`, and both
+served and refused outcomes must occur. A 60-second release run per mode
+served 436,986 requests across 22,517 swap rounds inline and 505,561 requests
+across 21,540 swap rounds on the blocking pool (942,547 requests total) with
+zero bytes from outside. Checked against a pathname-model mutant
+(`std::fs::canonicalize(&candidate)` instead of `final_path_of(&file)`): both
+`tests/containment_race.rs` (0.10 s, serving outside bytes on `/flip` and
+`/nest`) and `sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`
+(0.01 s, racing an atomic in-place junction under `lookup_within`) fail
+immediately.
+
+Performance: see `benchmarks/results/static_containment_20260921.md` and
+`doc/BENCHMARKS.md` (Windows `static_io` A/B and saturation sweep, 2026-12-15).
 
 ## Linux
 
@@ -137,6 +156,48 @@ swapped in after validation does not change the served bytes; a prefix sibling
 `public-other` is outside) and `tests/static_files.rs`
 (`unix_links_are_decided_on_where_they_resolve`,
 `unix_special_files_and_file_prefixes_are_not_found_without_blocking`).
+
+Raced on Linux (2026-12-14): `tests/containment_race.rs` swaps names from
+another thread while eight clients request them, under both `static_io`
+modes: a symlink renamed over between a directory inside and one outside, a
+directory replaced by a symlink to the outside one and back, and a file
+replaced by a symlink to an outside file and back. Every response must be
+`200` with the inside bytes, `403` or `404`, and both kinds must occur, so
+the swaps really landed during requests. The default run is two seconds per
+mode; `HAMSTER_RACE_SECONDS=60` in release served 1.98 million requests
+inline and 1.45 million on the blocking pool with no byte from outside.
+Checked against a mutant that takes the opened *name* as the final location
+(the pathname model): all three shapes then serve the outside file within
+the two-second run. `lookup_within`, which FastCGI static files and
+`X-Sendfile` use, has the same race in
+`sendfile::tests::a_name_swapped_under_it_never_serves_outside_the_root`,
+which the same mutant also fails. Hard links are outside this model: a hard
+link inside the root is a name inside the root, and only the operator can
+keep one from pointing at a private file.
+
+### Kept small files
+
+Since 2026-12-20 an inline location on Linux keeps the small files it has
+read whole (`SmallFileCache` in `src/static_files.rs`): a plain GET of at
+most 64 KiB, with no precompressed sidecar to choose from, stores the bytes
+it read through the validated descriptor, with that descriptor's device,
+inode, length and status change time, and the path the request named (a
+directory's `index.html` included). The entry is kept only after the
+containment check, the access rules and the PHP-source rule have passed for
+that object, and only if `stat` of the path still names it at that moment.
+A later GET for the same request path calls `stat` on that path and serves
+the kept bytes only when all four values match; anything else drops the
+entry and takes the full path above. Writing or truncating the file changes
+its change time, and renaming another file or a link over its name changes
+the inode, so a link swapped in to the outside is opened and refused as
+before, and the kept bytes are always those of the object that was
+validated under that name. Not seen: a directory higher up renamed, with the
+same inode reached by the same name through a new link; the client then gets
+the bytes it already got from that URL. The cache belongs to one
+configuration generation (a reload starts empty), holds at most 8 MiB or
+4,096 files per location, and stops adding when full. It saved five of six
+system calls per small GET: CPU per request fell from 18.1 to 12.9 µs at
+C32 (doc/BENCHMARKS.md, 2026-12-20).
 
 ### Which thread runs it
 

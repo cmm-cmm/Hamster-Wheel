@@ -81,6 +81,11 @@ impl Pki {
 
     /// A client that verifies the chain and name against this CA.
     pub(crate) fn client(&self, alpn: &[&[u8]]) -> TlsConnector {
+        TlsConnector::from(Arc::new(self.client_config(alpn)))
+    }
+
+    /// The rustls settings of `client`, for a QUIC client to build on.
+    pub(crate) fn client_config(&self, alpn: &[&[u8]]) -> ClientConfig {
         let mut roots = RootCertStore::empty();
         roots.add(self.ca.clone()).expect("trust test CA");
         let mut config = ClientConfig::builder_with_provider(Arc::new(
@@ -91,7 +96,7 @@ impl Pki {
         .with_root_certificates(roots)
         .with_no_client_auth();
         config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
-        TlsConnector::from(Arc::new(config))
+        config
     }
 }
 
@@ -129,11 +134,22 @@ pub(crate) fn listener_with_http2(
     certificates: Vec<CertificateSource>,
     http2: bool,
 ) -> Arc<TlsListener> {
+    listener_with_protocols(address, handshake_timeout, certificates, http2, false)
+}
+
+pub(crate) fn listener_with_protocols(
+    address: SocketAddr,
+    handshake_timeout: Duration,
+    certificates: Vec<CertificateSource>,
+    http2: bool,
+    http3: bool,
+) -> Arc<TlsListener> {
     Arc::new(
         TlsListener::compile(TlsSource {
             listen: address,
             handshake_timeout,
             http2,
+            http3,
             options: super::TlsOptions::default(),
             certificates,
         })

@@ -411,6 +411,10 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "queue_capacity = 129",
         "max_requests = 0",
         "max_worker_age = 0",
+        "max_idle_time = 0",
+        // Below 16 MiB no PHP worker could stay under it after booting.
+        "max_worker_memory = 16777215",
+        "max_worker_memory = 1099511627777",
         // Below the floor the deadline could expire on Hamster's own protocol
         // I/O rather than on application execution.
         "request_timeout = 0",
@@ -440,6 +444,8 @@ fn validates_php_pool_worker_and_queue_bounds() {
     assert_eq!(pool.queue_capacity(), 32);
     assert_eq!(pool.max_requests(), None);
     assert_eq!(pool.max_worker_age(), None);
+    assert_eq!(pool.max_worker_memory(), None);
+    assert_eq!(pool.max_idle_time(), None);
     // Omitting it must keep the historical five seconds, so making the value
     // configurable does not silently change an existing deployment.
     assert_eq!(
@@ -499,9 +505,55 @@ fn validates_php_pool_worker_and_queue_bounds() {
         Some(std::time::Duration::from_secs(3600))
     );
 
+    let source = not_found_config(&format!("{base}max_idle_time = 300\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert_eq!(
+        runtime.php_worker().unwrap().max_idle_time(),
+        Some(std::time::Duration::from_secs(300))
+    );
+
+    // Resident memory is read from the operating system, which Hamster knows
+    // how to do on Linux and Windows only; elsewhere the key is refused
+    // rather than silently never firing.
+    let source = not_found_config(&format!("{base}max_worker_memory = 268435456\n"));
+    let compiled = config::compile_str(&source, &temporary.path);
+    if cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(
+            compiled.unwrap().php_worker().unwrap().max_worker_memory(),
+            Some(256 * 1024 * 1024)
+        );
+    } else {
+        assert!(matches!(compiled, Err(ConfigError::Validation(_))));
+    }
+
     let source = not_found_config(&format!("{base}workers = 64\n"));
     let runtime = config::compile_str(&source, &temporary.path).unwrap();
     assert_eq!(runtime.php_worker().unwrap().queue_capacity(), 128);
+}
+
+#[test]
+fn sendfile_root_must_be_an_existing_directory() {
+    let temporary = TestDirectory::new();
+    std::fs::write(temporary.path.join("php.exe"), "fixture executable").unwrap();
+    std::fs::write(temporary.path.join("worker.php"), "<?php").unwrap();
+    std::fs::create_dir(temporary.path.join("downloads")).unwrap();
+    let base = "\n[[hosts]]\nname = \"localhost\"\n\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = \"php.exe\"\nscript = \"worker.php\"\n";
+
+    let source = not_found_config(&format!("{base}sendfile_root = \"\"\n"));
+    assert!(matches!(
+        config::compile_str(&source, &temporary.path),
+        Err(ConfigError::Validation(message)) if message.contains("sendfile_root must not be empty")
+    ));
+    for missing in ["missing", "worker.php"] {
+        let source = not_found_config(&format!("{base}sendfile_root = \"{missing}\"\n"));
+        let Err(error) = config::compile_str(&source, &temporary.path) else {
+            panic!("sendfile_root {missing:?} must be refused");
+        };
+        assert!(error.to_string().contains("php.sendfile_root"), "{error}");
+    }
+    // Relative to the configuration file, like every other path.
+    let source = not_found_config(&format!("{base}sendfile_root = \"downloads\"\n"));
+    config::compile_str(&source, &temporary.path).unwrap();
 }
 
 #[test]
@@ -606,14 +658,18 @@ fn compiles_multiple_php_worker_locations_as_distinct_pools() {
     assert_eq!(runtime.php_workers().len(), 2);
     assert_eq!(runtime.php_workers()[0].label(), "localhost/one");
     assert_eq!(runtime.php_workers()[1].label(), "localhost/two");
-    let Handler::PhpWorker { pool: first_route } = runtime
+    let Handler::PhpWorker {
+        pool: first_route, ..
+    } = runtime
         .router()
         .route(&headers("localhost"), "/one/request")
         .unwrap()
     else {
         panic!("/one did not compile to a PHP pool");
     };
-    let Handler::PhpWorker { pool: second_route } = runtime
+    let Handler::PhpWorker {
+        pool: second_route, ..
+    } = runtime
         .router()
         .route(&headers("localhost"), "/two/request")
         .unwrap()
@@ -912,7 +968,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     let both = config::compile_str(
         &tls_config(
             Some("127.0.0.1:8080"),
-            "handshake_timeout = 7\nhttp2 = false",
+            "handshake_timeout = 7\nhttp2 = false\nhttp3 = true",
             &certificates,
         ),
         &directory.path,
@@ -926,6 +982,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
     assert_eq!(tls.address(), "127.0.0.1:8443".parse().unwrap());
     assert_eq!(tls.handshake_timeout(), std::time::Duration::from_secs(7));
     assert!(!tls.http2(), "HTTP/2 can be disabled explicitly");
+    assert!(tls.http3(), "HTTP/3 can be enabled explicitly");
     assert_eq!(tls.certificates().len(), 1);
 
     let only = config::compile_str(&tls_config(None, "", &certificates), &directory.path)
@@ -940,6 +997,7 @@ fn compiles_a_tls_listener_with_or_without_a_cleartext_listener() {
         only.tls().unwrap().http2(),
         "HTTP/2 is enabled by default on TLS listeners"
     );
+    assert!(!only.tls().unwrap().http3(), "HTTP/3 is off by default");
 }
 
 #[test]
@@ -1413,6 +1471,37 @@ fn validates_and_compiles_fastcgi_locations() {
     );
     let backend = &runtime.fastcgi_backends()[0];
     assert_eq!(backend.label(), "localhost/");
+    // A loopback server's processes share this machine's CPUs, so they count
+    // against the default threads as PHP workers do; a remote one does not.
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    assert_eq!(backend.local_processes(), 1);
+    assert_eq!(
+        runtime.runtime_threads(),
+        config::default_runtime_threads(cpus, 1)
+    );
+    let local = config::compile_str(
+        &location("root = \"public\"", &block("concurrency = 4")),
+        &temporary.path,
+    )
+    .unwrap();
+    assert_eq!(local.fastcgi_backends()[0].local_processes(), 4);
+    assert_eq!(
+        local.runtime_threads(),
+        config::default_runtime_threads(cpus, 4)
+    );
+    let remote = config::compile_str(
+        &location(
+            "root = \"public\"",
+            "[hosts.locations.fastcgi]\nservers = [\"192.0.2.10:9000\", \"[::1]:9000\"]\nconcurrency = 4\n",
+        ),
+        &temporary.path,
+    )
+    .unwrap();
+    assert_eq!(remote.fastcgi_backends()[0].local_processes(), 4);
+    assert_eq!(
+        remote.runtime_threads(),
+        config::default_runtime_threads(cpus, 4)
+    );
     assert_eq!(
         backend.servers(),
         [FastCgiAddress::Tcp("127.0.0.1:9000".parse().unwrap())]

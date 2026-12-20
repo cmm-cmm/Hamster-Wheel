@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! request path --resolve--> static file | script + PATH_INFO | front controller
-//! Incoming body --writer task--> FCGI_STDIN  (concurrently with)
+//! RequestBody body --writer task--> FCGI_STDIN  (concurrently with)
 //! FCGI_STDOUT --head parse--> Response --FastCgiBody--> client
 //! ```
 //!
@@ -49,7 +49,7 @@ use std::{
 use bytes::{Buf, Bytes, BytesMut};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Body, Frame, Incoming, SizeHint},
+    body::{Body, Frame, SizeHint},
     header::{self, HeaderName, HeaderValue},
 };
 use tokio::{
@@ -64,6 +64,7 @@ use crate::{
     access::{AccessPolicy, is_php_source},
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
+    request_body::RequestBody,
     response_body::ResponseBody,
     static_files::{self, Lookup, PathError},
     transport::ConnectionInfo,
@@ -161,9 +162,7 @@ struct Counters {
 
 /// A request path's script, as resolution found it, until `until`.
 struct CachedScript {
-    filename: PathBuf,
-    script_name: String,
-    path_info: String,
+    script: Arc<Script>,
     until: std::time::Instant,
 }
 
@@ -238,6 +237,20 @@ impl FastCgiBackend {
         &self.config.servers
     }
 
+    /// Backend processes that may be busy at once on this machine: the
+    /// exchange limit of every server reached over loopback or a Unix domain
+    /// socket. Each busy exchange is a PHP process running a script, which
+    /// needs a CPU of its own just like a PHP worker does. Servers on other
+    /// hosts run elsewhere and count for nothing.
+    pub fn local_processes(&self) -> usize {
+        self.config
+            .servers
+            .iter()
+            .filter(|server| server.is_local())
+            .count()
+            * self.config.concurrency
+    }
+
     pub fn snapshot(&self) -> FastCgiSnapshot {
         let counters = &self.counters;
         FastCgiSnapshot {
@@ -270,17 +283,13 @@ impl FastCgiBackend {
         self.counters
             .resolutions_reused
             .fetch_add(1, Ordering::Relaxed);
-        Some(Target::Script {
-            filename: entry.filename.clone(),
-            script_name: entry.script_name.clone(),
-            path_info: entry.path_info.clone(),
-        })
+        Some(Target::Script(Arc::clone(&entry.script)))
     }
 
     /// Remembers a script resolution. Request paths are chosen by clients and
     /// a front controller turns any of them into a script, so the cache is
     /// bounded: when full it first drops expired entries, then everything.
-    fn remember_script(&self, uri_path: &str, filename: &Path, script_name: &str, path_info: &str) {
+    fn remember_script(&self, uri_path: &str, script: &Arc<Script>) {
         if self.config.resolve_cache.is_zero() {
             return;
         }
@@ -298,9 +307,7 @@ impl FastCgiBackend {
         cache.insert(
             uri_path.into(),
             CachedScript {
-                filename: filename.to_path_buf(),
-                script_name: script_name.to_owned(),
-                path_info: path_info.to_owned(),
+                script: Arc::clone(script),
                 until: now + self.config.resolve_cache,
             },
         );
@@ -441,6 +448,18 @@ pub enum FastCgiAddress {
 impl From<SocketAddr> for FastCgiAddress {
     fn from(address: SocketAddr) -> Self {
         Self::Tcp(address)
+    }
+}
+
+impl FastCgiAddress {
+    /// Whether the server runs on this machine: a loopback address, or a
+    /// Unix domain socket, which only this machine can reach.
+    pub fn is_local(&self) -> bool {
+        match self {
+            Self::Tcp(address) => address.ip().is_loopback(),
+            #[cfg(unix)]
+            Self::Unix(_) => true,
+        }
     }
 }
 
@@ -745,17 +764,27 @@ async fn async_connect(
 
 // ----- Path resolution ------------------------------------------------------
 
+/// A script a request path resolved to, with the CGI variables that depend
+/// only on it already in the form PHP receives them. Shared: the resolution
+/// cache hands the same one to every request for that path.
+#[derive(Debug)]
+pub(crate) struct Script {
+    /// Final location of the script, as opened and contained.
+    pub(crate) filename: PathBuf,
+    /// URI path of the script, from the root.
+    pub(crate) script_name: String,
+    /// Remainder of the request path after the script, or empty.
+    pub(crate) path_info: String,
+    /// `SCRIPT_FILENAME`: `filename` as a program should see it.
+    script_filename: String,
+    /// `PATH_TRANSLATED`, present exactly when `path_info` is not empty.
+    path_translated: Option<String>,
+}
+
 /// What a request path names beneath the document root.
 #[derive(Debug)]
 pub(crate) enum Target {
-    Script {
-        /// Final location of the script, as opened and contained.
-        filename: PathBuf,
-        /// URI path of the script, from the root.
-        script_name: String,
-        /// Remainder of the request path after the script, or empty.
-        path_info: String,
-    },
+    Script(Arc<Script>),
     Static {
         path: PathBuf,
         file: std::fs::File,
@@ -873,11 +902,20 @@ fn script(document_root: &Path, filename: PathBuf, rest: &[Cow<'_, str>]) -> Tar
         path.push_str(segment);
         path
     });
-    Target::Script {
+    let path_translated = (!path_info.is_empty()).then(|| {
+        format!(
+            "{}{}",
+            display_path(document_root),
+            path_info.replace('/', std::path::MAIN_SEPARATOR_STR)
+        )
+    });
+    Target::Script(Arc::new(Script {
+        script_filename: display_path(&filename),
         filename,
         script_name,
         path_info,
-    }
+        path_translated,
+    }))
 }
 
 fn is_php_name(name: &str) -> bool {
@@ -906,11 +944,15 @@ fn display_path(path: &Path) -> String {
 
 // ----- Records --------------------------------------------------------------
 
-fn record(kind: u8, content: &[u8], out: &mut Vec<u8>) {
-    debug_assert!(content.len() <= MAX_CONTENT);
+const RECORD_HEADER: usize = 8;
+
+/// The header of a record of `kind` carrying `length` content bytes, with no
+/// padding.
+fn record_header(kind: u8, length: usize) -> [u8; RECORD_HEADER] {
+    debug_assert!(length <= MAX_CONTENT);
     let [id_high, id_low] = REQUEST_ID.to_be_bytes();
-    let [length_high, length_low] = (content.len() as u16).to_be_bytes();
-    out.extend_from_slice(&[
+    let [length_high, length_low] = (length as u16).to_be_bytes();
+    [
         VERSION,
         kind,
         id_high,
@@ -919,7 +961,11 @@ fn record(kind: u8, content: &[u8], out: &mut Vec<u8>) {
         length_low,
         0,
         0,
-    ]);
+    ]
+}
+
+fn record(kind: u8, content: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(&record_header(kind, content.len()));
     out.extend_from_slice(content);
 }
 
@@ -932,15 +978,20 @@ fn stream(kind: u8, content: &[u8], out: &mut Vec<u8>) {
 }
 
 fn name_value(name: &[u8], value: &[u8], out: &mut Vec<u8>) {
-    for length in [name.len(), value.len()] {
-        if length < 128 {
-            out.push(length as u8);
-        } else {
-            out.extend_from_slice(&((length as u32) | 0x8000_0000).to_be_bytes());
-        }
-    }
+    push_length(name.len(), out);
+    push_length(value.len(), out);
     out.extend_from_slice(name);
     out.extend_from_slice(value);
+}
+
+/// A name-value length: one byte below 128, otherwise four with the top bit
+/// set.
+fn push_length(length: usize, out: &mut Vec<u8>) {
+    if length < 128 {
+        out.push(length as u8);
+    } else {
+        out.extend_from_slice(&((length as u32) | 0x8000_0000).to_be_bytes());
+    }
 }
 
 #[derive(Debug)]
@@ -1061,7 +1112,7 @@ type BackendStream = WriteProgressTimeout<BackendConnection>;
 pub(crate) async fn serve(
     backend: &Arc<FastCgiBackend>,
     access: &AccessPolicy,
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
 ) -> HandlerResponse {
@@ -1090,13 +1141,8 @@ pub(crate) async fn serve(
     let target = match tokio::task::spawn_blocking(move || resolve(&root, &index, &uri_path)).await
     {
         Ok(Ok(target)) => {
-            if let Target::Script {
-                filename,
-                script_name,
-                path_info,
-            } = &target
-            {
-                backend.remember_script(request.uri().path(), filename, script_name, path_info);
+            if let Target::Script(script) = &target {
+                backend.remember_script(request.uri().path(), script);
             }
             target
         }
@@ -1130,7 +1176,7 @@ pub(crate) async fn serve(
 async fn serve_target(
     backend: &Arc<FastCgiBackend>,
     access: &AccessPolicy,
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
     target: Target,
@@ -1163,27 +1209,20 @@ async fn serve_target(
                     length,
                     modified,
                     encoding: None,
+                    inline: false,
+                    version: None,
                 },
             )
         }
-        Target::Script {
-            filename,
-            script_name,
-            path_info,
-        } => {
-            if access.denies_final_path(&backend.config.document_root, &filename) {
+        Target::Script(script) => {
+            if access.denies_final_path(&backend.config.document_root, &script.filename) {
                 return simple_response(StatusCode::NOT_FOUND, "Not Found");
             }
             backend.counters.scripts.fetch_add(1, Ordering::Relaxed);
-            let params = cgi_params(
-                backend,
-                &request,
-                connection,
-                &filename,
-                &script_name,
-                &path_info,
-            );
-            run_script(backend, request, params, body_read_timeout).await
+            let has_body = !request.body().is_end_stream();
+            let preamble = preamble(backend, &request, connection, &script, has_body);
+            drop(script);
+            run_script(backend, request, preamble, has_body, body_read_timeout).await
         }
     }
 }
@@ -1203,20 +1242,80 @@ fn serve_static(
     static_files::opened_response(method, headers, file, false)
 }
 
-/// CGI/1.1 meta-variables (RFC 3875) plus what PHP's CGI SAPI expects.
-fn cgi_params(
+/// Capacity reserved for a preamble: BEGIN_REQUEST and the PARAMS of a
+/// request with a browser's dozen headers fit without growing.
+const PREAMBLE_CAPACITY: usize = 2048;
+
+/// Everything the backend needs before the request body, in the one buffer
+/// that is written with one call: BEGIN_REQUEST, the PARAMS stream and, for a
+/// request without a body, the empty STDIN that ends it.
+///
+/// The parameters are written straight after a placeholder for their record
+/// header, which is filled in once their length is known; a block longer than
+/// one record is split afterwards, which only enormous header sets need.
+fn preamble<B>(
     backend: &FastCgiBackend,
-    request: &Request<Incoming>,
+    request: &Request<B>,
     connection: ConnectionInfo,
-    filename: &Path,
-    script_name: &str,
-    path_info: &str,
+    script: &Script,
+    has_body: bool,
 ) -> Vec<u8> {
+    let mut out = Vec::with_capacity(PREAMBLE_CAPACITY);
+    let [role_high, role_low] = RESPONDER.to_be_bytes();
+    let flags = if backend.config.keep_connections {
+        KEEP_CONN
+    } else {
+        0
+    };
+    record(
+        BEGIN_REQUEST,
+        &[role_high, role_low, flags, 0, 0, 0, 0, 0],
+        &mut out,
+    );
+    let header_at = out.len();
+    out.extend_from_slice(&[0; RECORD_HEADER]);
+    cgi_params(
+        &backend.document_root_param,
+        request,
+        connection,
+        script,
+        &mut out,
+    );
+    let length = out.len() - header_at - RECORD_HEADER;
+    if length <= MAX_CONTENT {
+        out[header_at..header_at + RECORD_HEADER].copy_from_slice(&record_header(PARAMS, length));
+        record(PARAMS, &[], &mut out);
+    } else {
+        let params = out.split_off(header_at + RECORD_HEADER);
+        out.truncate(header_at);
+        stream(PARAMS, &params, &mut out);
+    }
+    if !has_body {
+        record(STDIN, &[], &mut out);
+    }
+    out
+}
+
+/// CGI/1.1 meta-variables (RFC 3875) plus what PHP's CGI SAPI expects,
+/// appended to `out` as FastCGI name-value pairs.
+///
+/// Nothing here allocates for an ordinary request: values are borrowed from
+/// the request, the script and the connection, numbers and addresses are
+/// formatted on the stack, and each `HTTP_*` variable is written as it is
+/// converted. Header values that are not UTF-8 are passed through
+/// `String::from_utf8_lossy`, as they always were.
+pub(crate) fn cgi_params<B>(
+    document_root: &str,
+    request: &Request<B>,
+    connection: ConnectionInfo,
+    script: &Script,
+    out: &mut Vec<u8>,
+) {
     let transport = connection.transport();
     let uri = request.uri();
     let request_uri = uri
         .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
+        .map_or_else(|| uri.path(), |value| value.as_str());
     let host = request
         .headers()
         .get(header::HOST)
@@ -1224,73 +1323,148 @@ fn cgi_params(
         .unwrap_or_default();
     let server_name = host
         .rsplit_once(':')
-        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+        .filter(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit()))
         .map_or(host, |(name, _)| name);
     let protocol = match request.version() {
         hyper::Version::HTTP_10 => "HTTP/1.0",
         hyper::Version::HTTP_2 => "HTTP/2.0",
+        hyper::Version::HTTP_3 => "HTTP/3.0",
         _ => "HTTP/1.1",
     };
     let https = connection.scheme().as_str() == "https";
 
-    let mut out = Vec::with_capacity(2048);
-    let mut add = |name: &str, value: &str| name_value(name.as_bytes(), value.as_bytes(), &mut out);
-    add("GATEWAY_INTERFACE", "CGI/1.1");
-    add("SERVER_SOFTWARE", SERVER_NAME);
-    add("SERVER_PROTOCOL", protocol);
-    add("REQUEST_METHOD", request.method().as_str());
-    add("REQUEST_URI", &request_uri);
-    add("QUERY_STRING", uri.query().unwrap_or_default());
-    add("DOCUMENT_ROOT", &backend.document_root_param);
-    add("SCRIPT_FILENAME", &display_path(filename));
-    add("SCRIPT_NAME", script_name);
-    if !path_info.is_empty() {
-        add("PATH_INFO", path_info);
-        add(
-            "PATH_TRANSLATED",
-            &format!(
-                "{}{}",
-                backend.document_root_param,
-                path_info.replace('/', std::path::MAIN_SEPARATOR_STR)
-            ),
-        );
+    let mut add = |name: &str, value: &[u8]| name_value(name.as_bytes(), value, out);
+    add("GATEWAY_INTERFACE", b"CGI/1.1");
+    add("SERVER_SOFTWARE", SERVER_NAME.as_bytes());
+    add("SERVER_PROTOCOL", protocol.as_bytes());
+    add("REQUEST_METHOD", request.method().as_str().as_bytes());
+    add("REQUEST_URI", request_uri.as_bytes());
+    add("QUERY_STRING", uri.query().unwrap_or_default().as_bytes());
+    add("DOCUMENT_ROOT", document_root.as_bytes());
+    add("SCRIPT_FILENAME", script.script_filename.as_bytes());
+    add("SCRIPT_NAME", script.script_name.as_bytes());
+    if let Some(translated) = &script.path_translated {
+        add("PATH_INFO", script.path_info.as_bytes());
+        add("PATH_TRANSLATED", translated.as_bytes());
     }
-    add("REMOTE_ADDR", &transport.peer_addr().ip().to_string());
-    add("REMOTE_PORT", &transport.peer_addr().port().to_string());
-    add("SERVER_ADDR", &transport.local_addr().ip().to_string());
-    add("SERVER_PORT", &transport.local_addr().port().to_string());
-    add("SERVER_NAME", server_name);
-    add("REQUEST_SCHEME", connection.scheme().as_str());
+    let mut text = NumberText::new();
+    add("REMOTE_ADDR", text.ip(transport.peer_addr().ip()));
+    add("REMOTE_PORT", text.port(transport.peer_addr().port()));
+    add("SERVER_ADDR", text.ip(transport.local_addr().ip()));
+    add("SERVER_PORT", text.port(transport.local_addr().port()));
+    add("SERVER_NAME", server_name.as_bytes());
+    add("REQUEST_SCHEME", connection.scheme().as_str().as_bytes());
     if https {
-        add("HTTPS", "on");
+        add("HTTPS", b"on");
     }
     // php-cgi refuses to run without it while cgi.force_redirect is on, its
     // default: the variable says a server, not a browser, invoked it.
-    add("REDIRECT_STATUS", "200");
+    add("REDIRECT_STATUS", b"200");
     if let Some(value) = request.headers().get(header::CONTENT_TYPE) {
-        add("CONTENT_TYPE", &String::from_utf8_lossy(value.as_bytes()));
+        add("CONTENT_TYPE", header_text(value).as_bytes());
     }
     if let Some(value) = request.headers().get(header::CONTENT_LENGTH) {
-        add("CONTENT_LENGTH", &String::from_utf8_lossy(value.as_bytes()));
+        add("CONTENT_LENGTH", header_text(value).as_bytes());
     }
+    header_params(request.headers(), out);
+}
 
+/// Whether a request header is left out of the `HTTP_*` variables.
+fn skipped_header(name: &HeaderName) -> bool {
+    // `Proxy` would become HTTP_PROXY, which many HTTP clients inside the
+    // application read as their outgoing proxy (httpoxy, CVE-2016-5385).
+    name == header::CONTENT_TYPE || name == header::CONTENT_LENGTH || name.as_str() == "proxy"
+}
+
+/// A header value as text: itself when it is visible ASCII, as nearly every
+/// value is, otherwise its lossy UTF-8 reading.
+fn header_text(value: &HeaderValue) -> Cow<'_, str> {
+    match value.to_str() {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(value.as_bytes()),
+    }
+}
+
+/// One `HTTP_*` variable per field, every value joined as a CGI server joins
+/// them (RFC 3875 4.1.18); Cookie with "; ".
+///
+/// Field names are lowercase tokens, so two names give the same variable
+/// only when they differ in `-` against `_`. Without any `_` each name is its
+/// own variable and is written directly from the map, which yields a name's
+/// values one after another; on the first name with one, what was written is
+/// dropped and the variables are collected first instead, so that such names
+/// still end up joined in one variable.
+fn header_params(headers: &hyper::HeaderMap, out: &mut Vec<u8>) {
+    let start = out.len();
+    let mut fields = headers.iter().peekable();
+    while let Some((name, value)) = fields.next() {
+        if name.as_str().as_bytes().contains(&b'_') {
+            out.truncate(start);
+            return header_params_by_variable(headers, out);
+        }
+        // The map yields a name's values in a row, each with the same key.
+        let same = |(next, _): &(&HeaderName, &HeaderValue)| std::ptr::eq(*next, name);
+        let repeated = fields.peek().is_some_and(same);
+        if skipped_header(name) {
+            while fields.next_if(same).is_some() {}
+            continue;
+        }
+        if repeated {
+            while fields.next_if(same).is_some() {}
+            let separator: &[u8] = if name == header::COOKIE { b"; " } else { b", " };
+            let values = headers.get_all(name);
+            let mut length = 0;
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    length += separator.len();
+                }
+                length += header_text(value).len();
+            }
+            push_variable_name(name, length, out);
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    out.extend_from_slice(separator);
+                }
+                out.extend_from_slice(header_text(value).as_bytes());
+            }
+        } else {
+            let text = header_text(value);
+            push_variable_name(name, text.len(), out);
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+}
+
+/// Both lengths of an `HTTP_*` pair and its name, `HTTP_` followed by the
+/// field name in upper case with `-` as `_`; the value follows.
+fn push_variable_name(name: &HeaderName, value_length: usize, out: &mut Vec<u8>) {
+    let name = name.as_str().as_bytes();
+    push_length(name.len() + 5, out);
+    push_length(value_length, out);
+    out.extend_from_slice(b"HTTP_");
+    let at = out.len();
+    out.extend_from_slice(name);
+    for byte in &mut out[at..] {
+        *byte = if *byte == b'-' {
+            b'_'
+        } else {
+            byte.to_ascii_uppercase()
+        };
+    }
+}
+
+/// [`header_params`] for header sets where two names may share a variable.
+fn header_params_by_variable(headers: &hyper::HeaderMap, out: &mut Vec<u8>) {
     let mut fields: Vec<(String, String)> = Vec::new();
-    for (name, value) in request.headers() {
-        // `Proxy` would become HTTP_PROXY, which many HTTP clients inside the
-        // application read as their outgoing proxy (httpoxy, CVE-2016-5385).
-        if name == header::CONTENT_TYPE
-            || name == header::CONTENT_LENGTH
-            || name.as_str() == "proxy"
-        {
+    for (name, value) in headers {
+        if skipped_header(name) {
             continue;
         }
         let variable = format!(
             "HTTP_{}",
             name.as_str().to_ascii_uppercase().replace('-', "_")
         );
-        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        // One variable per field, every value joined as a CGI server joins
-        // them (RFC 3875 4.1.18); Cookie with "; ".
+        let value = header_text(value);
         match fields
             .iter_mut()
             .find(|(existing, _)| *existing == variable)
@@ -1299,13 +1473,72 @@ fn cgi_params(
                 joined.push_str(if name == header::COOKIE { "; " } else { ", " });
                 joined.push_str(&value);
             }
-            None => fields.push((variable, value)),
+            None => fields.push((variable, value.into_owned())),
         }
     }
     for (name, value) in &fields {
-        add(name, value);
+        name_value(name.as_bytes(), value.as_bytes(), out);
     }
-    out
+}
+
+/// Stack space for the decimal text of an address or a port, which the
+/// parameters above write one at a time.
+struct NumberText {
+    buffer: [u8; 64],
+}
+
+impl NumberText {
+    const fn new() -> Self {
+        Self { buffer: [0; 64] }
+    }
+
+    /// The address as `Display` writes it: dotted decimal for IPv4, which is
+    /// formatted here directly, and RFC 5952 text for IPv6.
+    fn ip(&mut self, ip: std::net::IpAddr) -> &[u8] {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                let mut at = 0;
+                for (index, octet) in v4.octets().into_iter().enumerate() {
+                    if index > 0 {
+                        self.buffer[at] = b'.';
+                        at += 1;
+                    }
+                    at += write_decimal(u32::from(octet), &mut self.buffer[at..]);
+                }
+                &self.buffer[..at]
+            }
+            std::net::IpAddr::V6(v6) => {
+                use std::io::Write;
+                let mut cursor = io::Cursor::new(&mut self.buffer[..]);
+                write!(cursor, "{v6}").expect("an IPv6 address is at most 45 characters");
+                let at = usize::try_from(cursor.position()).expect("within the buffer");
+                &self.buffer[..at]
+            }
+        }
+    }
+
+    fn port(&mut self, port: u16) -> &[u8] {
+        let at = write_decimal(u32::from(port), &mut self.buffer);
+        &self.buffer[..at]
+    }
+}
+
+/// Writes `value` in decimal at the start of `out` and returns its length.
+fn write_decimal(mut value: u32, out: &mut [u8]) -> usize {
+    let mut digits = [0_u8; 10];
+    let mut count = 0;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for (index, digit) in digits[..count].iter().rev().enumerate() {
+        out[index] = *digit;
+    }
+    count
 }
 
 enum WriterEnd {
@@ -1358,13 +1591,13 @@ impl Writer {
 
 async fn run_script(
     backend: &Arc<FastCgiBackend>,
-    request: Request<Incoming>,
-    params: Vec<u8>,
+    request: Request<RequestBody>,
+    preamble: Vec<u8>,
+    has_body: bool,
     body_read_timeout: Duration,
 ) -> HandlerResponse {
     #[cfg(feature = "profiling")]
     let slot_started = std::time::Instant::now();
-    let has_body = !request.body().is_end_stream();
     if has_body && !request.headers().contains_key(header::CONTENT_LENGTH) {
         // PHP needs CONTENT_LENGTH before it reads the body, and a chunked
         // body would have to be buffered whole to learn it.
@@ -1451,22 +1684,6 @@ async fn run_script(
     let stream = WriteProgressTimeout::new(stream, backend.config.response_timeout);
     let (reader, mut writer) = tokio::io::split(stream);
 
-    let mut preamble = Vec::with_capacity(params.len() + 64);
-    let [role_high, role_low] = RESPONDER.to_be_bytes();
-    let flags = if backend.config.keep_connections {
-        KEEP_CONN
-    } else {
-        0
-    };
-    record(
-        BEGIN_REQUEST,
-        &[role_high, role_low, flags, 0, 0, 0, 0, 0],
-        &mut preamble,
-    );
-    stream_records(PARAMS, &params, &mut preamble);
-    if !has_body {
-        record(STDIN, &[], &mut preamble);
-    }
     if let Err(error) = writer.write_all(&preamble).await {
         backend.record_failure(
             &backend.counters.backend_failures,
@@ -1569,15 +1786,11 @@ async fn run_script(
     }
 }
 
-fn stream_records(kind: u8, content: &[u8], out: &mut Vec<u8>) {
-    stream(kind, content, out);
-}
-
 /// Streams the client's body as FCGI_STDIN, concurrently with the response:
 /// a script that answers before reading its input, or writes more than a
 /// socket buffer before reading, must not deadlock against this writer.
 async fn write_body(
-    mut body: Incoming,
+    mut body: RequestBody,
     mut writer: WriteHalf<BackendStream>,
     deadline: Instant,
 ) -> WriterEnd {
@@ -1622,7 +1835,7 @@ async fn read_head(
     backend: &FastCgiBackend,
     reader: &mut RecordReader<ReadHalf<BackendStream>>,
     writer: &mut Writer,
-) -> Result<(Vec<u8>, Bytes), HeadFailure> {
+) -> Result<(Bytes, Bytes), HeadFailure> {
     let mut head = Vec::new();
     loop {
         let next = async {
@@ -1663,11 +1876,20 @@ async fn read_head(
         };
         match record.kind {
             STDOUT => {
+                // A head that arrives within one record, as a small page's
+                // does, is a view of that record: nothing is copied.
+                if head.is_empty()
+                    && let Some(end) = head_end(&record.content)
+                {
+                    let mut rest = record.content;
+                    let head = rest.split_to(end);
+                    return Ok((head, rest));
+                }
                 head.extend_from_slice(&record.content);
                 if let Some(end) = head_end(&head) {
                     let rest = Bytes::copy_from_slice(&head[end..]);
                     head.truncate(end);
-                    return Ok((head, rest));
+                    return Ok((Bytes::from(head), rest));
                 }
                 if head.len() > MAX_RESPONSE_HEAD {
                     return Err(HeadFailure::Backend(format!(
@@ -1688,19 +1910,25 @@ async fn read_head(
     }
 }
 
+/// Where the CGI header block ends: just past the first blank line, written
+/// `\r\n\r\n` or `\n\n`, whichever ends first.
+///
+/// Every blank line contains a `\n` followed by `\n` or by `\r\n`, so only
+/// line feeds are examined: the first one that closes a blank line, in
+/// either form, gives the earlier end of the two forms.
 pub(crate) fn head_end(head: &[u8]) -> Option<usize> {
-    let crlf = head
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|at| at + 4);
-    let lf = head
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|at| at + 2);
-    match (crlf, lf) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
+    let mut from = 0;
+    while let Some(offset) = head[from..].iter().position(|&byte| byte == b'\n') {
+        let at = from + offset;
+        match head.get(at + 1) {
+            Some(b'\n') => return Some(at + 2),
+            Some(b'\r') if at > 0 && head[at - 1] == b'\r' && head.get(at + 2) == Some(&b'\n') => {
+                return Some(at + 3);
+            }
+            _ => from = at + 1,
+        }
     }
+    None
 }
 
 fn log_stderr(label: &str, content: &[u8]) {
@@ -1711,7 +1939,9 @@ fn log_stderr(label: &str, content: &[u8]) {
 }
 
 /// Turns a CGI header block into a response (RFC 3875 6.2-6.3).
-pub(crate) fn parse_head(head: &[u8]) -> Result<HandlerResponse, String> {
+///
+/// Header values are views of `head`, not copies.
+pub(crate) fn parse_head(head: &Bytes) -> Result<HandlerResponse, String> {
     let text = std::str::from_utf8(head).map_err(|_| "response head is not UTF-8".to_owned())?;
     let mut response = Response::new(ResponseBody::buffered(Bytes::new()));
     let mut status = None;
@@ -1741,8 +1971,8 @@ pub(crate) fn parse_head(head: &[u8]) -> Result<HandlerResponse, String> {
         if name == header::LOCATION {
             location = true;
         }
-        let value =
-            HeaderValue::from_str(value).map_err(|_| format!("invalid value for {name}"))?;
+        let value = HeaderValue::from_maybe_shared(head.slice_ref(value.as_bytes()))
+            .map_err(|_| format!("invalid value for {name}"))?;
         response.headers_mut().append(name, value);
     }
     *response.status_mut() = status.unwrap_or(if location {

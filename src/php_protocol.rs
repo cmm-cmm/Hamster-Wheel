@@ -1,10 +1,12 @@
 use std::{
+    borrow::Cow,
     fmt, io,
     net::{IpAddr, SocketAddr},
     ops::Range,
 };
 
 use bytes::{BufMut, Bytes};
+use hyper::{HeaderMap, Method, Uri};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{response_body::WorkerBody, transport::Scheme};
@@ -37,9 +39,33 @@ const ZYGOTE_READY: u8 = 10;
 const FORK: u8 = 11;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const FORKED: u8 = 12;
+/// A response whose body follows in STREAM_CHUNK frames of any number, ended
+/// by STREAM_END: the head, with any first bytes of the body, goes to the
+/// client at once and each chunk as it arrives (SSE, token streaming). Only
+/// a worker sends these, so the version stays 3.
+const STREAM_HEAD: u8 = 13;
+const STREAM_CHUNK: u8 = 14;
+/// A streamed chunk written to the worker's stream ring (Linux): request ID,
+/// position (u64) and length (u32); see `stream_ring` in php_worker.rs.
+const STREAM_CHUNK_SHARED: u8 = 19;
+const STREAM_END: u8 = 15;
+/// Server to worker, only during a streamed response: the client has gone,
+/// so the worker may stop producing. It still ends with STREAM_END.
+const CANCEL: u8 = 16;
+/// A RESPONSE whose body is not in the frame: its fields end at the body
+/// length, and the body is that many bytes at the start of the worker's
+/// shared body file (Linux; see `php_worker::shared_body`).
+const RESPONSE_SHARED: u8 = 17;
+/// RESPONSE_SHARED sent before cleanup, as RESPONSE_BEFORE_CLEANUP.
+const RESPONSE_SHARED_BEFORE_CLEANUP: u8 = 18;
+/// The largest body a RESPONSE_SHARED may declare. Hamster reads it in one
+/// call on the connection's thread, about 0.2 ms at this size; larger
+/// bodies come in frames.
+pub(crate) const SHARED_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const HTTP_10: u8 = 1;
 const HTTP_11: u8 = 2;
 const HTTP_2: u8 = 3;
+const HTTP_3: u8 = 4;
 const SCHEME_HTTP: u8 = 1;
 const SCHEME_HTTPS: u8 = 2;
 const IPV4: u8 = 4;
@@ -101,12 +127,24 @@ pub(crate) struct WorkerRequest {
     pub scheme: Scheme,
     pub peer_addr: SocketAddr,
     pub local_addr: SocketAddr,
-    pub method: Vec<u8>,
-    pub uri: Vec<u8>,
-    pub path: Vec<u8>,
-    pub query: Vec<u8>,
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The request's own method, target and headers, moved from the HTTP
+    /// request rather than copied: the frame encoder reads them in place, so
+    /// a request costs no allocation per header on its way to the worker.
+    pub method: Method,
+    pub target: Uri,
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
+}
+
+/// The request target as the client sent it. An origin-form target (the
+/// usual case) is borrowed; only an absolute-form one is formatted.
+fn request_target(target: &Uri) -> Cow<'_, str> {
+    match target.path_and_query() {
+        Some(path_and_query) if target.scheme().is_none() && target.authority().is_none() => {
+            Cow::Borrowed(path_and_query.as_str())
+        }
+        _ => Cow::Owned(target.to_string()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,13 +155,18 @@ pub(crate) enum WorkerHttpVersion {
     /// this code rejects the request frame, so enabling HTTP/2 requires the
     /// matching `protocol.php`.
     Http2,
+    /// Only over QUIC with `server.tls.http3`, and likewise needs the
+    /// matching `protocol.php`.
+    Http3,
 }
 
 #[derive(Debug)]
 pub(crate) struct WorkerResponse {
     pub request_id: u64,
     pub status: u16,
-    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Views into the payload the head arrived in, like `body`: a header
+    /// becomes a `HeaderValue` without being copied.
+    pub headers: Vec<(Bytes, Bytes)>,
     /// A view into the payload the response arrived in, so a large body is
     /// never copied out of it. Empty when `stream` carries the body.
     pub body: Bytes,
@@ -197,35 +240,50 @@ where
 }
 
 /// Writes `parts` back to back and flushes. `write_all` cannot say how far it
-/// got, so every part goes through one loop that counts its own progress.
+/// got, so the parts go through one loop that counts its own progress.
 ///
-/// Each `write` on a Tokio child pipe is a round trip through the blocking
-/// pool, which is why callers hand over as few parts as they can.
+/// The parts are handed over together as one vectored write. On a Linux
+/// pipe that is one `writev`: PHP, blocked reading the frame, wakes once to
+/// a whole frame instead of once for the head and again for a body or
+/// payload written after it. A writer without vectored writes takes the
+/// first part each time, as separate writes would. On Windows each `write`
+/// on a Tokio child pipe is a round trip through the blocking pool, which
+/// is why callers hand over as few parts as they can.
 async fn write_parts_tracked<W>(writer: &mut W, parts: &[&[u8]]) -> Result<(), FrameWriteError>
 where
     W: AsyncWrite + Unpin,
 {
+    let total: usize = parts.iter().map(|part| part.len()).sum();
     let mut transferred = 0_usize;
-    for &part in parts {
-        let mut chunk = part;
-        while !chunk.is_empty() {
-            match writer.write(chunk).await {
-                Ok(0) => {
-                    return Err(FrameWriteError {
-                        source: ProtocolError::Io(io::Error::from(io::ErrorKind::WriteZero)),
-                        transferred,
-                    });
-                }
-                Ok(written) => {
-                    transferred += written;
-                    chunk = &chunk[written..];
-                }
-                Err(error) => {
-                    return Err(FrameWriteError {
-                        source: ProtocolError::Io(error),
-                        transferred,
-                    });
-                }
+    while transferred < total {
+        let mut skip = transferred;
+        let mut slices = [io::IoSlice::new(&[]); MAX_WRITE_PARTS];
+        let mut count = 0;
+        for &part in parts {
+            if skip >= part.len() {
+                skip -= part.len();
+                continue;
+            }
+            if count == MAX_WRITE_PARTS {
+                break;
+            }
+            slices[count] = io::IoSlice::new(&part[skip..]);
+            skip = 0;
+            count += 1;
+        }
+        match writer.write_vectored(&slices[..count]).await {
+            Ok(0) => {
+                return Err(FrameWriteError {
+                    source: ProtocolError::Io(io::Error::from(io::ErrorKind::WriteZero)),
+                    transferred,
+                });
+            }
+            Ok(written) => transferred += written,
+            Err(error) => {
+                return Err(FrameWriteError {
+                    source: ProtocolError::Io(error),
+                    transferred,
+                });
             }
         }
     }
@@ -235,6 +293,10 @@ where
     })?;
     Ok(())
 }
+
+/// The most parts one vectored write in [`write_parts_tracked`] carries;
+/// every caller passes two.
+const MAX_WRITE_PARTS: usize = 4;
 
 pub(crate) async fn read_frame<R>(reader: &mut R) -> Result<Vec<u8>, ProtocolError>
 where
@@ -321,6 +383,15 @@ const HEAD_CHUNK: usize = 64 * 1024;
 pub(crate) enum ResponseStart {
     /// A response that fitted in one frame, read and decoded whole.
     Whole(WorkerResponse, ResponseCommit),
+    /// A RESPONSE_SHARED: the head, with an empty body, and the length of
+    /// the body waiting in the worker's shared body file. Only a Linux
+    /// worker has the file; elsewhere it is refused as a protocol error.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Shared {
+        head: WorkerResponse,
+        commit: ResponseCommit,
+        length: usize,
+    },
     /// A response sent in parts: its head, with an empty body, the first
     /// bytes of the body, and the rest still in the pipe behind `rest`.
     Parts {
@@ -330,6 +401,9 @@ pub(crate) enum ResponseStart {
         body_length: usize,
         rest: PartReader,
     },
+    /// A STREAM_HEAD: the head, with an empty body, and the first bytes of
+    /// a body of unknown length whose chunks are still to come.
+    Stream { head: WorkerResponse, first: Bytes },
 }
 
 /// Reads a response. One that fits in one frame is read and decoded whole,
@@ -348,6 +422,48 @@ where
     R: AsyncRead + Unpin,
 {
     let (kind, rest) = read_frame_start(reader).await?;
+    if kind == STREAM_HEAD {
+        let mut payload = Vec::with_capacity(rest + 1);
+        payload.push(kind);
+        read_appending(reader, &mut payload, rest).await?;
+        let mut decoder = Decoder::new(&payload);
+        decoder.expect_kind(STREAM_HEAD, "STREAM_HEAD")?;
+        let (head, body) = decode_response_fields(decoder)?;
+        let payload = Bytes::from(payload);
+        let first = payload.slice(body);
+        return Ok(ResponseStart::Stream {
+            head: head.with_body(&payload, Bytes::new()),
+            first,
+        });
+    }
+    if kind == RESPONSE_SHARED || kind == RESPONSE_SHARED_BEFORE_CLEANUP {
+        let mut payload = Vec::with_capacity(rest + 1);
+        payload.push(kind);
+        read_appending(reader, &mut payload, rest).await?;
+        let mut decoder = Decoder::new(&payload);
+        let commit = if allow_before_cleanup && kind == RESPONSE_SHARED_BEFORE_CLEANUP {
+            decoder.expect_kind(
+                RESPONSE_SHARED_BEFORE_CLEANUP,
+                "RESPONSE_SHARED_BEFORE_CLEANUP",
+            )?;
+            ResponseCommit::CleanupPending
+        } else {
+            decoder.expect_kind(RESPONSE_SHARED, "RESPONSE_SHARED")?;
+            ResponseCommit::Complete
+        };
+        let (head, length) = decode_response_head(&mut decoder)?;
+        decoder.finish()?;
+        let limit = limit.min(SHARED_BODY_LIMIT);
+        if length > limit {
+            return Err(ProtocolError::MessageTooLarge { length, limit });
+        }
+        let payload = Bytes::from(payload);
+        return Ok(ResponseStart::Shared {
+            head: head.with_body(&payload, Bytes::new()),
+            commit,
+            length,
+        });
+    }
     if kind != PART && kind != LAST_PART {
         let mut payload = Vec::with_capacity(rest + 1);
         payload.push(kind);
@@ -402,9 +518,10 @@ where
     };
     let (head, body_length) = decode_response_head(&mut decoder)?;
     let body_start = decoder.position;
-    let first = Bytes::from(prefix).slice(body_start..);
+    let prefix = Bytes::from(prefix);
+    let first = prefix.slice(body_start..);
     Ok(ResponseStart::Parts {
-        head: head.with_body(Bytes::new()),
+        head: head.with_body(&prefix, Bytes::new()),
         commit,
         first,
         body_length,
@@ -595,17 +712,21 @@ pub(crate) fn encode_request_frame(
         )));
     }
     let inline = request.body.len() <= INLINE_BODY_LIMIT;
+    let method = request.method.as_str().as_bytes();
+    let uri = request_target(&request.target);
+    let path = request.target.path().as_bytes();
+    let query = request.target.query().unwrap_or_default().as_bytes();
     // Fixed fields: kind, id, version, scheme, two endpoints of at most
     // 1 + 16 + 2 bytes, five length prefixes and the header count.
     let fields = request
         .headers
         .iter()
-        .map(|(name, value)| 6 + name.len() + value.len())
+        .map(|(name, value)| 6 + name.as_str().len() + value.len())
         .sum::<usize>()
-        + request.method.len()
-        + request.uri.len()
-        + request.path.len()
-        + request.query.len()
+        + method.len()
+        + uri.len()
+        + path.len()
+        + query.len()
         + if inline { request.body.len() } else { 0 };
     let mut payload = Vec::with_capacity(4 + 11 + 2 * 19 + 18 + 2 + fields);
     // The length prefix, filled in once the payload length is known.
@@ -616,6 +737,7 @@ pub(crate) fn encode_request_frame(
         WorkerHttpVersion::Http10 => HTTP_10,
         WorkerHttpVersion::Http11 => HTTP_11,
         WorkerHttpVersion::Http2 => HTTP_2,
+        WorkerHttpVersion::Http3 => HTTP_3,
     });
     payload.push(match request.scheme {
         Scheme::Http => SCHEME_HTTP,
@@ -623,18 +745,18 @@ pub(crate) fn encode_request_frame(
     });
     push_endpoint(&mut payload, request.peer_addr);
     push_endpoint(&mut payload, request.local_addr);
-    push_bytes_u16(&mut payload, &request.method, "method")?;
-    push_bytes_u32(&mut payload, &request.uri, "URI")?;
-    push_bytes_u32(&mut payload, &request.path, "path")?;
-    push_bytes_u32(&mut payload, &request.query, "query")?;
+    push_bytes_u16(&mut payload, method, "method")?;
+    push_bytes_u32(&mut payload, uri.as_bytes(), "URI")?;
+    push_bytes_u32(&mut payload, path, "path")?;
+    push_bytes_u32(&mut payload, query, "query")?;
     push_u16(
         &mut payload,
         u16::try_from(request.headers.len())
             .map_err(|_| ProtocolError::Invalid("too many request headers".to_owned()))?,
     );
     for (name, value) in &request.headers {
-        push_bytes_u16(&mut payload, name, "header name")?;
-        push_bytes_u32(&mut payload, value, "header value")?;
+        push_bytes_u16(&mut payload, name.as_str().as_bytes(), "header name")?;
+        push_bytes_u32(&mut payload, value.as_bytes(), "header value")?;
     }
     let body: &[u8] = if inline {
         push_bytes_u32(&mut payload, &request.body, "body")?;
@@ -691,7 +813,9 @@ pub(crate) fn decode_response(payload: &[u8]) -> Result<WorkerResponse, Protocol
     let mut decoder = Decoder::new(payload);
     decoder.expect_kind(RESPONSE, "RESPONSE")?;
     let (head, body) = decode_response_fields(decoder)?;
-    Ok(head.with_body(Bytes::copy_from_slice(&payload[body])))
+    let payload = Bytes::copy_from_slice(payload);
+    let body = payload.slice(body);
+    Ok(head.with_body(&payload, body))
 }
 
 /// Whether the worker has finished its own work for the request.
@@ -722,22 +846,30 @@ pub(crate) fn decode_response_commit(
     };
     let (head, body) = decode_response_fields(decoder)?;
     // The body is the payload's tail; keep it in place instead of copying.
-    Ok((head.with_body(Bytes::from(payload).slice(body)), commit))
+    let payload = Bytes::from(payload);
+    let body = payload.slice(body);
+    Ok((head.with_body(&payload, body), commit))
 }
 
 /// A decoded response before its body is attached.
 struct ResponseHead {
     request_id: u64,
     status: u16,
-    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Name and value ranges within the payload the head was decoded from.
+    headers: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl ResponseHead {
-    fn with_body(self, body: Bytes) -> WorkerResponse {
+    /// `payload` is the buffer the head was decoded from.
+    fn with_body(self, payload: &Bytes, body: Bytes) -> WorkerResponse {
         WorkerResponse {
             request_id: self.request_id,
             status: self.status,
-            headers: self.headers,
+            headers: self
+                .headers
+                .into_iter()
+                .map(|(name, value)| (payload.slice(name), payload.slice(value)))
+                .collect(),
             body,
             stream: None,
         }
@@ -775,7 +907,9 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
     }
     let mut headers = Vec::with_capacity(header_count);
     for _ in 0..header_count {
-        headers.push((decoder.bytes_u16()?.to_vec(), decoder.bytes_u32()?.to_vec()));
+        let name = decoder.range_u16()?;
+        let value = decoder.range_u32()?;
+        headers.push((name, value));
     }
     let length = decoder.u32()? as usize;
     Ok((
@@ -786,6 +920,66 @@ fn decode_response_head(decoder: &mut Decoder<'_>) -> Result<(ResponseHead, usiz
         },
         length,
     ))
+}
+
+/// What follows a STREAM_HEAD.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StreamFrame {
+    Chunk(Bytes),
+    /// A chunk in the worker's stream ring, at this position and length.
+    Shared {
+        position: u64,
+        length: u64,
+    },
+    End,
+}
+
+/// Reads the next frame of a streamed response for `request_id`: a
+/// STREAM_CHUNK, whose data is a view into the frame, or STREAM_END.
+/// Anything else, or another request's ID, is a protocol error.
+pub(crate) async fn read_stream_frame<R>(
+    reader: &mut R,
+    request_id: u64,
+) -> Result<StreamFrame, ProtocolError>
+where
+    R: AsyncRead + Unpin,
+{
+    let (kind, rest) = read_frame_start(reader).await?;
+    if kind != STREAM_CHUNK && kind != STREAM_END && kind != STREAM_CHUNK_SHARED {
+        return Err(ProtocolError::Invalid(format!(
+            "expected STREAM_CHUNK or STREAM_END, received {kind}"
+        )));
+    }
+    let mut payload = Vec::with_capacity(rest + 1);
+    payload.push(kind);
+    read_appending(reader, &mut payload, rest).await?;
+    let mut decoder = Decoder::new(&payload);
+    decoder.position = 1;
+    let id = decoder.u64()?;
+    if id != request_id {
+        return Err(ProtocolError::Invalid(format!(
+            "stream frame for request {id} during request {request_id}"
+        )));
+    }
+    if kind == STREAM_END {
+        decoder.finish()?;
+        return Ok(StreamFrame::End);
+    }
+    if kind == STREAM_CHUNK_SHARED {
+        let position = decoder.u64()?;
+        let length = u64::from(decoder.u32()?);
+        decoder.finish()?;
+        return Ok(StreamFrame::Shared { position, length });
+    }
+    let start = decoder.position;
+    Ok(StreamFrame::Chunk(Bytes::from(payload).slice(start..)))
+}
+
+pub(crate) fn encode_cancel(request_id: u64) -> [u8; 9] {
+    let mut frame = [0_u8; 9];
+    frame[0] = CANCEL;
+    frame[1..].copy_from_slice(&request_id.to_be_bytes());
+    frame
 }
 
 pub(crate) fn encode_shutdown() -> [u8; 1] {
@@ -858,6 +1052,22 @@ impl<'a> Decoder<'a> {
 
     fn u64(&mut self) -> Result<u64, ProtocolError> {
         Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    /// Where the next u16-prefixed field lies in the input, consumed.
+    fn range_u16(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u16()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
+    }
+
+    /// Where the next u32-prefixed field lies in the input, consumed.
+    fn range_u32(&mut self) -> Result<Range<usize>, ProtocolError> {
+        let length = self.u32()? as usize;
+        let start = self.position;
+        self.bytes(length)?;
+        Ok(start..start + length)
     }
 
     fn bytes_u16(&mut self) -> Result<&'a [u8], ProtocolError> {
@@ -969,16 +1179,44 @@ mod tests {
             scheme: Scheme::Https,
             peer_addr: "127.0.0.2:43210".parse().unwrap(),
             local_addr: "[2001:db8::1]:8080".parse().unwrap(),
-            method: b"POST".to_vec(),
-            uri: b"/echo?q=a%0Ab".to_vec(),
-            path: b"/echo".to_vec(),
-            query: b"q=a%0Ab".to_vec(),
-            headers: vec![
-                (b"x-repeat".to_vec(), b"one".to_vec()),
-                (b"x-repeat".to_vec(), b"two\0\nthree".to_vec()),
-            ],
+            method: Method::POST,
+            target: Uri::from_static("/echo?q=a%0Ab"),
+            headers: {
+                let mut headers = HeaderMap::new();
+                headers.append("x-repeat", hyper::header::HeaderValue::from_static("one"));
+                // A tab and obs-text: the widest a header value can be.
+                headers.append(
+                    "x-repeat",
+                    hyper::header::HeaderValue::from_bytes(b"two\t\xffthree").unwrap(),
+                );
+                headers
+            },
             body: vec![0, 10, 13, 255],
         }
+    }
+
+    #[test]
+    fn request_target_matches_the_formatted_uri_it_replaces() {
+        // Before targets were borrowed, the frame carried `Uri::to_string()`.
+        for target in [
+            "/",
+            "/a/b?c=d",
+            "/a?",
+            "/a?b?c",
+            "/%E2%9C%93?q=%20",
+            "*",
+            "http://example.com",
+            "http://example.com/a?b",
+            "https://user@example.com:8443/x",
+            "example.com:443",
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            assert_eq!(request_target(&uri), uri.to_string(), "{target}");
+        }
+        assert!(matches!(
+            request_target(&Uri::from_static("/a?b")),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -992,15 +1230,15 @@ mod tests {
         assert_eq!(decoder.bytes(1).unwrap(), [SCHEME_HTTPS]);
         assert_eq!(decode_endpoint(&mut decoder), request.peer_addr);
         assert_eq!(decode_endpoint(&mut decoder), request.local_addr);
-        assert_eq!(decoder.bytes_u16().unwrap(), request.method);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.uri);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.path);
-        assert_eq!(decoder.bytes_u32().unwrap(), request.query);
+        assert_eq!(decoder.bytes_u16().unwrap(), b"POST");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"/echo?q=a%0Ab");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"/echo");
+        assert_eq!(decoder.bytes_u32().unwrap(), b"q=a%0Ab");
         let header_count = decoder.u16().unwrap();
         assert_eq!(header_count, 2);
-        for expected in &request.headers {
-            assert_eq!(decoder.bytes_u16().unwrap(), expected.0);
-            assert_eq!(decoder.bytes_u32().unwrap(), expected.1);
+        for expected in [&b"one"[..], b"two\t\xffthree"] {
+            assert_eq!(decoder.bytes_u16().unwrap(), b"x-repeat");
+            assert_eq!(decoder.bytes_u32().unwrap(), expected);
         }
         assert_eq!(decoder.bytes_u32().unwrap(), request.body);
         decoder.finish().unwrap();
@@ -1126,7 +1364,103 @@ mod tests {
                     body,
                 })
             }
+            ResponseStart::Stream { .. } => {
+                Err(ProtocolError::Invalid("unexpected stream".to_owned()))
+            }
+            ResponseStart::Shared { .. } => {
+                Err(ProtocolError::Invalid("unexpected shared body".to_owned()))
+            }
         }
+    }
+
+    fn stream_frame(kind: u8, id: u64, data: &[u8]) -> Vec<u8> {
+        let mut payload = id.to_be_bytes().to_vec();
+        payload.extend_from_slice(data);
+        framed(kind, &payload)
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_its_head_with_first_bytes_then_chunks_until_its_end() {
+        let mut head = large_response(6, 7);
+        head[0] = STREAM_HEAD;
+        let mut wire = framed(head[0], &head[1..]);
+        wire.extend(stream_frame(STREAM_CHUNK, 6, b"data: 1\n\n"));
+        wire.extend(stream_frame(STREAM_CHUNK, 6, b""));
+        wire.extend(stream_frame(STREAM_END, 6, b""));
+        let mut reader = &wire[..];
+
+        let ResponseStart::Stream { head, first } =
+            read_response(&mut reader, 1 << 20, false).await.unwrap()
+        else {
+            panic!("a STREAM_HEAD starts a stream");
+        };
+        assert_eq!((head.request_id, head.status), (6, 200));
+        assert!(head.body.is_empty());
+        assert_eq!(&first[..], &(0..7).map(|i| i as u8).collect::<Vec<_>>()[..]);
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::Chunk(Bytes::from_static(b"data: 1\n\n"))
+        );
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::Chunk(Bytes::new())
+        );
+        assert_eq!(
+            read_stream_frame(&mut reader, 6).await.unwrap(),
+            StreamFrame::End
+        );
+        assert!(reader.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stream_frame_for_another_request_or_of_another_kind_is_an_error() {
+        let wire = stream_frame(STREAM_CHUNK, 7, b"x");
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        let wire = framed(RESPONSE, &large_response(6, 1)[1..]);
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        let wire = stream_frame(STREAM_END, 6, b"extra");
+        assert!(read_stream_frame(&mut &wire[..], 6).await.is_err());
+        assert_eq!(encode_cancel(0x0102), [CANCEL, 0, 0, 0, 0, 0, 0, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_shared_response_is_its_head_and_the_length_of_its_body() {
+        let mut payload = large_response(3, 0);
+        payload.truncate(payload.len() - 4);
+        payload.extend_from_slice(&200_000_u32.to_be_bytes());
+        payload[0] = RESPONSE_SHARED;
+        let wire = framed(payload[0], &payload[1..]);
+        let ResponseStart::Shared {
+            head,
+            commit,
+            length,
+        } = read_response(&mut &wire[..], 1 << 20, false).await.unwrap()
+        else {
+            panic!("RESPONSE_SHARED is a shared response");
+        };
+        assert_eq!((head.request_id, head.status, length), (3, 200, 200_000));
+        assert!(head.body.is_empty());
+        assert_eq!(commit, ResponseCommit::Complete);
+        assert!(matches!(
+            read_response(&mut &wire[..], 100_000, false).await,
+            Err(ProtocolError::MessageTooLarge { .. })
+        ));
+
+        payload[0] = RESPONSE_SHARED_BEFORE_CLEANUP;
+        let wire = framed(payload[0], &payload[1..]);
+        assert!(read_response(&mut &wire[..], 1 << 20, false).await.is_err());
+        let Ok(ResponseStart::Shared { commit, .. }) =
+            read_response(&mut &wire[..], 1 << 20, true).await
+        else {
+            panic!("allowed before cleanup");
+        };
+        assert_eq!(commit, ResponseCommit::CleanupPending);
+
+        // A body inside the frame is not a shared response.
+        let mut payload = large_response(3, 5);
+        payload[0] = RESPONSE_SHARED;
+        let wire = framed(payload[0], &payload[1..]);
+        assert!(read_response(&mut &wire[..], 1 << 20, false).await.is_err());
     }
 
     fn large_response(id: u64, body_len: usize) -> Vec<u8> {
@@ -1173,7 +1507,10 @@ mod tests {
         assert_eq!(read.response.status, 200);
         assert_eq!(
             read.response.headers,
-            [(b"content-type".to_vec(), b"text/html".to_vec())]
+            [(
+                Bytes::from_static(b"content-type"),
+                Bytes::from_static(b"text/html")
+            )]
         );
         assert!(read.response.body.is_empty());
         assert!(read.body == payload[payload.len() - body_len..]);

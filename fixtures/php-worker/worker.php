@@ -60,6 +60,47 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         exit(42);
     }
 
+    // Streamed responses: ?chunks=N pieces ?ms apart (?bytes=N each, else a
+    // numbered line). /sse sends them as events; /stream-exit dies after the
+    // first; ?cancel_marker=FILE records where the client was found gone.
+    if (str_starts_with($request['path'], '/stream') || $request['path'] === '/sse') {
+        $sse = $request['path'] === '/sse';
+        $chunks = min(100_000, max(0, (int) ($query['chunks'] ?? 3)));
+        $pause = min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000;
+        $bytes = (int) ($query['bytes'] ?? 0);
+        hamster_stream_start($stdout, $request['id'], 200, [
+            ['content-type', $sse ? 'text/event-stream' : 'text/plain; charset=utf-8'],
+            ['cache-control', 'no-cache'],
+        ], $sse ? ": open\n\n" : '');
+        // Built once, as the FrankenPHP and RoadRunner workers of the
+        // benchmarks build it.
+        $data = $bytes > 0 ? substr(str_repeat('0123456789abcdef', intdiv($bytes, 16) + 1), 0, $bytes) : '';
+        for ($index = 0; $index < $chunks; $index++) {
+            if ($index > 0 && $pause > 0) {
+                usleep($pause);
+            }
+            $piece = match (true) {
+                $bytes > 0 => $data,
+                $sse => "data: event {$index}\n\n",
+                default => "chunk {$index}\n",
+            };
+            if (!hamster_stream_write($stdin, $stdout, $request['id'], $piece)) {
+                if (isset($query['cancel_marker'])) {
+                    file_put_contents((string) $query['cancel_marker'], "cancelled at {$index}", LOCK_EX);
+                }
+                break;
+            }
+            if ($request['path'] === '/stream-exit') {
+                exit(45);
+            }
+        }
+        if ($request['path'] === '/stream-stall') {
+            usleep(min(10_000, max(0, (int) ($query['stall_ms'] ?? 0))) * 1000);
+        }
+        hamster_stream_end($stdout, $request['id']);
+        continue;
+    }
+
     $response = [
         'id' => $request['id'],
         'status' => 200,
@@ -127,6 +168,41 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $response['headers'] = [['content-type', 'application/octet-stream']];
             $response['body'] = $request['body'];
             break;
+        case '/sendfile':
+            $seen = '';
+            foreach ($request['headers'] as [$name, $value]) {
+                if (strtolower($name) === 'x-sendfile-type') {
+                    $seen = $value;
+                }
+            }
+            $response['status'] = (int) ($query['status'] ?? 200);
+            $response['headers'] = [
+                ['x-sendfile', (string) ($query['path'] ?? '')],
+                ['content-disposition', 'attachment; filename="report.txt"'],
+                ['x-sendfile-type-seen', $seen],
+            ];
+            $response['body'] = 'body from PHP';
+            break;
+        case '/page_headers':
+            // The response head of a Laravel page: eight headers, two cookies.
+            $response['headers'] = [
+                ['content-type', 'text/html; charset=UTF-8'],
+                ['cache-control', 'no-cache, private'],
+                ['date', 'Mon, 14 Dec 2026 12:00:00 GMT'],
+                ['x-frame-options', 'SAMEORIGIN'],
+                ['x-content-type-options', 'nosniff'],
+                ['vary', 'Accept-Encoding'],
+                ['set-cookie', 'XSRF-TOKEN=eyJpdiI6IkJ6Y2xTd0xXRkR1d1dBTmVlWnRrWkE9PSIsInZhbHVlIjoi; expires=Mon, 14 Dec 2026 14:00:00 GMT; Max-Age=7200; path=/; samesite=lax'],
+                ['set-cookie', 'laravel_session=eyJpdiI6ImN1WkZ5Y3hBTUN0dFZ6S2pPQ1JxUmc9PSIsInZhbHVlIjoi; expires=Mon, 14 Dec 2026 14:00:00 GMT; Max-Age=7200; path=/; httponly; samesite=lax'],
+            ];
+            break;
+        case '/retain':
+            // ?bytes=N: keeps N more bytes for the life of this worker, the
+            // way a leaking application grows, for max_worker_memory tests.
+            parse_str($request['query'], $query);
+            $GLOBALS['hamster_retained'][] = str_repeat('r', (int) ($query['bytes'] ?? 0));
+            $response['body'] = (string) memory_get_usage();
+            break;
         case '/big':
         case '/big-then-exit':
         case '/early-big':
@@ -138,6 +214,16 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             break;
         case '/delay':
             $response['body'] = 'delayed';
+            break;
+        case '/shared-body':
+            $response['body'] = hamster_shared_body_file() === null ? 'no' : 'yes';
+            break;
+        case '/bulk':
+            $response['body'] = hamster_bulk_output() === null ? 'no' : 'yes';
+            break;
+        case '/ring':
+            $ring = hamster_ring();
+            $response['body'] = $ring === null ? 'no' : ($ring->map === null ? 'file' : 'mapped');
             break;
         case '/exit-after-response':
             $response['body'] = 'exiting';
@@ -165,7 +251,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     // the finished cleanup in requestCount so /state can prove ordering.
     $early = str_starts_with($request['path'], '/early') && $request['path'] !== '/early-mode';
     if ($early && hamster_respond_before_cleanup()) {
-        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response($response)));
+        hamster_write_frame($stdout, hamster_before_cleanup(hamster_encode_response_frame($response)));
         usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
         if ($request['path'] === '/early-then-exit') {
             exit(43);
@@ -179,7 +265,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         usleep(min(10_000, max(0, (int) ($query['ms'] ?? 0))) * 1000);
     }
 
-    hamster_write_frame($stdout, hamster_encode_response($response));
+    hamster_write_frame($stdout, hamster_encode_response_frame($response));
     if ($request['path'] === '/exit-after-response') {
         exit(0);
     }

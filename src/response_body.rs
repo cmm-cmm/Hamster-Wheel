@@ -76,7 +76,21 @@ impl ResponseBody {
     pub(crate) fn file(mut file: File, length: u64) -> Self {
         file.set_max_buf_size(STATIC_FILE_CHUNK_SIZE);
         Self::File(FileBody {
-            file,
+            source: FileSource::BlockingPool(file),
+            remaining: length,
+            buffer: Vec::new(),
+            finished: length == 0,
+        })
+    }
+
+    /// A file body read on the connection's own runtime thread, for a
+    /// location whose [`StaticIo`](crate::static_files::StaticIo) runs inline.
+    /// Each frame is one read of at most [`STATIC_FILE_CHUNK_SIZE`] into a
+    /// fresh buffer: no blocking-pool hand-off, no zero fill and no copy out
+    /// of Tokio's own file buffer.
+    pub(crate) fn file_inline(file: std::fs::File, length: u64) -> Self {
+        Self::File(FileBody {
+            source: FileSource::Inline(file),
             remaining: length,
             buffer: Vec::new(),
             finished: length == 0,
@@ -138,13 +152,21 @@ impl Body for ResponseBody {
 
 #[derive(Debug)]
 pub(crate) struct FileBody {
-    file: File,
+    source: FileSource,
     remaining: u64,
     /// Storage for the read currently being polled. It must survive a Pending
     /// result even though Tokio's file implementation performs the OS read on
     /// its blocking pool on Windows.
     buffer: Vec<u8>,
     finished: bool,
+}
+
+#[derive(Debug)]
+enum FileSource {
+    /// Read through Tokio's file, which runs each read on the blocking pool.
+    BlockingPool(File),
+    /// Read in `poll_frame` itself, on the thread polling the body.
+    Inline(std::fs::File),
 }
 
 impl FileBody {
@@ -170,11 +192,38 @@ impl Body for FileBody {
 
         let read_length = usize::try_from(self.remaining.min(STATIC_FILE_CHUNK_SIZE as u64))
             .expect("a chunk length always fits usize");
+
+        if let FileSource::Inline(file) = &mut self.source {
+            use std::io::Read;
+            let mut buffer = Vec::with_capacity(read_length);
+            // `read_to_end` fills spare capacity without initialising it
+            // first and retries interrupted reads; `take` stops it at the
+            // chunk, so a file that grew is still cut at its length.
+            let read = file.take(read_length as u64).read_to_end(&mut buffer);
+            return match read {
+                Err(error) => self.fail(error),
+                Ok(0) => {
+                    let missing = self.remaining;
+                    self.fail(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!("static file ended with {missing} response bytes remaining"),
+                    ))
+                }
+                Ok(read) => {
+                    self.remaining -= read as u64;
+                    self.finished = self.remaining == 0;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))))
+                }
+            };
+        }
         self.buffer.resize(read_length, 0);
 
         let mut buffer = std::mem::take(&mut self.buffer);
         let mut read_buffer = ReadBuf::new(&mut buffer);
-        match Pin::new(&mut self.file).poll_read(cx, &mut read_buffer) {
+        let FileSource::BlockingPool(file) = &mut self.source else {
+            unreachable!("inline reads returned above");
+        };
+        match Pin::new(file).poll_read(cx, &mut read_buffer) {
             Poll::Pending => {
                 self.buffer = buffer;
                 Poll::Pending
@@ -224,9 +273,49 @@ pub(crate) type WorkerBodySender = mpsc::UnboundedSender<Result<Bytes, io::Error
 /// reads the rest of the response and throws it away.
 #[derive(Debug)]
 pub(crate) struct WorkerBody {
-    pieces: mpsc::UnboundedReceiver<Result<Bytes, io::Error>>,
-    remaining: u64,
+    pieces: Pieces,
+    /// Bytes still to come; `None` for a streamed body of unknown length.
+    remaining: Option<u64>,
     finished: bool,
+    /// What a streamed body received after the pieces it joined into one
+    /// frame: its end, or an error, returned on the next poll.
+    after_joined: Option<Option<io::Error>>,
+}
+
+/// A streamed body joins the chunks that are already waiting into one frame
+/// of at most this size, so they reach the client in one write. Only chunks
+/// already received are joined: a frame is never held back for the next.
+const JOIN_BYTES: usize = 256 * 1024;
+
+/// The sending half of a streamed [`WorkerBody`] (STREAM_HEAD). Bounded, so
+/// a worker that produces faster than its client reads waits for it, and a
+/// stream that lasts for hours holds a few chunks, not all of them. An empty
+/// piece is the end; the worker task never sends an empty chunk otherwise.
+pub(crate) type WorkerStreamSender = mpsc::Sender<Result<Bytes, io::Error>>;
+
+/// Chunks a streamed body may hold before its worker waits for the client.
+pub(crate) const STREAM_CHUNKS_IN_FLIGHT: usize = 8;
+
+#[derive(Debug)]
+enum Pieces {
+    Sized(mpsc::UnboundedReceiver<Result<Bytes, io::Error>>),
+    Stream(mpsc::Receiver<Result<Bytes, io::Error>>),
+}
+
+impl Pieces {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, io::Error>>> {
+        match self {
+            Self::Sized(pieces) => pieces.poll_recv(cx),
+            Self::Stream(pieces) => pieces.poll_recv(cx),
+        }
+    }
+
+    fn close(&mut self) {
+        match self {
+            Self::Sized(pieces) => pieces.close(),
+            Self::Stream(pieces) => pieces.close(),
+        }
+    }
 }
 
 impl WorkerBody {
@@ -236,15 +325,64 @@ impl WorkerBody {
         (
             sender,
             Self {
-                pieces,
-                remaining: length,
+                pieces: Pieces::Sized(pieces),
+                remaining: Some(length),
                 finished: length == 0,
+                after_joined: None,
             },
         )
     }
 
+    /// A body of unknown length, ended by an empty piece, and its sender.
+    pub(crate) fn stream() -> (WorkerStreamSender, Self) {
+        let (sender, pieces) = mpsc::channel(STREAM_CHUNKS_IN_FLIGHT);
+        (
+            sender,
+            Self {
+                pieces: Pieces::Stream(pieces),
+                remaining: None,
+                finished: false,
+                after_joined: None,
+            },
+        )
+    }
+
+    /// `piece` followed by the streamed chunks already waiting, up to
+    /// [`JOIN_BYTES`]; an end or error found among them is kept for the next
+    /// poll.
+    fn join_waiting(&mut self, piece: Bytes) -> Bytes {
+        let Pieces::Stream(pieces) = &mut self.pieces else {
+            return piece;
+        };
+        let mut joined: Option<bytes::BytesMut> = None;
+        let mut length = piece.len();
+        while length < JOIN_BYTES {
+            let next = match pieces.try_recv() {
+                Ok(Ok(next)) if next.is_empty() => {
+                    self.after_joined = Some(None);
+                    break;
+                }
+                Ok(Ok(next)) => next,
+                Ok(Err(error)) => {
+                    self.after_joined = Some(Some(error));
+                    break;
+                }
+                Err(_) => break,
+            };
+            length += next.len();
+            joined
+                .get_or_insert_with(|| {
+                    let mut buffer = bytes::BytesMut::with_capacity(JOIN_BYTES.max(length));
+                    buffer.extend_from_slice(&piece);
+                    buffer
+                })
+                .extend_from_slice(&next);
+        }
+        joined.map_or(piece, bytes::BytesMut::freeze)
+    }
+
     fn fail(&mut self, error: io::Error) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        self.remaining = 0;
+        self.remaining = Some(0);
         self.finished = true;
         self.pieces.close();
         Poll::Ready(Some(Err(error)))
@@ -262,27 +400,51 @@ impl Body for WorkerBody {
         if self.finished {
             return Poll::Ready(None);
         }
+        match self.after_joined.take() {
+            Some(None) => {
+                self.finished = true;
+                self.pieces.close();
+                return Poll::Ready(None);
+            }
+            Some(Some(error)) => return self.fail(error),
+            None => {}
+        }
         match self.pieces.poll_recv(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(piece))) => {
+                let Some(remaining) = self.remaining else {
+                    // A streamed body: an empty piece is its end.
+                    if piece.is_empty() {
+                        self.finished = true;
+                        self.pieces.close();
+                        return Poll::Ready(None);
+                    }
+                    let piece = self.join_waiting(piece);
+                    return Poll::Ready(Some(Ok(Frame::data(piece))));
+                };
                 let length = piece.len() as u64;
-                if length > self.remaining {
+                if length > remaining {
                     return self.fail(io::Error::other(
                         "PHP worker sent more body than it declared",
                     ));
                 }
-                self.remaining -= length;
-                self.finished = self.remaining == 0;
+                self.remaining = Some(remaining - length);
+                self.finished = remaining == length;
                 Poll::Ready(Some(Ok(Frame::data(piece))))
             }
             Poll::Ready(Some(Err(error))) => self.fail(error),
-            Poll::Ready(None) => {
-                let missing = self.remaining;
-                self.fail(io::Error::new(
+            Poll::Ready(None) => match self.remaining {
+                // The worker task went away without ending the stream; a
+                // chunked response must not end as if it were complete.
+                None => self.fail(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "PHP worker stream ended without STREAM_END",
+                )),
+                Some(missing) => self.fail(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     format!("PHP worker response ended with {missing} body bytes remaining"),
-                ))
-            }
+                )),
+            },
         }
     }
 
@@ -291,7 +453,11 @@ impl Body for WorkerBody {
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.remaining)
+        match self.remaining {
+            Some(remaining) => SizeHint::with_exact(remaining),
+            None if self.finished => SizeHint::with_exact(0),
+            None => SizeHint::default(),
+        }
     }
 }
 
@@ -363,6 +529,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_worker_stream_has_no_length_and_ends_at_its_empty_piece() {
+        let (sender, mut body) = WorkerBody::stream();
+        assert_eq!(body.size_hint().exact(), None);
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        sender.send(Ok(Bytes::new())).await.unwrap();
+        let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(data, Bytes::from_static(b"one"));
+        assert!(body.frame().await.is_none());
+        assert!(body.is_end_stream());
+        assert_eq!(body.size_hint().exact(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_worker_stream_dropped_without_its_end_is_an_error() {
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        drop(sender);
+        assert!(body.frame().await.unwrap().is_ok());
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_worker_stream_holds_only_a_few_chunks_before_its_sender_waits() {
+        let (sender, _body) = WorkerBody::stream();
+        for _ in 0..STREAM_CHUNKS_IN_FLIGHT {
+            sender.try_send(Ok(Bytes::from_static(b"x"))).unwrap();
+        }
+        assert!(sender.try_send(Ok(Bytes::from_static(b"x"))).is_err());
+    }
+
+    #[tokio::test]
     async fn early_eof_fails_once_and_then_ends() {
         let fixture = TempFile::with_bytes(b"short").await;
         let file = File::open(&fixture.path).await.expect("open body fixture");
@@ -383,6 +582,57 @@ mod tests {
             .expect("error frame")
             .expect_err("short file must not become a valid short response");
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn inline_file_body_streams_the_same_bounded_frames() {
+        let expected: Vec<u8> = (0..STATIC_FILE_CHUNK_SIZE * 2 + 17)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let fixture = TempFile::with_bytes(&expected).await;
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, expected.len() as u64);
+        let mut actual = Vec::new();
+        let mut frame_lengths = Vec::new();
+
+        assert_eq!(body.size_hint().exact(), Some(expected.len() as u64));
+        while let Some(frame) = body.frame().await {
+            let data = frame
+                .expect("file read should succeed")
+                .into_data()
+                .expect("file bodies only contain data");
+            frame_lengths.push(data.len());
+            actual.extend_from_slice(&data);
+        }
+
+        assert_eq!(actual, expected);
+        assert_eq!(
+            frame_lengths,
+            [STATIC_FILE_CHUNK_SIZE, STATIC_FILE_CHUNK_SIZE, 17]
+        );
+        assert!(body.is_end_stream());
+    }
+
+    #[tokio::test]
+    async fn inline_file_body_fails_on_early_eof_and_cuts_a_grown_file() {
+        let fixture = TempFile::with_bytes(b"short").await;
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, 10);
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"short"));
+        let error = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+
+        // A file longer than the length it was validated at is served only
+        // up to that length.
+        let file = std::fs::File::open(&fixture.path).expect("open body fixture");
+        let mut body = ResponseBody::file_inline(file, 3);
+        let only = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(only, Bytes::from_static(b"sho"));
         assert!(body.is_end_stream());
         assert!(body.frame().await.is_none());
     }
@@ -421,6 +671,45 @@ mod tests {
         let (sender, mut body) = WorkerBody::channel(2);
         sender.send(Ok(Bytes::from_static(b"too long"))).unwrap();
         assert!(body.frame().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stream_joins_only_the_chunks_already_waiting() {
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, "one");
+        // Three waiting chunks and the end come out as one frame, then the end.
+        for piece in [&b"a"[..], b"b", b"c", b""] {
+            sender.send(Ok(Bytes::from_static(piece))).await.unwrap();
+        }
+        let joined = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(joined, "abc");
+        assert!(body.frame().await.is_none());
+        assert!(body.is_end_stream());
+
+        // An error behind waiting chunks follows the chunks.
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"x"))).await.unwrap();
+        sender.send(Ok(Bytes::from_static(b"y"))).await.unwrap();
+        sender
+            .send(Err(io::Error::other("worker died")))
+            .await
+            .unwrap();
+        let joined = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(joined, "xy");
+        assert!(body.frame().await.unwrap().is_err());
+        assert!(body.frame().await.is_none());
+
+        // Frames stop growing at JOIN_BYTES.
+        let (sender, mut body) = WorkerBody::stream();
+        let large = Bytes::from(vec![7_u8; JOIN_BYTES / 2]);
+        for _ in 0..STREAM_CHUNKS_IN_FLIGHT {
+            sender.send(Ok(large.clone())).await.unwrap();
+        }
+        drop(sender);
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(frame.len(), JOIN_BYTES);
     }
 
     #[tokio::test]

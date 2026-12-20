@@ -17,7 +17,7 @@ use std::{
 use http_body_util::BodyExt;
 use hyper::{
     Request, Response, StatusCode, Version,
-    body::{Body, Incoming},
+    body::Body,
     header::{HeaderName, HeaderValue, SERVER},
 };
 use tokio::{
@@ -33,12 +33,13 @@ use crate::{
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
     php_protocol::{
-        MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, WorkerHttpVersion,
-        WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready, decode_shutdown_ack,
-        encode_request_frame, encode_shutdown, read_frame, read_response, write_frame,
-        write_request_frame_tracked,
+        MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, StreamFrame,
+        WorkerHttpVersion, WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready,
+        decode_shutdown_ack, encode_cancel, encode_request_frame, encode_shutdown, read_frame,
+        read_response, read_stream_frame, write_frame, write_request_frame_tracked,
     },
-    response_body::{ResponseBody, WorkerBody, WorkerBodySender},
+    request_body::RequestBody,
+    response_body::{ResponseBody, WorkerBody, WorkerBodySender, WorkerStreamSender},
     transport::ConnectionInfo,
 };
 
@@ -129,6 +130,8 @@ const COOLDOWN_BASE: Duration = Duration::from_secs(30);
 /// operator restart after a transient host problem.
 const COOLDOWN_MAX: Duration = Duration::from_secs(300);
 const RECYCLE_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// Least time between two readings of one worker's resident memory.
+const MEMORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a pool must have no live worker before that is worth reporting.
 ///
 /// A pool briefly drops to zero live workers during any ordinary replacement,
@@ -257,6 +260,14 @@ pub struct PhpWorkerPoolConfig {
     pub startup_timeout: Duration,
     pub max_requests: Option<u64>,
     pub max_worker_age: Option<Duration>,
+    /// Resident memory, in bytes, past which a generation is replaced once the
+    /// request that took it there has finished. Soft: a request is never cut
+    /// short for it. Linux and Windows; `config` rejects it elsewhere.
+    pub max_worker_memory: Option<u64>,
+    /// How long a generation that has served a request may stay idle before
+    /// it is replaced. PHP rarely returns memory to the system, so a worker
+    /// that once served a heavy request keeps it until replaced.
+    pub max_idle_time: Option<Duration>,
     /// The process-wide request-body ceiling. Every PHP pool compiled from one
     /// configuration shares one budget, because the resource being bounded is
     /// process memory, not a pool.
@@ -281,6 +292,21 @@ pub enum WorkerSpawnReason {
     Respawn,
     MaxRequests,
     MaxAge,
+    /// The previous generation passed `max_worker_memory`.
+    MaxMemory,
+    /// The previous generation stayed idle for `max_idle_time`.
+    MaxIdle,
+}
+
+impl WorkerSpawnReason {
+    /// A planned recycle, which holds the pool's one recycle permit until the
+    /// replacement is ready, as opposed to a first start or a respawn.
+    pub fn is_planned(self) -> bool {
+        matches!(
+            self,
+            Self::MaxRequests | Self::MaxAge | Self::MaxMemory | Self::MaxIdle
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -484,17 +510,24 @@ pub(crate) struct Begun {
     pub pending_cleanup: Option<PendingCleanup>,
 }
 
-/// The rest of a response sent in parts, which the worker task passes on to
-/// the client's body as it reads it.
-pub(crate) struct PendingBody {
-    sender: WorkerBodySender,
-    first: bytes::Bytes,
-    rest: PartReader,
-    body_length: usize,
-    deadline: Instant,
-    /// Whether the worker is free once the body is read, or still owes
-    /// CLEANUP_DONE.
-    complete: bool,
+/// The rest of a response that the worker task passes on to the client's
+/// body as it reads it: one sent in parts, or a stream.
+pub(crate) enum PendingBody {
+    Parts {
+        sender: WorkerBodySender,
+        first: bytes::Bytes,
+        rest: PartReader,
+        body_length: usize,
+        deadline: Instant,
+        /// Whether the worker is free once the body is read, or still owes
+        /// CLEANUP_DONE.
+        complete: bool,
+    },
+    Stream {
+        sender: WorkerStreamSender,
+        first: bytes::Bytes,
+        request_id: u64,
+    },
 }
 
 /// The most read from the pipe into one piece of a streamed body.
@@ -590,6 +623,12 @@ struct RunningWorker {
     pid: u32,
     next_request_id: u64,
     state: WorkerState,
+    /// The worker's shared body file, for RESPONSE_SHARED (Linux).
+    #[cfg(target_os = "linux")]
+    shared_body: Option<std::fs::File>,
+    /// The worker's stream ring, for STREAM_CHUNK_SHARED (Linux).
+    #[cfg(target_os = "linux")]
+    ring: Option<std::sync::Arc<stream_ring::StreamRing>>,
 }
 
 impl RunningWorker {
@@ -648,6 +687,20 @@ impl WorkerProcess {
         }
     }
 
+    /// Whether the process has already exited, as far as the reactor knows,
+    /// without a system call: the wait future is polled once and dropped.
+    /// Linux watches a worker through a pidfd, whose readiness the reactor
+    /// records as soon as the process ends; `try_wait` would ask the kernel
+    /// with `waitpid` on every request. Without a pidfd Tokio's own poll
+    /// calls `waitpid`, which is what `try_wait` did.
+    fn exited_now(&mut self) -> io::Result<Option<ExitReport>> {
+        let wait = std::pin::pin!(self.wait());
+        match std::future::Future::poll(wait, &mut Context::from_waker(std::task::Waker::noop())) {
+            Poll::Ready(report) => report.map(Some),
+            Poll::Pending => Ok(None),
+        }
+    }
+
     async fn terminate(&mut self) {
         match self {
             Self::Spawned(child) => terminate_child(child).await,
@@ -671,9 +724,16 @@ enum WorkerInput {
 /// The worker's protocol output: its standard output, or a forked worker's
 /// connection.
 enum WorkerOutput {
+    /// Not on Linux, where a spawned worker's stdout comes with a bulk
+    /// socket.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Pipe(ChildStdout),
+    /// A forked worker's socket.
     #[cfg(target_os = "linux")]
     Socket(tokio::net::unix::OwnedReadHalf),
+    /// A spawned worker's stdout pipe with its bulk socket.
+    #[cfg(target_os = "linux")]
+    Split(Box<worker_bulk::SplitOutput>),
 }
 
 impl AsyncWrite for WorkerInput {
@@ -736,6 +796,8 @@ impl AsyncRead for WorkerOutput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_read(context, buffer),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_read(context, buffer),
+            #[cfg(target_os = "linux")]
+            Self::Split(split) => Pin::new(split.as_mut()).poll_read(context, buffer),
         }
     }
 }
@@ -802,6 +864,10 @@ impl PhpWorker {
             child: WorkerProcess::Forked(forked.process),
             stdin: WorkerInput::Socket(stdin),
             stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Socket(stdout)),
+            #[cfg(target_os = "linux")]
+            shared_body: None,
+            #[cfg(target_os = "linux")]
+            ring: None,
             stderr_task: None,
             pid: forked.pid,
             next_request_id: 1,
@@ -877,6 +943,16 @@ impl PhpWorker {
                 .await;
         }
         let mut command = worker_command(&self.config);
+        #[cfg(target_os = "linux")]
+        let shared_body = shared_body::attach(&mut command);
+        #[cfg(target_os = "linux")]
+        let ring = stream_ring::StreamRing::attach(&mut command);
+        #[cfg(target_os = "linux")]
+        let channel =
+            worker_bulk::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
+                executable: self.config.executable.clone(),
+                source,
+            })?;
         let mut child = if let Some(spawn_gate) = spawn_gate {
             let phase = spawn_gate
                 .phase
@@ -895,19 +971,32 @@ impl PhpWorker {
             executable: self.config.executable.clone(),
             source,
         })?;
+        // The command holds the child's ends of its stdio until dropped; the
+        // worker's exit must be the last close, so that it reads as EOF.
+        drop(command);
+        #[cfg(target_os = "linux")]
+        if let Some(ring) = &ring {
+            ring.spawned();
+        }
         let spawned_pid = child.id().ok_or_else(|| {
             PhpWorkerError::Startup("spawned PHP process has no process ID".to_owned())
         })?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdin was not piped".to_owned()))?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned()))?;
         #[cfg(target_os = "linux")]
-        pipe_capacity::grow(&stdout);
+        let (stdin, mut stdout) = channel.into_parent(&mut child).map_err(|error| {
+            PhpWorkerError::Startup(format!(
+                "PHP worker bulk socket could not be registered: {error}"
+            ))
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let (stdin, mut stdout) = {
+            let stdin = child.stdin.take().ok_or_else(|| {
+                PhpWorkerError::Startup("PHP worker stdin was not piped".to_owned())
+            })?;
+            let stdout = child.stdout.take().ok_or_else(|| {
+                PhpWorkerError::Startup("PHP worker stdout was not piped".to_owned())
+            })?;
+            (WorkerInput::Pipe(stdin), WorkerOutput::Pipe(stdout))
+        };
         let stderr = child
             .stderr
             .take()
@@ -964,8 +1053,12 @@ impl PhpWorker {
         };
         self.inner = WorkerSlot::Running(Box::new(RunningWorker {
             child: WorkerProcess::Spawned(child),
-            stdin: WorkerInput::Pipe(stdin),
-            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Pipe(stdout)),
+            stdin,
+            stdout: BufReader::with_capacity(WORKER_READ_BUFFER, stdout),
+            #[cfg(target_os = "linux")]
+            shared_body,
+            #[cfg(target_os = "linux")]
+            ring,
             stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
@@ -1015,19 +1108,24 @@ impl PhpWorker {
     ) -> Result<WorkerResponse, PhpWorkerError> {
         let mut begun = self.begin(request).await?;
         if let Some(body) = begun.pending_body {
-            self.finish_body(body).await?;
-            // Nobody reads the body while it is pumped here, so all of it
-            // waits in the channel; join it so tests see one buffer.
+            // The body is read while it is pumped: a stream's channel is
+            // bounded, so it would otherwise wait for a reader forever. Join
+            // it so tests see one buffer.
             let mut stream = begun.response.stream.take().expect("a streamed body");
-            let mut joined = Vec::new();
-            while let Some(frame) = stream.frame().await {
-                let data = frame
-                    .map_err(|error| PhpWorkerError::Request(error.to_string()))?
-                    .into_data()
-                    .expect("worker bodies only contain data");
-                joined.extend_from_slice(&data);
-            }
-            begun.response.body = joined.into();
+            let drain = async {
+                let mut joined = Vec::new();
+                while let Some(frame) = stream.frame().await {
+                    let data = frame
+                        .map_err(|error| PhpWorkerError::Request(error.to_string()))?
+                        .into_data()
+                        .expect("worker bodies only contain data");
+                    joined.extend_from_slice(&data);
+                }
+                Ok::<_, PhpWorkerError>(joined)
+            };
+            let (pumped, joined) = tokio::join!(self.finish_body(body), drain);
+            pumped?;
+            begun.response.body = joined?.into();
         }
         if let Some(pending) = begun.pending_cleanup {
             self.finish_cleanup(pending).await?;
@@ -1052,7 +1150,7 @@ impl PhpWorker {
     ) -> Result<SentRequest, PhpWorkerError> {
         let started = Instant::now();
         let prior_exit = match &mut self.inner {
-            WorkerSlot::Running(worker) => worker.child.try_wait(),
+            WorkerSlot::Running(worker) => worker.child.exited_now(),
             WorkerSlot::Unavailable(reason) => {
                 return Err(PhpWorkerError::Unavailable(reason.clone()));
             }
@@ -1140,9 +1238,24 @@ impl PhpWorker {
             let request_id = sent.request_id;
             let read = async {
                 let start = read_response(&mut worker.stdout, limit, allow_before_cleanup).await?;
+                #[cfg(target_os = "linux")]
+                let start = match start {
+                    ResponseStart::Shared {
+                        mut head,
+                        commit,
+                        length,
+                    } => {
+                        head.body = shared_body::read(worker.shared_body.as_ref(), length)?;
+                        ResponseStart::Whole(head, commit)
+                    }
+                    other => other,
+                };
                 let response_id = match &start {
+                    ResponseStart::Shared { head, .. } => head.request_id,
                     ResponseStart::Whole(response, _) => response.request_id,
-                    ResponseStart::Parts { head, .. } => head.request_id,
+                    ResponseStart::Parts { head, .. } | ResponseStart::Stream { head, .. } => {
+                        head.request_id
+                    }
                 };
                 if response_id != request_id {
                     return Err(ProtocolError::Invalid(format!(
@@ -1186,6 +1299,13 @@ impl PhpWorker {
                     pending_cleanup: cleanup(commit),
                 })
             }
+            Ok(ResponseStart::Shared { .. }) => Err(self
+                .fail_transaction(TransactionFailure {
+                    started: true,
+                    timed_out: false,
+                    message: "RESPONSE_SHARED from a worker without a shared body file".to_owned(),
+                })
+                .await),
             Ok(ResponseStart::Parts {
                 mut head,
                 commit,
@@ -1199,7 +1319,7 @@ impl PhpWorker {
                 head.stream = Some(body);
                 Ok(Begun {
                     response: head,
-                    pending_body: Some(PendingBody {
+                    pending_body: Some(PendingBody::Parts {
                         sender,
                         first,
                         rest,
@@ -1210,8 +1330,182 @@ impl PhpWorker {
                     pending_cleanup: cleanup(commit),
                 })
             }
+            Ok(ResponseStart::Stream { mut head, first }) => {
+                // The head goes to the client now, without a length; the
+                // chunks follow as the worker writes them.
+                let (sender, body) = WorkerBody::stream();
+                head.stream = Some(body);
+                Ok(Begun {
+                    response: head,
+                    pending_body: Some(PendingBody::Stream {
+                        sender,
+                        first,
+                        request_id: sent.request_id,
+                    }),
+                    pending_cleanup: None,
+                })
+            }
             Err(failure) => Err(self.fail_transaction(failure).await),
         }
+    }
+
+    /// Reads the rest of a response that is still in the pipe and passes it
+    /// to the client's body.
+    pub(crate) async fn finish_body(&mut self, pending: PendingBody) -> Result<(), PhpWorkerError> {
+        match pending {
+            PendingBody::Parts {
+                sender,
+                first,
+                rest,
+                body_length,
+                deadline,
+                complete,
+            } => {
+                self.finish_parts(sender, first, rest, body_length, deadline, complete)
+                    .await
+            }
+            PendingBody::Stream {
+                sender,
+                first,
+                request_id,
+            } => self.finish_stream(sender, first, request_id).await,
+        }
+    }
+
+    /// Passes a streamed response's chunks to the client until STREAM_END.
+    ///
+    /// Each chunk must arrive within the request timeout of the one before
+    /// it, so a stream may last as long as its worker keeps writing (SSE
+    /// with a heartbeat) while a worker that stops writing is caught. The
+    /// channel to the client is bounded: a worker that writes faster than its
+    /// client reads waits for it, up to the same timeout, after which the
+    /// client counts as gone and its response is cut. A client that leaves is told to the worker with CANCEL,
+    /// once; the worker still ends the stream, and the chunks it writes until
+    /// then are read and dropped, so the pipe stays in step.
+    async fn finish_stream(
+        &mut self,
+        sender: WorkerStreamSender,
+        first: bytes::Bytes,
+        request_id: u64,
+    ) -> Result<(), PhpWorkerError> {
+        let idle = self.timeouts.request;
+        let WorkerSlot::Running(worker) = &mut self.inner else {
+            let _ = sender.try_send(Err(io::Error::other("PHP worker stopped mid-response")));
+            return Err(PhpWorkerError::Request(
+                "worker stopped before finishing its response".to_owned(),
+            ));
+        };
+        enum Next {
+            Frame(Result<Result<StreamFrame, ProtocolError>, tokio::time::error::Elapsed>),
+            ClientGone,
+        }
+        // `None` once the client has gone, or stalled for the idle timeout:
+        // the rest of the stream is then read and dropped.
+        let mut sender = Some(sender);
+        if !first.is_empty() {
+            deliver(&mut sender, first, idle).await;
+        }
+        let mut cancelled = false;
+        let failure = loop {
+            if sender.as_ref().is_none_or(mpsc::Sender::is_closed) {
+                sender = None;
+                if !cancelled {
+                    cancelled = true;
+                    if let Err(error) =
+                        write_frame(&mut worker.stdin, &encode_cancel(request_id)).await
+                    {
+                        break PhpWorkerError::Request(format!(
+                            "telling the worker its client left failed: {error}"
+                        ));
+                    }
+                }
+            }
+            let next = tokio::select! {
+                frame = tokio::time::timeout(idle, read_stream_frame(&mut worker.stdout, request_id)) => {
+                    Next::Frame(frame)
+                }
+                () = async {
+                    match &sender {
+                        Some(sender) => sender.closed().await,
+                        None => std::future::pending().await,
+                    }
+                } => Next::ClientGone,
+            };
+            match next {
+                Next::ClientGone => sender = None,
+                Next::Frame(Err(_)) => {
+                    break PhpWorkerError::ExecutionTimeout(format!(
+                        "streamed response sent nothing for {} ms",
+                        idle.as_millis()
+                    ));
+                }
+                Next::Frame(Ok(Err(error))) => {
+                    break PhpWorkerError::Request(format!(
+                        "reading the streamed response failed: {error}"
+                    ));
+                }
+                Next::Frame(Ok(Ok(StreamFrame::End))) => {
+                    worker.state = WorkerState::Ready;
+                    // The end goes after the chunks still queued for the
+                    // client; the worker need not wait for them.
+                    if let Some(sender) = sender
+                        && let Err(mpsc::error::TrySendError::Full(end)) =
+                            sender.try_send(Ok(bytes::Bytes::new()))
+                    {
+                        tokio::spawn(async move {
+                            let _ = sender.send(end).await;
+                        });
+                    }
+                    return Ok(());
+                }
+                Next::Frame(Ok(Ok(StreamFrame::Chunk(chunk)))) => {
+                    if !chunk.is_empty() {
+                        deliver(&mut sender, chunk, idle).await;
+                    }
+                }
+                Next::Frame(Ok(Ok(StreamFrame::Shared { position, length }))) => {
+                    #[cfg(target_os = "linux")]
+                    let chunk = match &worker.ring {
+                        Some(ring) => {
+                            // Chunks right after it whose frames are already
+                            // read in go out with it, as one view.
+                            let length = length
+                                + stream_ring::buffered_continuation(
+                                    &mut worker.stdout,
+                                    request_id,
+                                    position.saturating_add(length),
+                                );
+                            ring.take(position, length)
+                        }
+                        None => Err(ProtocolError::Invalid(
+                            "STREAM_CHUNK_SHARED from a worker without a stream ring".to_owned(),
+                        )),
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let chunk: Result<bytes::Bytes, ProtocolError> = {
+                        let _ = (position, length);
+                        Err(ProtocolError::Invalid(
+                            "STREAM_CHUNK_SHARED is Linux only".to_owned(),
+                        ))
+                    };
+                    match chunk {
+                        Ok(chunk) => deliver(&mut sender, chunk, idle).await,
+                        Err(error) => {
+                            break PhpWorkerError::Request(format!(
+                                "reading the streamed response failed: {error}"
+                            ));
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(sender) = sender {
+            // A full channel drops the error with the sender, which ends the
+            // body as an error all the same.
+            let _ = sender.try_send(Err(io::Error::other(failure.to_string())));
+        }
+        fail_worker(&mut self.inner, &failure.to_string()).await;
+        Err(failure)
     }
 
     /// Reads the rest of a response sent in parts and passes each piece to
@@ -1223,15 +1517,15 @@ impl PhpWorker {
     /// of the response is still in the pipe and is read and dropped, so the
     /// worker stays in step. The request's execution timeout covers the body
     /// as it covers the rest of the response.
-    pub(crate) async fn finish_body(&mut self, pending: PendingBody) -> Result<(), PhpWorkerError> {
-        let PendingBody {
-            sender,
-            first,
-            mut rest,
-            body_length,
-            deadline,
-            complete,
-        } = pending;
+    async fn finish_parts(
+        &mut self,
+        sender: WorkerBodySender,
+        first: bytes::Bytes,
+        mut rest: PartReader,
+        body_length: usize,
+        deadline: Instant,
+        complete: bool,
+    ) -> Result<(), PhpWorkerError> {
         let WorkerSlot::Running(worker) = &mut self.inner else {
             let _ = sender.send(Err(io::Error::other("PHP worker stopped mid-response")));
             return Err(PhpWorkerError::Request(
@@ -1547,6 +1841,10 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
+        .env_remove(SHARED_BODY_ENV)
+        .env_remove(BULK_ENV)
+        .env_remove(RING_ENV)
+        .env_remove(RING_BYTES_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1564,6 +1862,12 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         command.env(RESPOND_BEFORE_CLEANUP_ENV, "1");
     }
     command.env(MAX_RESPONSE_SIZE_ENV, config.max_response_size.to_string());
+    // systemd's notification variables describe Hamster, not its workers
+    // (`crate::sd_notify`). Removed after the configured `env`, so a pool
+    // cannot hand them back to PHP either.
+    for name in crate::sd_notify::ENVIRONMENT {
+        command.env_remove(name);
+    }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     // Linux has no Job Object. Without this a worker in the middle of a
@@ -1823,6 +2127,8 @@ impl PhpWorkerPool {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         };
         let slots = (0..workers)
@@ -1883,6 +2189,14 @@ impl PhpWorkerPool {
 
     pub fn max_worker_age(&self) -> Option<Duration> {
         self.shared.config.max_worker_age
+    }
+
+    pub fn max_worker_memory(&self) -> Option<u64> {
+        self.shared.config.max_worker_memory
+    }
+
+    pub fn max_idle_time(&self) -> Option<Duration> {
+        self.shared.config.max_idle_time
     }
 
     pub fn max_response_size(&self) -> usize {
@@ -2142,7 +2456,7 @@ impl PhpWorkerPool {
 
     pub(crate) async fn serve_http(
         &self,
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
     ) -> HandlerResponse {
@@ -2195,7 +2509,7 @@ impl PhpWorkerPool {
     /// without a PHP distribution.
     #[cfg(test)]
     pub(crate) async fn test_body_echo(
-        request: Request<Incoming>,
+        request: Request<RequestBody>,
         connection: ConnectionInfo,
         body_read_timeout: Duration,
         budget: &Arc<BodyBudget>,
@@ -2677,10 +2991,7 @@ async fn run_worker_generation(
             .expect("started PHP generation must have a PID");
         shared.mark_ready(slot, generation, pid, spawn_reason, spawned_at);
     }
-    if matches!(
-        spawn_reason,
-        WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-    ) {
+    if spawn_reason.is_planned() {
         shared.release_recycle(slot);
     }
     let cleaning = Arc::new(AtomicBool::new(false));
@@ -2700,10 +3011,7 @@ async fn run_worker_generation(
         };
     }
 
-    let mut next_recycle_check = shared
-        .config
-        .max_worker_age
-        .map(|maximum| (spawned_at + maximum, WorkerSpawnReason::MaxAge));
+    let mut plan = RecyclePlan::new(&shared.config, spawned_at, worker.pid());
     // A job taken while the previous request cleaned up, and its request if
     // that was already written to PHP.
     let mut carried: Option<(PhpJob, Option<SentRequest>)> = None;
@@ -2711,6 +3019,7 @@ async fn run_worker_generation(
         let (job, sent) = if let Some(carried) = carried.take() {
             carried
         } else {
+            let wake = plan.next_wake();
             let command = tokio::select! {
                 command = worker_rx.recv() => command,
                 // An idle worker that dies is found now, not on the job sent
@@ -2729,12 +3038,12 @@ async fn run_worker_generation(
                     }
                 }
                 _ = async {
-                    match next_recycle_check {
-                        Some((deadline, _)) => tokio::time::sleep_until(deadline.into()).await,
+                    match wake {
+                        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
                         None => pending::<()>().await,
                     }
                 } => {
-                    let Some((_, reason)) = next_recycle_check else {
+                    let Some(reason) = plan.due(Instant::now()) else {
                         continue;
                     };
                     if shared.try_acquire_recycle(slot) {
@@ -2750,7 +3059,7 @@ async fn run_worker_generation(
                         ).await;
                         return GenerationExit { slot, generation, idle_tx, outcome };
                     }
-                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
+                    plan.postpone(reason, Instant::now());
                     continue;
                 }
             };
@@ -2795,7 +3104,7 @@ async fn run_worker_generation(
                 {
                     return cleanup_failed(slot, generation, idle_tx, &shared, &error);
                 }
-                let recycle_reason = recycle_due(&shared, request_count, spawned_at);
+                let recycle_reason = plan.after_request(request_count, Instant::now());
                 if let Some(pending) = begun.pending_cleanup {
                     // The client has its response and PHP is cleaning
                     // up. Offer this generation for the next job now,
@@ -2910,7 +3219,7 @@ async fn run_worker_generation(
                             outcome,
                         };
                     }
-                    next_recycle_check = Some((Instant::now() + RECYCLE_RETRY_DELAY, reason));
+                    plan.postpone(reason, Instant::now());
                 }
                 shared.mark_ready_after_job(slot, generation);
                 if shared.publish_idle(&idle_tx, idle()).is_err() {
@@ -2958,27 +3267,269 @@ fn job_error(error: &PhpWorkerError, message: String) -> PoolJobError {
     }
 }
 
-/// Whether a generation that has just served `request_count` requests is due
-/// for a planned recycle.
-fn recycle_due(
-    shared: &PoolShared,
-    request_count: u64,
-    spawned_at: Instant,
-) -> Option<WorkerSpawnReason> {
-    if shared
-        .config
-        .max_requests
-        .is_some_and(|maximum| request_count >= maximum)
-    {
-        Some(WorkerSpawnReason::MaxRequests)
-    } else if shared
-        .config
-        .max_worker_age
-        .is_some_and(|maximum| spawned_at.elapsed() >= maximum)
-    {
-        Some(WorkerSpawnReason::MaxAge)
-    } else {
+/// When a generation is next due for a planned recycle, and why.
+///
+/// Four limits feed it: `max_requests` and `max_worker_memory` are decided
+/// after a request, `max_worker_age` and `max_idle_time` by a timer while the
+/// generation is idle. Resident memory is read at most once per
+/// [`MEMORY_CHECK_INTERVAL`]: a request that finishes sooner than that after
+/// the last reading arms a timer for the next one instead, so the read stays
+/// off the hot path and a worker that grew and then went quiet is still found.
+///
+/// Only one slot of a pool recycles at a time. A generation that is due but
+/// finds the permit taken is [`postpone`](Self::postpone)d and asks again
+/// after [`RECYCLE_RETRY_DELAY`].
+struct RecyclePlan {
+    max_requests: Option<u64>,
+    /// `spawned_at + max_worker_age`.
+    age_deadline: Option<Instant>,
+    /// Cleared once an age recycle is postponed: the retry carries it.
+    age_timer: bool,
+    max_idle: Option<Duration>,
+    /// End of the last request; `None` before the first, so a worker that
+    /// never served is not replaced for idling, and while an idle recycle
+    /// waits for the permit.
+    last_served: Option<Instant>,
+    max_memory: Option<u64>,
+    pid: Option<u32>,
+    memory_read_at: Option<Instant>,
+    /// A reading skipped because the last was too recent, to be taken then.
+    memory_due_at: Option<Instant>,
+    retry: Option<(Instant, WorkerSpawnReason)>,
+}
+
+impl RecyclePlan {
+    fn new(config: &PhpWorkerPoolConfig, spawned_at: Instant, pid: Option<u32>) -> Self {
+        Self {
+            max_requests: config.max_requests,
+            age_deadline: config.max_worker_age.map(|maximum| spawned_at + maximum),
+            age_timer: true,
+            max_idle: config.max_idle_time,
+            last_served: None,
+            max_memory: config.max_worker_memory,
+            pid,
+            memory_read_at: None,
+            memory_due_at: None,
+            retry: None,
+        }
+    }
+
+    fn idle_deadline(&self) -> Option<Instant> {
+        Some(self.last_served? + self.max_idle?)
+    }
+
+    /// The earliest instant the idle generation must wake to look again.
+    fn next_wake(&self) -> Option<Instant> {
+        [
+            self.retry.map(|(at, _)| at),
+            self.memory_due_at,
+            self.age_deadline.filter(|_| self.age_timer),
+            self.idle_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Whether a generation that has just served `request_count` requests is
+    /// due for a planned recycle.
+    fn after_request(&mut self, request_count: u64, now: Instant) -> Option<WorkerSpawnReason> {
+        self.last_served = Some(now);
+        if self
+            .max_requests
+            .is_some_and(|maximum| request_count >= maximum)
+        {
+            return Some(WorkerSpawnReason::MaxRequests);
+        }
+        if self.age_deadline.is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxAge);
+        }
+        if self.memory_exceeded(now) {
+            return Some(WorkerSpawnReason::MaxMemory);
+        }
+        // An idle recycle waiting for the permit no longer applies: the
+        // generation was busy again, and its idle time starts over.
+        if matches!(self.retry, Some((_, WorkerSpawnReason::MaxIdle))) {
+            self.retry = None;
+        }
         None
+    }
+
+    /// The reason an idle generation woken by [`next_wake`](Self::next_wake)
+    /// is due, if any.
+    fn due(&mut self, now: Instant) -> Option<WorkerSpawnReason> {
+        if let Some((at, reason)) = self.retry
+            && now >= at
+        {
+            self.retry = None;
+            return Some(reason);
+        }
+        if self.memory_due_at.is_some_and(|at| now >= at) && self.memory_exceeded(now) {
+            return Some(WorkerSpawnReason::MaxMemory);
+        }
+        if self.age_timer && self.age_deadline.is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxAge);
+        }
+        if self.idle_deadline().is_some_and(|deadline| now >= deadline) {
+            return Some(WorkerSpawnReason::MaxIdle);
+        }
+        None
+    }
+
+    /// Another slot holds the recycle permit: ask again shortly, and stop the
+    /// timer that fired from firing again meanwhile.
+    fn postpone(&mut self, reason: WorkerSpawnReason, now: Instant) {
+        self.retry = Some((now + RECYCLE_RETRY_DELAY, reason));
+        match reason {
+            WorkerSpawnReason::MaxAge => self.age_timer = false,
+            WorkerSpawnReason::MaxIdle => self.last_served = None,
+            _ => {}
+        }
+    }
+
+    /// Reads resident memory unless it was read less than
+    /// [`MEMORY_CHECK_INTERVAL`] ago, in which case the next reading is armed.
+    fn memory_exceeded(&mut self, now: Instant) -> bool {
+        let Some(maximum) = self.max_memory else {
+            return false;
+        };
+        if let Some(read_at) = self.memory_read_at
+            && now < read_at + MEMORY_CHECK_INTERVAL
+        {
+            self.memory_due_at = Some(read_at + MEMORY_CHECK_INTERVAL);
+            return false;
+        }
+        self.memory_read_at = Some(now);
+        self.memory_due_at = None;
+        self.pid
+            .and_then(resident_memory::bytes)
+            .is_some_and(|bytes| bytes > maximum)
+    }
+}
+
+#[cfg(test)]
+mod recycle_plan_tests {
+    use super::*;
+
+    fn new_plan(
+        max_requests: Option<u64>,
+        max_worker_age: Option<Duration>,
+        max_worker_memory: Option<u64>,
+        max_idle_time: Option<Duration>,
+        spawned_at: Instant,
+    ) -> RecyclePlan {
+        RecyclePlan {
+            max_requests,
+            age_deadline: max_worker_age.map(|maximum| spawned_at + maximum),
+            age_timer: true,
+            max_idle: max_idle_time,
+            last_served: None,
+            max_memory: max_worker_memory,
+            // This test process stands in for a worker: its own resident
+            // memory is always far above one byte.
+            pid: Some(std::process::id()),
+            memory_read_at: None,
+            memory_due_at: None,
+            retry: None,
+        }
+    }
+
+    #[test]
+    fn idle_time_counts_only_after_a_served_request() {
+        let start = Instant::now();
+        let idle = Duration::from_secs(5);
+        let mut plan = new_plan(None, None, None, Some(idle), start);
+        assert_eq!(
+            plan.next_wake(),
+            None,
+            "a never-used worker is not idle-recycled"
+        );
+        assert_eq!(plan.after_request(1, start), None);
+        assert_eq!(plan.next_wake(), Some(start + idle));
+        assert_eq!(plan.due(start + idle - Duration::from_millis(1)), None);
+        assert_eq!(plan.due(start + idle), Some(WorkerSpawnReason::MaxIdle));
+    }
+
+    #[test]
+    fn a_postponed_idle_recycle_is_dropped_once_the_worker_serves_again() {
+        let start = Instant::now();
+        let idle = Duration::from_secs(5);
+        let mut plan = new_plan(None, None, None, Some(idle), start);
+        plan.after_request(1, start);
+        let due = start + idle;
+        assert_eq!(plan.due(due), Some(WorkerSpawnReason::MaxIdle));
+        plan.postpone(WorkerSpawnReason::MaxIdle, due);
+        assert_eq!(plan.next_wake(), Some(due + RECYCLE_RETRY_DELAY));
+        let served = due + Duration::from_millis(10);
+        assert_eq!(plan.after_request(2, served), None);
+        assert_eq!(plan.next_wake(), Some(served + idle));
+    }
+
+    #[test]
+    fn memory_is_read_at_most_once_per_interval_and_a_skipped_reading_is_armed() {
+        let start = Instant::now();
+        let mut plan = new_plan(None, None, Some(1), None, start);
+        assert_eq!(
+            plan.after_request(1, start),
+            Some(WorkerSpawnReason::MaxMemory)
+        );
+        // Too soon for another reading: none is taken, the next is armed.
+        let soon = start + Duration::from_millis(10);
+        assert_eq!(plan.after_request(2, soon), None);
+        assert_eq!(plan.next_wake(), Some(start + MEMORY_CHECK_INTERVAL));
+        assert_eq!(plan.due(soon), None);
+        assert_eq!(
+            plan.due(start + MEMORY_CHECK_INTERVAL),
+            Some(WorkerSpawnReason::MaxMemory)
+        );
+    }
+
+    #[test]
+    fn memory_under_the_limit_does_not_recycle() {
+        let start = Instant::now();
+        let mut plan = new_plan(None, None, Some(u64::MAX), None, start);
+        assert_eq!(plan.after_request(1, start), None);
+        assert_eq!(plan.next_wake(), None);
+    }
+
+    #[test]
+    fn requests_then_age_then_memory_decide_after_a_request() {
+        let start = Instant::now();
+        let age = Duration::from_secs(60);
+        let mut plan = new_plan(Some(2), Some(age), Some(1), None, start);
+        assert_eq!(
+            plan.after_request(2, start),
+            Some(WorkerSpawnReason::MaxRequests)
+        );
+        let mut plan = new_plan(None, Some(age), Some(1), None, start);
+        assert_eq!(
+            plan.after_request(1, start + age),
+            Some(WorkerSpawnReason::MaxAge)
+        );
+    }
+
+    #[test]
+    fn a_postponed_age_recycle_retries_instead_of_refiring() {
+        let start = Instant::now();
+        let age = Duration::from_secs(1);
+        let mut plan = new_plan(None, Some(age), None, None, start);
+        let due = start + age;
+        assert_eq!(plan.due(due), Some(WorkerSpawnReason::MaxAge));
+        plan.postpone(WorkerSpawnReason::MaxAge, due);
+        assert_eq!(plan.next_wake(), Some(due + RECYCLE_RETRY_DELAY));
+        assert_eq!(plan.due(due + Duration::from_millis(1)), None);
+        assert_eq!(
+            plan.due(due + RECYCLE_RETRY_DELAY),
+            Some(WorkerSpawnReason::MaxAge)
+        );
+    }
+
+    #[test]
+    fn planned_reasons_hold_the_recycle_permit() {
+        assert!(WorkerSpawnReason::MaxMemory.is_planned());
+        assert!(WorkerSpawnReason::MaxIdle.is_planned());
+        assert!(!WorkerSpawnReason::Respawn.is_planned());
+        assert!(!WorkerSpawnReason::Initial.is_planned());
     }
 }
 
@@ -3326,12 +3877,7 @@ fn handle_serving_exit(
     match &exit.outcome {
         GenerationOutcome::ExecutionTimeout(reason) => {
             shared.record_exit(&exit, reason.clone());
-            if was_recycling
-                || matches!(
-                    prior_reason,
-                    WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-                )
-            {
+            if was_recycling || prior_reason.is_planned() {
                 shared.release_recycle(exit.slot);
             }
             let timeouts = shared.record_execution_timeout(exit.slot);
@@ -3357,12 +3903,7 @@ fn handle_serving_exit(
         }
         GenerationOutcome::Failed(reason) | GenerationOutcome::BootstrapFailed(reason) => {
             shared.record_exit(&exit, reason.clone());
-            if was_recycling
-                || matches!(
-                    prior_reason,
-                    WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-                )
-            {
+            if was_recycling || prior_reason.is_planned() {
                 shared.release_recycle(exit.slot);
             }
             let failures = shared.increment_failure(exit.slot);
@@ -3436,12 +3977,7 @@ fn handle_shutdown_exit(
             snapshot.state == WorkerLifecycleState::Recycling,
         )
     };
-    if was_recycling
-        || matches!(
-            prior_reason,
-            WorkerSpawnReason::MaxRequests | WorkerSpawnReason::MaxAge
-        )
-    {
+    if was_recycling || prior_reason.is_planned() {
         shared.release_recycle(exit.slot);
     }
     let reason = match &exit.outcome {
@@ -3791,6 +4327,29 @@ enum HttpRequestError {
 }
 
 fn body_admission_response(error: HttpRequestError) -> HandlerResponse {
+    // Refused before its body was read to the end: HTTP/1.1 cannot carry
+    // another request on this connection, and Hyper closes it after the
+    // response. Saying so lets a client that pools connections open a new
+    // one instead of sending its next request into the close (RFC 9112,
+    // section 9.6). HTTP/2 and HTTP/3 drop the header; their streams end
+    // on their own.
+    let body_unread = matches!(
+        error,
+        HttpRequestError::TooLarge
+            | HttpRequestError::Timeout
+            | HttpRequestError::Body
+            | HttpRequestError::BudgetExhausted
+    );
+    let mut response = body_refusal(error);
+    if body_unread {
+        response
+            .headers_mut()
+            .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+fn body_refusal(error: HttpRequestError) -> HandlerResponse {
     match error {
         HttpRequestError::UnsupportedVersion => simple_response(
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
@@ -3835,7 +4394,7 @@ pub(crate) struct AdmittedRequest {
 const BODY_GROWTH_FLOOR: usize = 8 * 1_024;
 
 async fn http_request(
-    request: Request<Incoming>,
+    request: Request<RequestBody>,
     connection: ConnectionInfo,
     body_read_timeout: Duration,
     budget: &Arc<BodyBudget>,
@@ -3846,6 +4405,7 @@ async fn http_request(
         Version::HTTP_10 => WorkerHttpVersion::Http10,
         Version::HTTP_11 => WorkerHttpVersion::Http11,
         Version::HTTP_2 => WorkerHttpVersion::Http2,
+        Version::HTTP_3 => WorkerHttpVersion::Http3,
         _ => return Err(HttpRequestError::UnsupportedVersion),
     };
     if parts.headers.len() > MAX_HEADERS {
@@ -3894,7 +4454,7 @@ async fn http_request(
 }
 
 async fn read_http_body(
-    body: &mut Incoming,
+    body: &mut RequestBody,
     declared: usize,
     limit: usize,
     reservation: &mut BodyReservation,
@@ -3967,24 +4527,14 @@ fn build_worker_request(
     bytes: Vec<u8>,
 ) -> WorkerRequest {
     let transport = connection.transport();
-    let uri = parts.uri.to_string();
-    let path = parts.uri.path();
-    let query = parts.uri.query().unwrap_or_default();
-    let headers = parts
-        .headers
-        .iter()
-        .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect();
     WorkerRequest {
         http_version,
         scheme: connection.scheme(),
         peer_addr: transport.peer_addr(),
         local_addr: transport.local_addr(),
-        method: parts.method.as_str().as_bytes().to_vec(),
-        uri: uri.into_bytes(),
-        path: path.as_bytes().to_vec(),
-        query: query.as_bytes().to_vec(),
-        headers,
+        method: parts.method,
+        target: parts.uri,
+        headers: parts.headers,
         body: bytes,
     }
 }
@@ -4005,7 +4555,8 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
         if reserved_response_header(&name) {
             return Err(format!("worker may not set response header {name}"));
         }
-        let value = HeaderValue::from_bytes(&raw_value).map_err(|error| error.to_string())?;
+        // Shares the payload's buffer instead of copying the value.
+        let value = HeaderValue::from_maybe_shared(raw_value).map_err(|error| error.to_string())?;
         response.headers_mut().append(name, value);
     }
     response
@@ -4030,6 +4581,21 @@ fn reserved_response_header(name: &HeaderName) -> bool {
     )
 }
 
+/// Passes one chunk of a streamed response to its client, waiting while the
+/// client reads up to `idle`. A client gone, or one that read nothing for
+/// that long, is let go: dropping the sender ends its body as an error.
+async fn deliver(sender: &mut Option<WorkerStreamSender>, chunk: bytes::Bytes, idle: Duration) {
+    let Some(current) = sender else {
+        return;
+    };
+    if !matches!(
+        tokio::time::timeout(idle, current.send(Ok(chunk))).await,
+        Ok(Ok(()))
+    ) {
+        *sender = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{error::Error, sync::Arc};
@@ -4048,6 +4614,23 @@ mod tests {
             executable: root.join(PHP_RELATIVE_PATH),
             script: root.join("fixtures/php-worker").join(script),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn workers_never_inherit_the_systemd_notification_socket() {
+        let mut config = worker_config("worker.php");
+        // Even a pool that names the variables cannot pass them on.
+        config
+            .env
+            .insert("NOTIFY_SOCKET".to_owned(), "/run/systemd/notify".to_owned());
+        let command = worker_command(&config);
+        let envs: Vec<_> = command.as_std().get_envs().collect();
+        for name in crate::sd_notify::ENVIRONMENT {
+            assert!(
+                envs.contains(&(std::ffi::OsStr::new(name), None)),
+                "{name} must be removed from the worker environment"
+            );
         }
     }
 
@@ -4084,6 +4667,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }))
     }
@@ -4101,19 +4686,17 @@ mod tests {
         } else {
             format!("{path}?{query}")
         };
+        let mut headers = hyper::HeaderMap::new();
+        headers.append("x-repeat", HeaderValue::from_static("one"));
+        headers.append("x-repeat", HeaderValue::from_static("two"));
         WorkerRequest {
             http_version: WorkerHttpVersion::Http11,
             scheme: crate::transport::Scheme::Http,
             peer_addr: "127.0.0.2:43210".parse().unwrap(),
             local_addr: "127.0.0.1:8080".parse().unwrap(),
-            method: method.as_bytes().to_vec(),
-            uri: uri.into_bytes(),
-            path: path.as_bytes().to_vec(),
-            query: query.as_bytes().to_vec(),
-            headers: vec![
-                (b"x-repeat".to_vec(), b"one".to_vec()),
-                (b"x-repeat".to_vec(), b"two".to_vec()),
-            ],
+            method: method.parse().unwrap(),
+            target: uri.parse().unwrap(),
+            headers,
             body,
         }
     }
@@ -4257,6 +4840,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
@@ -4333,6 +4918,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         });
         let shared = &pool.shared;
@@ -4391,6 +4978,8 @@ mod tests {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             max_requests: None,
             max_worker_age: None,
+            max_worker_memory: None,
+            max_idle_time: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(8);
@@ -4559,7 +5148,7 @@ mod tests {
             }))
             .expect("the live mailbox must accept the job");
         let WorkerCommand::Job(delivered) = live_rx.recv().await.expect("job must be delivered");
-        assert_eq!(delivered.request.path, b"/".to_vec());
+        assert_eq!(delivered.request.target.path(), "/");
         assert!(
             live_rx.try_recv().is_err(),
             "the job must not be delivered more than once"
@@ -4664,7 +5253,10 @@ mod tests {
         let invalid_header = WorkerResponse {
             request_id: 1,
             status: 200,
-            headers: vec![(b"bad header".to_vec(), b"value".to_vec())],
+            headers: vec![(
+                bytes::Bytes::from_static(b"bad header"),
+                bytes::Bytes::from_static(b"value"),
+            )],
             body: bytes::Bytes::new(),
             stream: None,
         };
@@ -4672,7 +5264,10 @@ mod tests {
         let reserved = WorkerResponse {
             request_id: 1,
             status: 200,
-            headers: vec![(b"content-length".to_vec(), b"7".to_vec())],
+            headers: vec![(
+                bytes::Bytes::from_static(b"content-length"),
+                bytes::Bytes::from_static(b"7"),
+            )],
             body: bytes::Bytes::new(),
             stream: None,
         };
@@ -4723,7 +5318,7 @@ mod tests {
             echoed
                 .headers
                 .iter()
-                .filter(|(name, _)| name == b"x-repeat")
+                .filter(|(name, _)| name == &b"x-repeat"[..])
                 .count(),
             2
         );
@@ -5221,12 +5816,1268 @@ mod parent_death {
     }
 }
 
+/// Resident memory of a worker process, for `max_worker_memory`.
+///
+/// Linux reads `VmRSS` from `/proc/<pid>/status`; Windows asks for the
+/// process's working set. Both count pages a forked worker still shares with
+/// its prefork parent, so a prefork pool's limit should sit above what one
+/// worker shows right after it is forked. `None` when the process is gone or
+/// the platform has no reading, which never triggers a recycle.
+mod resident_memory {
+    #[cfg(target_os = "linux")]
+    pub(super) fn bytes(pid: u32) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        parse_vm_rss(&status)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_vm_rss(status: &str) -> Option<u64> {
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+        let kib: u64 = line["VmRSS:".len()..]
+            .trim()
+            .strip_suffix("kB")?
+            .trim()
+            .parse()
+            .ok()?;
+        kib.checked_mul(1024)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn bytes(pid: u32) -> Option<u64> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
+            fn K32GetProcessMemoryInfo(
+                process: RawHandle,
+                counters: *mut ProcessMemoryCounters,
+                size: u32,
+            ) -> i32;
+        }
+
+        // SAFETY: plain call with integer arguments; a null result is failure.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is a handle this call just opened and owns; dropping
+        // the `OwnedHandle` closes it.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let size = u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).ok()?;
+        let mut counters = ProcessMemoryCounters {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: `counters` is writable and `size` is its exact size.
+        let ok = unsafe { K32GetProcessMemoryInfo(process.as_raw_handle(), &mut counters, size) };
+        (ok != 0).then_some(counters.working_set_size as u64)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub(super) fn bytes(_pid: u32) -> Option<u64> {
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_vm_rss_in_bytes() {
+            let status = "Name:\tphp\nVmPeak:\t  200 kB\nVmRSS:\t   31744 kB\nRssAnon:\t 1 kB\n";
+            assert_eq!(super::parse_vm_rss(status), Some(31_744 * 1024));
+            assert_eq!(super::parse_vm_rss("Name:\tphp\n"), None);
+            assert_eq!(super::parse_vm_rss("VmRSS:\t12 MB\n"), None);
+        }
+
+        #[cfg(any(target_os = "linux", windows))]
+        #[test]
+        fn reads_this_process() {
+            let bytes = super::bytes(std::process::id()).expect("own resident memory");
+            assert!(bytes > 1024 * 1024, "{bytes}");
+        }
+    }
+}
+
+/// Names the descriptor of a worker's shared body file; see [`shared_body`].
+const SHARED_BODY_ENV: &str = "HAMSTER_BODY_FD";
+
+/// A spawned worker on Linux gets an anonymous in-memory file (`memfd`) as
+/// descriptor 3, named by `HAMSTER_BODY_FD`. A worker may write a large body
+/// there, from offset 0, and send RESPONSE_SHARED, a RESPONSE head without
+/// its body bytes. The worker writes into pages the file already holds,
+/// which costs a plain memory copy, and Hamster reads them back with
+/// `pread`; a pipe or socket allocates and frees kernel buffers for every
+/// write. The file keeps the size of the largest body written to it.
+#[cfg(target_os = "linux")]
+mod shared_body {
+    use std::{
+        fs::File,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::fs::FileExt,
+        },
+    };
+
+    use bytes::Bytes;
+    use tokio::process::Command;
+
+    use crate::php_protocol::ProtocolError;
+
+    use super::SHARED_BODY_ENV as ENV;
+    const CHILD_FD: i32 = 3;
+    const MFD_CLOEXEC: u32 = 1;
+    const F_SETFD: i32 = 2;
+
+    unsafe extern "C" {
+        fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+
+    /// Creates the file and arranges for the worker to receive it as
+    /// descriptor 3. Best effort: without it the worker sends bodies in
+    /// frames, as before.
+    pub(super) fn attach(command: &mut Command) -> Option<File> {
+        // SAFETY: a NUL-terminated name and flags; returns a new descriptor
+        // or -1.
+        let fd = unsafe { memfd_create(c"hamster-body".as_ptr(), MFD_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: `fd` was just created and is owned by nobody else.
+        let file = unsafe { File::from_raw_fd(fd) };
+        let raw = file.as_raw_fd();
+        // SAFETY: runs in the forked child before exec, and calls only
+        // async-signal-safe functions.
+        unsafe {
+            command.pre_exec(move || {
+                if raw == CHILD_FD {
+                    if fcntl(CHILD_FD, F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if dup2(raw, CHILD_FD) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.env(ENV, CHILD_FD.to_string());
+        Some(file)
+    }
+
+    /// The first `length` bytes of the worker's shared body file. A file
+    /// shorter than that is the worker's error, not a crash.
+    pub(super) fn read(file: Option<&File>, length: usize) -> Result<Bytes, ProtocolError> {
+        let file = file.ok_or_else(|| {
+            ProtocolError::Invalid("RESPONSE_SHARED without a shared body file".to_owned())
+        })?;
+        let mut body = vec![0; length];
+        file.read_exact_at(&mut body, 0).map_err(|error| {
+            ProtocolError::Invalid(format!(
+                "reading the shared body of {length} bytes failed: {error}"
+            ))
+        })?;
+        // A large body's pages are given back; up to KEEP_BYTES stay, so the
+        // next response of a common size writes into pages already there.
+        if length > KEEP_BYTES {
+            let _ = file.set_len(KEEP_BYTES as u64);
+        }
+        Ok(Bytes::from(body))
+    }
+
+    /// What the file keeps between responses: 1 MiB per worker at most.
+    const KEEP_BYTES: usize = 1024 * 1024;
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Write;
+
+        #[test]
+        fn the_body_is_read_back_and_a_short_file_is_an_error() {
+            // SAFETY: a NUL-terminated name and flags.
+            let fd = unsafe { super::memfd_create(c"test".as_ptr(), super::MFD_CLOEXEC) };
+            assert!(fd >= 0);
+            // SAFETY: just created, owned here.
+            let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+            let body = vec![7_u8; 2 * super::KEEP_BYTES];
+            file.write_all(&body).unwrap();
+            assert_eq!(super::read(Some(&file), 10).unwrap(), &body[..10]);
+            assert_eq!(super::read(Some(&file), body.len()).unwrap(), &body[..]);
+            // A large body's pages are given back down to what is kept.
+            assert_eq!(file.metadata().unwrap().len(), super::KEEP_BYTES as u64);
+            assert!(super::read(Some(&file), super::KEEP_BYTES + 1).is_err());
+            assert!(super::read(None, 1).is_err());
+        }
+    }
+}
+
+/// Names the descriptor of a spawned worker's bulk socket; see
+/// [`worker_bulk`].
+const BULK_ENV: &str = "HAMSTER_BULK_FD";
+
+/// On Linux a spawned worker writes its frames to a stdout pipe, and large
+/// frame payloads to a second descriptor, one end of a Unix socket pair,
+/// named by `HAMSTER_BULK_FD` (descriptor 4). A frame whose length prefix on
+/// the pipe has its top bit set has its payload on the socket instead,
+/// right after; Hamster reads the two in order, so the frames reach the
+/// protocol code as if they had all come through the pipe.
+///
+/// Each channel carries what it moves cheaply. A pipe appends a small write
+/// to a page it already holds, while a socket allocates and frees a buffer
+/// for every write: an SSE stream of 20 events, one write each, ran 20,098
+/// RPS with stdout on a socket and 23,599 with this split, four workers at
+/// C16.
+/// A pipe moves a large body a page at a time instead: a 64 KiB write loop
+/// measured 1.5 GB/s through a pipe (2.4 with the pipe grown to 1 MiB) and
+/// 5.0 GB/s through a socket pair, the reader spending 655, 432 and 167 µs
+/// of system time per MiB (doc/BENCHMARKS.md, 2026-12-19 and 2026-12-20).
+/// A worker without the variable, or one that never sets the bit, uses the
+/// pipe alone. Prefork workers talk over one Unix socket in both directions.
+#[cfg(target_os = "linux")]
+mod worker_bulk {
+    use std::{
+        io,
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+        os::unix::net::UnixStream,
+        pin::Pin,
+        task::{Context, Poll, ready},
+    };
+
+    use tokio::{
+        io::{AsyncRead, ReadBuf},
+        net::unix::OwnedReadHalf,
+        process::{Child, ChildStdout, Command},
+    };
+
+    use super::{BULK_ENV as ENV, WorkerInput, WorkerOutput};
+
+    /// The top bit of a length prefix on the pipe: the payload is on the
+    /// socket.
+    pub(super) const BULK_BIT: u32 = 0x8000_0000;
+    /// The worker's descriptor for its end of the socket.
+    const CHILD_FD: i32 = 4;
+    /// Above the descriptors a worker is given, so `dup2` onto 3 or 4 in the
+    /// child never closes this one first.
+    const LOWEST_PARENT_FD: i32 = 10;
+    /// What the socket may hold.
+    const BUFFER_BYTES: usize = 256 * 1024;
+    /// Pipe bytes read ahead of the frame being returned.
+    const PIPE_BUFFER: usize = 64 * 1024;
+
+    const SOL_SOCKET: i32 = 1;
+    const SO_SNDBUF: i32 = 7;
+    const SO_RCVBUF: i32 = 8;
+    const F_DUPFD_CLOEXEC: i32 = 1030;
+
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, length: u32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+    }
+
+    /// Hamster's end of the socket, and the worker's until it is spawned.
+    pub(super) struct Channel {
+        parent: UnixStream,
+        child: OwnedFd,
+    }
+
+    /// Makes the socket pair and arranges for the worker to receive its end
+    /// as descriptor 4. Call it after any other `pre_exec` that places a
+    /// descriptor, and drop the command after spawning it, so the worker's
+    /// exit is the last close of its end.
+    pub(super) fn attach(command: &mut Command) -> io::Result<Channel> {
+        let (parent, child) = UnixStream::pair()?;
+        set_buffer(&child, SO_SNDBUF);
+        set_buffer(&parent, SO_RCVBUF);
+        // SAFETY: duplicates a descriptor this process owns to the lowest
+        // free one at or above LOWEST_PARENT_FD, close-on-exec; returns -1
+        // and changes nothing on failure.
+        let raw = unsafe { fcntl(child.as_raw_fd(), F_DUPFD_CLOEXEC, LOWEST_PARENT_FD) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        drop(child);
+        // SAFETY: `raw` was just returned by fcntl and is owned by nobody
+        // else.
+        let child = unsafe { OwnedFd::from_raw_fd(raw) };
+        // SAFETY: runs in the forked child before exec and calls only
+        // `dup2`, which is async-signal-safe. The copy on descriptor 4 is not
+        // close-on-exec; `child` is, and closes at exec.
+        unsafe {
+            command.pre_exec(move || {
+                if dup2(raw, CHILD_FD) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.env(ENV, CHILD_FD.to_string());
+        Ok(Channel { parent, child })
+    }
+
+    impl Channel {
+        /// Hamster's ends of the spawned worker's protocol: its stdin pipe,
+        /// and its stdout pipe joined with this socket, both pipes grown.
+        /// Closes Hamster's copy of the worker's end, so the worker's exit
+        /// reads as end of file.
+        pub(super) fn into_parent(
+            self,
+            child: &mut Child,
+        ) -> io::Result<(WorkerInput, WorkerOutput)> {
+            let Self {
+                parent,
+                child: worker_end,
+            } = self;
+            drop(worker_end);
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("PHP worker stdin was not piped"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("PHP worker stdout was not piped"))?;
+            super::pipe_capacity::grow(&stdin);
+            super::pipe_capacity::grow(&stdout);
+            // Only read: requests go through the stdin pipe.
+            parent.shutdown(std::net::Shutdown::Write)?;
+            parent.set_nonblocking(true)?;
+            let (bulk, _) = tokio::net::UnixStream::from_std(parent)?.into_split();
+            Ok((
+                WorkerInput::Pipe(stdin),
+                WorkerOutput::Split(Box::new(SplitOutput::new(stdout, bulk))),
+            ))
+        }
+    }
+
+    /// Best effort: past `net.core.wmem_max` the kernel caps the size, and a
+    /// failure keeps the default, which only costs more round trips.
+    fn set_buffer(socket: &UnixStream, option: i32) {
+        let bytes = i32::try_from(BUFFER_BYTES).unwrap_or(i32::MAX);
+        // SAFETY: `setsockopt` on a descriptor this process owns, with a
+        // pointer to a live `i32` and its size.
+        unsafe {
+            setsockopt(
+                socket.as_raw_fd(),
+                SOL_SOCKET,
+                option,
+                &raw const bytes,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    /// Joins the pipe and the socket into one stream of frames. It follows
+    /// the frame boundaries on the pipe: a length prefix with [`BULK_BIT`]
+    /// set is returned without the bit, followed by that many bytes from the
+    /// socket; any other prefix is followed by its payload from the pipe.
+    pub(super) struct SplitOutput {
+        pipe: Source<ChildStdout>,
+        bulk: Source<OwnedReadHalf>,
+        state: SplitState,
+    }
+
+    /// A reader with the read-ahead buffer used for the pipe.
+    struct Source<R> {
+        reader: R,
+        buffer: Box<[u8]>,
+        start: usize,
+        end: usize,
+        eof: bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum SplitState {
+        /// At a frame boundary: the next bytes on the pipe are a prefix.
+        Boundary,
+        /// Returning a prefix, from this offset of its four bytes.
+        Prefix {
+            bytes: [u8; 4],
+            sent: usize,
+            then: Body,
+        },
+        /// Returning a payload.
+        Body(Body),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Body {
+        Pipe(usize),
+        Bulk(usize),
+    }
+
+    impl<R: AsyncRead + Unpin> Source<R> {
+        fn new(reader: R, capacity: usize) -> Self {
+            Self {
+                reader,
+                buffer: vec![0; capacity].into_boxed_slice(),
+                start: 0,
+                end: 0,
+                eof: false,
+            }
+        }
+
+        fn buffered(&self) -> &[u8] {
+            &self.buffer[self.start..self.end]
+        }
+
+        fn consume(&mut self, count: usize) {
+            self.start += count;
+            if self.start == self.end {
+                self.start = 0;
+                self.end = 0;
+            }
+        }
+
+        /// Reads more into the buffer, keeping what is there. Ready with
+        /// false at end of file.
+        fn poll_fill(&mut self, context: &mut Context<'_>) -> Poll<io::Result<bool>> {
+            if self.eof {
+                return Poll::Ready(Ok(false));
+            }
+            if self.start > 0 {
+                self.buffer.copy_within(self.start..self.end, 0);
+                self.end -= self.start;
+                self.start = 0;
+            }
+            let mut read = ReadBuf::new(&mut self.buffer[self.end..]);
+            ready!(Pin::new(&mut self.reader).poll_read(context, &mut read))?;
+            let filled = read.filled().len();
+            if filled == 0 {
+                self.eof = true;
+                return Poll::Ready(Ok(false));
+            }
+            self.end += filled;
+            Poll::Ready(Ok(true))
+        }
+
+        /// Copies up to `limit` bytes into `out`, from the buffer if it holds
+        /// any, else straight from the reader. Returns how many; 0 at end of
+        /// file.
+        fn poll_copy(
+            &mut self,
+            context: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+            limit: usize,
+        ) -> Poll<io::Result<usize>> {
+            let limit = limit.min(out.remaining());
+            if self.start < self.end {
+                let count = limit.min(self.end - self.start);
+                out.put_slice(&self.buffer[self.start..self.start + count]);
+                self.consume(count);
+                return Poll::Ready(Ok(count));
+            }
+            if self.eof {
+                return Poll::Ready(Ok(0));
+            }
+            // Into the caller's unfilled space as it is: initializing it first
+            // would clear the rest of a large body on every read.
+            let mut read = out.take(limit);
+            ready!(Pin::new(&mut self.reader).poll_read(context, &mut read))?;
+            let count = read.filled().len();
+            if count == 0 {
+                self.eof = true;
+            }
+            // SAFETY: the reader filled `count` bytes of the space `take`
+            // lent it, which starts at `out`'s first unfilled byte.
+            unsafe { out.assume_init(count) };
+            out.advance(count);
+            Poll::Ready(Ok(count))
+        }
+    }
+
+    impl SplitOutput {
+        pub(super) fn new(pipe: ChildStdout, bulk: OwnedReadHalf) -> Self {
+            Self {
+                pipe: Source::new(pipe, PIPE_BUFFER),
+                // Read straight into the caller's buffer.
+                bulk: Source::new(bulk, 0),
+                state: SplitState::Boundary,
+            }
+        }
+    }
+
+    impl AsyncRead for SplitOutput {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            poll_split(
+                &mut this.pipe,
+                &mut this.bulk,
+                &mut this.state,
+                context,
+                out,
+            )
+        }
+    }
+
+    /// The reading of [`SplitOutput`], over any two readers, for tests. It
+    /// fills `out` as far as it can without waiting: one call can return the
+    /// end of a frame, several small frames and the start of the next.
+    fn poll_split<P: AsyncRead + Unpin, B: AsyncRead + Unpin>(
+        pipe: &mut Source<P>,
+        bulk: &mut Source<B>,
+        state: &mut SplitState,
+        context: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let start = out.filled().len();
+        // Returns what was filled so far, or `poll` when that is nothing.
+        macro_rules! wait {
+            ($poll:expr) => {
+                match $poll {
+                    Poll::Ready(value) => value?,
+                    Poll::Pending if out.filled().len() > start => return Poll::Ready(Ok(())),
+                    Poll::Pending => return Poll::Pending,
+                }
+            };
+        }
+        while out.remaining() > 0 {
+            match state {
+                SplitState::Boundary => {
+                    while pipe.buffered().len() < 4 {
+                        if !wait!(pipe.poll_fill(context)) {
+                            // End of file. A partial prefix is passed on as
+                            // it is, for the protocol code to call truncated.
+                            let count = pipe.buffered().len().min(out.remaining());
+                            out.put_slice(&pipe.buffered()[..count]);
+                            pipe.consume(count);
+                            return Poll::Ready(Ok(()));
+                        }
+                    }
+                    let mut prefix = [0; 4];
+                    prefix.copy_from_slice(&pipe.buffered()[..4]);
+                    pipe.consume(4);
+                    let length = u32::from_be_bytes(prefix);
+                    let then = if length & BULK_BIT != 0 {
+                        let length = length & !BULK_BIT;
+                        prefix = length.to_be_bytes();
+                        Body::Bulk(length as usize)
+                    } else {
+                        Body::Pipe(length as usize)
+                    };
+                    *state = SplitState::Prefix {
+                        bytes: prefix,
+                        sent: 0,
+                        then,
+                    };
+                }
+                SplitState::Prefix { bytes, sent, then } => {
+                    let count = (4 - *sent).min(out.remaining());
+                    out.put_slice(&bytes[*sent..*sent + count]);
+                    *sent += count;
+                    if *sent == 4 {
+                        *state = match *then {
+                            Body::Pipe(0) | Body::Bulk(0) => SplitState::Boundary,
+                            body => SplitState::Body(body),
+                        };
+                    }
+                }
+                SplitState::Body(Body::Pipe(left)) => {
+                    let count = wait!(pipe.poll_copy(context, out, *left));
+                    if count == 0 {
+                        // End of file inside a frame: the protocol code sees
+                        // it cut short.
+                        return Poll::Ready(Ok(()));
+                    }
+                    *left -= count;
+                    if *left == 0 {
+                        *state = SplitState::Boundary;
+                    }
+                }
+                SplitState::Body(Body::Bulk(left)) => {
+                    let count = wait!(bulk.poll_copy(context, out, *left));
+                    if count == 0 && out.filled().len() > start {
+                        // What came before is returned; the next call fails.
+                        return Poll::Ready(Ok(()));
+                    }
+                    if count == 0 {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "PHP worker bulk socket closed inside a frame",
+                        )));
+                    }
+                    *left -= count;
+                    if *left == 0 {
+                        *state = SplitState::Boundary;
+                    }
+                }
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use super::*;
+
+        struct Joined<P, B> {
+            pipe: Source<P>,
+            bulk: Source<B>,
+            state: SplitState,
+        }
+
+        impl<P: AsyncRead + Unpin, B: AsyncRead + Unpin> AsyncRead for Joined<P, B> {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                context: &mut Context<'_>,
+                out: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let this = self.get_mut();
+                poll_split(
+                    &mut this.pipe,
+                    &mut this.bulk,
+                    &mut this.state,
+                    context,
+                    out,
+                )
+            }
+        }
+
+        fn joined<P: AsyncRead + Unpin, B: AsyncRead + Unpin>(
+            pipe: P,
+            bulk: B,
+            pipe_buffer: usize,
+        ) -> Joined<P, B> {
+            Joined {
+                pipe: Source::new(pipe, pipe_buffer),
+                bulk: Source::new(bulk, 0),
+                state: SplitState::Boundary,
+            }
+        }
+
+        fn frame(payload: &[u8]) -> Vec<u8> {
+            let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+
+        #[tokio::test]
+        async fn frames_from_both_channels_come_out_in_pipe_order() {
+            let large = vec![b'x'; 100_000];
+            let mut pipe = frame(b"small one");
+            pipe.extend_from_slice(&((large.len() as u32) | BULK_BIT).to_be_bytes());
+            pipe.extend_from_slice(&frame(b"after"));
+            pipe.extend_from_slice(&(3 | BULK_BIT).to_be_bytes());
+            pipe.extend_from_slice(&frame(b""));
+            let mut bulk = large.clone();
+            bulk.extend_from_slice(b"end");
+
+            let mut expected = frame(b"small one");
+            expected.extend_from_slice(&frame(&large));
+            expected.extend_from_slice(&frame(b"after"));
+            expected.extend_from_slice(&frame(b"end"));
+            expected.extend_from_slice(&frame(b""));
+
+            // Through tiny buffers and reads, so every boundary is crossed.
+            for pipe_buffer in [4, 7, 64 * 1024] {
+                for read_size in [1, 3, 4096, 1 << 20] {
+                    let mut reader = joined(&pipe[..], &bulk[..], pipe_buffer);
+                    let mut got = Vec::new();
+                    let mut piece = vec![0; read_size];
+                    loop {
+                        let count = reader.read(&mut piece).await.unwrap();
+                        if count == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(&piece[..count]);
+                    }
+                    assert_eq!(got, expected, "buffer {pipe_buffer}, reads of {read_size}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_bulk_payload_cut_short_is_an_error_and_a_cut_prefix_passes_through() {
+            let pipe = (10 | BULK_BIT).to_be_bytes();
+            let mut reader = joined(&pipe[..], &b"short"[..], 64);
+            let mut got = Vec::new();
+            let error = reader.read_to_end(&mut got).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(got, b"\0\0\0\x0ashort");
+
+            let mut reader = joined(&b"\0\0"[..], &b""[..], 64);
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).await.unwrap();
+            assert_eq!(got, b"\0\0");
+        }
+
+        #[tokio::test]
+        async fn a_socket_pair_carries_the_payload_written_after_its_prefix() {
+            let (parent, mut child) = tokio::net::UnixStream::pair().unwrap();
+            let (bulk, _) = parent.into_split();
+            let (pipe_reader, mut pipe_writer) = tokio::io::duplex(64);
+            let writer = tokio::spawn(async move {
+                let payload = vec![7_u8; 300_000];
+                pipe_writer
+                    .write_all(&((payload.len() as u32) | BULK_BIT).to_be_bytes())
+                    .await
+                    .unwrap();
+                child.write_all(&payload).await.unwrap();
+                pipe_writer.write_all(&frame(b"done")).await.unwrap();
+            });
+            let mut reader = joined(pipe_reader, bulk, 16);
+            let mut length = [0; 4];
+            reader.read_exact(&mut length).await.unwrap();
+            assert_eq!(u32::from_be_bytes(length), 300_000);
+            let mut payload = vec![0; 300_000];
+            reader.read_exact(&mut payload).await.unwrap();
+            assert!(payload.iter().all(|byte| *byte == 7));
+            let mut rest = [0; 8];
+            reader.read_exact(&mut rest).await.unwrap();
+            assert_eq!(&rest, b"\0\0\0\x04done");
+            writer.await.unwrap();
+        }
+    }
+}
+
+/// The kind byte of STREAM_CHUNK_SHARED, as php_protocol.rs reads it.
+#[cfg(target_os = "linux")]
+const STREAM_CHUNK_SHARED_KIND: u8 = 19;
+
+/// Names the descriptor of a spawned worker's stream ring; see
+/// [`stream_ring`].
+const RING_ENV: &str = "HAMSTER_RING_FD";
+/// Names the size of the ring's data region, in bytes.
+const RING_BYTES_ENV: &str = "HAMSTER_RING_BYTES";
+
+/// A spawned worker on Linux gets a second in-memory file (`memfd`) as
+/// descriptor 5, named by `HAMSTER_RING_FD`, which Hamster also maps into
+/// its own memory. A large streamed chunk is written there instead of
+/// through a pipe or socket, and announced with STREAM_CHUNK_SHARED (its
+/// position and length); Hamster hands the client the mapped bytes
+/// themselves, so the chunk is copied once, by the kernel, into the client's
+/// socket. Through the bulk socket the server first copied it out of the
+/// socket's buffers into its own (`unix_stream_recvmsg`, a quarter of the
+/// server's CPU on a 1 MiB stream; doc/BENCHMARKS.md, 2026-12-20).
+///
+/// The file is a header page and a data region of [`RING_BYTES`] used as a
+/// ring. Positions only grow; position `p` lives at `4096 + p % RING_BYTES`.
+/// A chunk never wraps: one that would cross the end starts at the next
+/// multiple of the size instead. The header's first eight bytes are the
+/// position up to which Hamster has finished with the data (sent it, or
+/// dropped it), little-endian; the worker writes a chunk only where that
+/// leaves room, and sends it through the bulk socket otherwise. Hamster
+/// checks every announced chunk against what it has handed out and released
+/// and retires a worker that claims anything else.
+/// The stream ring's claim checks, for `fuzz::worker_ring`.
+#[cfg(all(feature = "fuzzing", target_os = "linux"))]
+pub(crate) fn fuzz_stream_ring(data: &[u8]) {
+    stream_ring::fuzz_claims(data);
+}
+
+#[cfg(target_os = "linux")]
+mod stream_ring {
+    use std::{
+        collections::BTreeMap,
+        fs::File,
+        io,
+        os::fd::{AsRawFd, FromRawFd},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
+
+    use bytes::Bytes;
+    use tokio::process::Command;
+
+    use super::{RING_BYTES_ENV, RING_ENV};
+    use crate::php_protocol::ProtocolError;
+
+    /// The data region: enough for the chunks a few clients have in flight.
+    pub(super) const RING_BYTES: u64 = 4 * 1024 * 1024;
+    const HEADER_BYTES: u64 = 4096;
+    const CHILD_FD: i32 = 5;
+    const LOWEST_PARENT_FD: i32 = 10;
+    const MFD_CLOEXEC: u32 = 1;
+    const F_DUPFD_CLOEXEC: i32 = 1030;
+    const PROT_READ: i32 = 1;
+    const PROT_WRITE: i32 = 2;
+    const MAP_SHARED: i32 = 1;
+
+    unsafe extern "C" {
+        fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn mmap(
+            address: *mut std::ffi::c_void,
+            length: usize,
+            protection: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut std::ffi::c_void;
+        fn munmap(address: *mut std::ffi::c_void, length: usize) -> i32;
+    }
+
+    /// The mapping of one worker's ring file, shared by every chunk handed
+    /// out from it.
+    pub(super) struct StreamRing {
+        base: *mut u8,
+        length: usize,
+        /// The worker's end until it is spawned.
+        child: Mutex<Option<File>>,
+        state: Mutex<RingState>,
+    }
+
+    // SAFETY: the mapping is plain shared memory; the header is only
+    // accessed through an AtomicU64 and data ranges are read-only views
+    // whose reuse the release protocol orders.
+    unsafe impl Send for StreamRing {}
+    unsafe impl Sync for StreamRing {}
+
+    struct RingState {
+        /// Where the next chunk may start (or the next multiple of the size).
+        next: u64,
+        /// Everything before this is finished with and may be reused.
+        released: u64,
+        /// Finished ranges past `released`, by start.
+        finished: BTreeMap<u64, u64>,
+    }
+
+    impl StreamRing {
+        /// Creates and maps the file and arranges for the worker to receive
+        /// it as descriptor 5. Call after the other descriptors are placed.
+        /// Best effort: without it streamed chunks use the bulk socket.
+        pub(super) fn attach(command: &mut Command) -> Option<Arc<Self>> {
+            // SAFETY: a NUL-terminated name and flags.
+            let fd = unsafe { memfd_create(c"hamster-ring".as_ptr(), MFD_CLOEXEC) };
+            if fd < 0 {
+                return None;
+            }
+            // SAFETY: `fd` was just created and is owned by nobody else.
+            let file = unsafe { File::from_raw_fd(fd) };
+            let length = (HEADER_BYTES + RING_BYTES) as usize;
+            file.set_len(length as u64).ok()?;
+            // SAFETY: maps `length` bytes of a file this process owns, shared;
+            // checked for MAP_FAILED below.
+            let base = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    length,
+                    PROT_READ | PROT_WRITE,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if base as isize == -1 {
+                return None;
+            }
+            // SAFETY: duplicates a descriptor this process owns, close-on-exec.
+            let raw = unsafe { fcntl(file.as_raw_fd(), F_DUPFD_CLOEXEC, LOWEST_PARENT_FD) };
+            if raw < 0 {
+                // SAFETY: unmaps the mapping made above.
+                unsafe { munmap(base, length) };
+                return None;
+            }
+            drop(file);
+            // SAFETY: `raw` was just returned by fcntl.
+            let child = unsafe { File::from_raw_fd(raw) };
+            // SAFETY: runs in the forked child before exec and calls only
+            // `dup2`.
+            unsafe {
+                command.pre_exec(move || {
+                    if dup2(raw, CHILD_FD) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            command
+                .env(ENV_NAME, CHILD_FD.to_string())
+                .env(RING_BYTES_ENV, RING_BYTES.to_string());
+            Some(Arc::new(Self {
+                base: base.cast(),
+                length,
+                child: Mutex::new(Some(child)),
+                state: Mutex::new(RingState {
+                    next: 0,
+                    released: 0,
+                    finished: BTreeMap::new(),
+                }),
+            }))
+        }
+
+        /// Closes Hamster's copy of the worker's end, once it is spawned.
+        pub(super) fn spawned(&self) {
+            self.child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+        }
+
+        fn released_cell(&self) -> &AtomicU64 {
+            // SAFETY: the header page is mapped, aligned to a page, and only
+            // ever accessed as this atomic.
+            unsafe { &*self.base.cast::<AtomicU64>() }
+        }
+
+        /// The bytes of a chunk the worker announced at `position`, as a view
+        /// of the mapping that releases its range when dropped.
+        pub(super) fn take(
+            self: &Arc<Self>,
+            position: u64,
+            length: u64,
+        ) -> Result<Bytes, ProtocolError> {
+            let invalid = |why: &str| {
+                Err(ProtocolError::Invalid(format!(
+                    "STREAM_CHUNK_SHARED at {position} of {length} bytes: {why}"
+                )))
+            };
+            if length == 0 || length > RING_BYTES {
+                return invalid("bad length");
+            }
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let skip_to = state.next.div_ceil(RING_BYTES) * RING_BYTES;
+            let fits = state.next % RING_BYTES + length <= RING_BYTES;
+            if !(position == state.next && fits) && !(position == skip_to && !fits) {
+                return invalid("not where the ring continues");
+            }
+            let Some(end) = position.checked_add(length) else {
+                return invalid("past the end of positions");
+            };
+            if end - state.released > RING_BYTES {
+                return invalid("over data still in use");
+            }
+            if position > state.next {
+                // The skipped tail of the ring holds nothing.
+                let skipped = state.next;
+                finish(&mut state, skipped, position);
+                self.publish(&state);
+            }
+            state.next = end;
+            drop(state);
+            Ok(Bytes::from_owner(Slice {
+                ring: Arc::clone(self),
+                start: position,
+                end,
+            }))
+        }
+
+        fn publish(&self, state: &RingState) {
+            self.released_cell()
+                .store(state.released.to_le(), Ordering::Release);
+        }
+
+        fn release(&self, start: u64, end: u64) {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            finish(&mut state, start, end);
+            self.publish(&state);
+        }
+    }
+
+    /// Records `start..end` as finished and moves `released` past every
+    /// finished range that now joins it.
+    fn finish(state: &mut RingState, start: u64, end: u64) {
+        state.finished.insert(start, end);
+        while let Some(end) = state.finished.remove(&state.released) {
+            state.released = end;
+        }
+    }
+
+    impl Drop for StreamRing {
+        fn drop(&mut self) {
+            // SAFETY: unmaps the mapping this value made; every `Slice` holds
+            // an `Arc` to it, so none outlives it.
+            unsafe { munmap(self.base.cast(), self.length) };
+        }
+    }
+
+    /// One chunk's range of the mapping.
+    struct Slice {
+        ring: Arc<StreamRing>,
+        start: u64,
+        end: u64,
+    }
+
+    impl AsRef<[u8]> for Slice {
+        fn as_ref(&self) -> &[u8] {
+            let offset = (HEADER_BYTES + self.start % RING_BYTES) as usize;
+            let length = (self.end - self.start) as usize;
+            // SAFETY: the range lies in the data region (a chunk never wraps)
+            // and the worker does not write it until this slice is dropped.
+            unsafe { std::slice::from_raw_parts(self.ring.base.add(offset), length) }
+        }
+    }
+
+    impl Drop for Slice {
+        fn drop(&mut self) {
+            self.ring.release(self.start, self.end);
+        }
+    }
+
+    const ENV_NAME: &str = RING_ENV;
+
+    /// A STREAM_CHUNK_SHARED frame on the wire: prefix, kind, ID, position
+    /// and length.
+    const SHARED_FRAME: usize = 4 + 21;
+    /// The most one joined view covers.
+    const JOIN_BYTES: u64 = 1024 * 1024;
+
+    /// The total length of the STREAM_CHUNK_SHARED frames for `request_id`
+    /// already in `reader`'s buffer that continue the ring at `end` without
+    /// a turn, consumed; 0 when the next buffered frame is anything else.
+    /// Nothing is awaited.
+    pub(super) fn buffered_continuation<R: tokio::io::AsyncRead + Unpin>(
+        reader: &mut tokio::io::BufReader<R>,
+        request_id: u64,
+        mut end: u64,
+    ) -> u64 {
+        use tokio::io::AsyncBufRead;
+        let mut joined = 0;
+        loop {
+            let buffer = reader.buffer();
+            if buffer.len() < SHARED_FRAME
+                || buffer[..4] != 21_u32.to_be_bytes()
+                || buffer[4] != super::STREAM_CHUNK_SHARED_KIND
+                || buffer[5..13] != request_id.to_be_bytes()
+            {
+                return joined;
+            }
+            let position = u64::from_be_bytes(buffer[13..21].try_into().expect("eight bytes"));
+            let length = u64::from(u32::from_be_bytes(
+                buffer[21..25].try_into().expect("four bytes"),
+            ));
+            if position != end
+                || end.is_multiple_of(RING_BYTES)
+                || end % RING_BYTES + length > RING_BYTES
+                || joined + length > JOIN_BYTES
+                || length == 0
+            {
+                return joined;
+            }
+            std::pin::Pin::new(&mut *reader).consume(SHARED_FRAME);
+            joined += length;
+            end += length;
+        }
+    }
+
+    /// Drives one ring through the claims and releases `data` describes, as
+    /// a worker that writes anything to its protocol pipe could, and checks
+    /// what makes the views memory safe: every accepted chunk lies in the
+    /// data region without wrapping, no two chunks still held overlap, and
+    /// the released position the worker reads never passes a chunk still
+    /// held.
+    ///
+    /// Each operation takes three bytes: a kind, then two that pick a
+    /// length. Kinds 0 to 2 claim at the position the ring continues from,
+    /// at the next turn, or at a position the input chooses; kind 3 drops
+    /// one held chunk. The ring is fresh for each input.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) fn fuzz_claims(data: &[u8]) {
+        // One ring for every input, as a worker keeps one for its life: each
+        // input starts where the last ended, with every chunk released.
+        static RING: std::sync::OnceLock<Option<Arc<StreamRing>>> = std::sync::OnceLock::new();
+        let Some(ring) = RING
+            .get_or_init(|| {
+                let ring = StreamRing::attach(&mut Command::new("true"))?;
+                ring.spawned();
+                Some(ring)
+            })
+            .clone()
+        else {
+            return;
+        };
+        let mut held: Vec<(u64, u64, Bytes, u8)> = Vec::new();
+        let mut cursor = ring
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .next;
+        let mut stamp = 0_u8;
+        // The first and last byte of a chunk carry its stamp: a later claim
+        // that overlapped it would overwrite one of them.
+        let intact = |view: &Bytes, mark: u8| view[0] == mark && view[view.len() - 1] == mark;
+        for operation in data.as_chunks::<3>().0 {
+            let pick = u64::from(u16::from_be_bytes([operation[1], operation[2]]));
+            let kind = operation[0] % 4;
+            if kind == 3 {
+                if !held.is_empty() {
+                    let index = (pick as usize) % held.len();
+                    let (start, end, view, mark) = held.swap_remove(index);
+                    assert!(intact(&view, mark), "{start}..{end} was overwritten");
+                }
+                continue;
+            }
+            // Lengths up to the whole data region, small ones most often.
+            let length = match operation[0] / 4 % 4 {
+                0 => pick % 64,
+                1 => pick * 16,
+                2 => pick * 64,
+                _ => RING_BYTES - pick,
+            };
+            let position = match kind {
+                0 => cursor,
+                1 => cursor.div_ceil(RING_BYTES) * RING_BYTES,
+                _ => cursor.saturating_add(pick).saturating_sub(32_768),
+            };
+            stamp = stamp.wrapping_add(1).max(1);
+            // The worker writes the chunk before it announces it; a chunk
+            // refused here is one it must not have been allowed to write.
+            let Ok(view) = ring.take(position, length) else {
+                continue;
+            };
+            let end = position + length;
+            assert!(length > 0 && length <= RING_BYTES, "length {length}");
+            assert!(
+                position % RING_BYTES + length <= RING_BYTES,
+                "{position}..{end} wraps"
+            );
+            assert_eq!(view.len() as u64, length);
+            for &(start, other_end, _, _) in &held {
+                assert!(
+                    end <= start || other_end <= position,
+                    "{position}..{end} overlaps held {start}..{other_end}"
+                );
+                // Equal positions modulo the ring are the same bytes.
+                let (a, b) = (position % RING_BYTES, start % RING_BYTES);
+                let (a_end, b_end) = (a + length, b + (other_end - start));
+                assert!(
+                    a_end <= b || b_end <= a,
+                    "{position}..{end} shares bytes with held {start}..{other_end}"
+                );
+            }
+            let offset = (HEADER_BYTES + position % RING_BYTES) as usize;
+            // SAFETY: the harness plays the worker, writing the chunk it
+            // was just allowed to; the assertions above put it in the data
+            // region, apart from every chunk still held.
+            unsafe {
+                *ring.base.add(offset) = stamp;
+                *ring.base.add(offset + length as usize - 1) = stamp;
+            }
+            let released = u64::from_le(ring.released_cell().load(Ordering::Acquire));
+            for &(start, _, _, _) in &held {
+                assert!(released <= start, "released {released} past held {start}");
+            }
+            held.push((position, end, view, stamp));
+            cursor = end;
+        }
+        for (start, end, view, mark) in held {
+            assert!(intact(&view, mark), "{start}..{end} was overwritten");
+        }
+        // Everything is released again, so the next input starts clean.
+        let state = ring.state.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(state.released, state.next, "a released ring keeps nothing");
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn ring() -> Arc<StreamRing> {
+            let mut command = Command::new("true");
+            StreamRing::attach(&mut command).expect("memfd ring")
+        }
+
+        fn write(ring: &StreamRing, position: u64, bytes: &[u8]) {
+            let offset = (HEADER_BYTES + position % RING_BYTES) as usize;
+            // SAFETY: a test writing into its own mapping.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ring.base.add(offset), bytes.len());
+            }
+        }
+
+        #[test]
+        fn chunks_come_back_as_views_and_release_in_order() {
+            let ring = ring();
+            write(&ring, 0, b"hello");
+            let first = ring.take(0, 5).unwrap();
+            assert_eq!(first, "hello");
+            write(&ring, 5, b"world");
+            let second = ring.take(5, 5).unwrap();
+            assert_eq!(second, "world");
+            // Out of order: nothing is released until the first is done.
+            drop(second);
+            assert_eq!(ring.released_cell().load(Ordering::Acquire), 0);
+            drop(first);
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                10
+            );
+        }
+
+        #[test]
+        fn a_chunk_that_would_wrap_starts_at_the_next_turn() {
+            let ring = ring();
+            let near_end = RING_BYTES - 3;
+            let filler = ring.take(0, near_end).unwrap();
+            drop(filler);
+            // Crossing the end is refused; the next turn is accepted.
+            assert!(ring.take(near_end, 8).is_err());
+            write(&ring, RING_BYTES, b"turned");
+            let turned = ring.take(RING_BYTES, 6).unwrap();
+            assert_eq!(turned, "turned");
+            // The skipped tail counts as released.
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                RING_BYTES
+            );
+            drop(turned);
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                RING_BYTES + 6
+            );
+        }
+
+        #[test]
+        fn the_fuzz_harness_accepts_claims_and_checks_them() {
+            // Claims at the continuing position, a drop, a turn, a refused
+            // claim over held data and a large one.
+            fuzz_claims(&[
+                0, 0, 5, 0, 0, 9, 3, 0, 0, 1, 0, 3, 2, 0x80, 0, 12, 0, 0, 0, 1, 0,
+            ]);
+            fuzz_claims(&[12, 0, 1, 0, 0, 4, 3, 0, 1, 3, 0, 0, 1, 0, 2]);
+        }
+
+        #[test]
+        fn claims_over_data_in_use_or_out_of_place_are_refused() {
+            let ring = ring();
+            let held = ring.take(0, RING_BYTES / 2).unwrap();
+            let held_too = ring.take(RING_BYTES / 2, RING_BYTES / 2).unwrap();
+            // The next turn would overwrite data still held.
+            assert!(ring.take(RING_BYTES, 1).is_err());
+            assert!(ring.take(5, 1).is_err(), "not where the ring continues");
+            assert!(ring.take(RING_BYTES, 0).is_err(), "empty");
+            drop(held);
+            drop(held_too);
+            assert!(ring.take(RING_BYTES, 1).is_ok());
+        }
+    }
+}
+
 /// Linux gives a pipe 64 KiB. A response frame larger than that cannot be
 /// written in one go: the worker blocks until Hamster has read the first
 /// part, and each round costs two wake-ups. An 81 KB Laravel page spent
 /// about 100 µs in that write at one connection, more than the rest of the
 /// encoding together. The worker's stdout is raised to
-/// [`pipe_capacity::BYTES`] so most pages leave PHP in one `write`.
+/// [`pipe_capacity::BYTES`] so most pages leave PHP in one `write`. Its stdin
+/// gets the same size for the other direction: a 1 MiB request body took
+/// about 19 writes into the default pipe, each waiting for PHP to drain it,
+/// and about 6 into this one (doc/BENCHMARKS.md, 2026-12-14).
 ///
 /// Best effort: an unprivileged user past `/proc/sys/fs/pipe-user-pages-soft`
 /// gets `EPERM`, and the pipe keeps its default size. The size is kept small
