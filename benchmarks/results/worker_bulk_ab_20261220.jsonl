@@ -1,0 +1,38 @@
+{"cell": "hello_w4_c32", "arm": "socket", "rps": [35342, 46951, 50389], "median": 46951, "cpu_us": 55.2, "p99": 1.092, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "hello_w4_c32", "arm": "pipe", "rps": [44949, 46877, 51094], "median": 46877, "cpu_us": 54.6, "p99": 1.133, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "hello_w4_c32", "arm": "bulk", "rps": [47441, 48599, 56892], "median": 48599, "cpu_us": 52.8, "p99": 0.927, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "json_w1_c1", "arm": "socket", "rps": [10723, 11748, 11780], "median": 11748, "cpu_us": 61.3, "p99": 0.138, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "json_w1_c1", "arm": "pipe", "rps": [11286, 11525, 12275], "median": 11525, "cpu_us": 62.0, "p99": 0.133, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "json_w1_c1", "arm": "bulk", "rps": [11596, 12173, 12351], "median": 12173, "cpu_us": 59.3, "p99": 0.121, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "hello_w1_c1", "arm": "socket", "rps": [11116, 11380, 12037], "median": 11380, "cpu_us": 62.3, "p99": 0.13, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "hello_w1_c1", "arm": "pipe", "rps": [10815, 11652, 12357], "median": 11652, "cpu_us": 60.7, "p99": 0.128, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "hello_w1_c1", "arm": "bulk", "rps": [10951, 11747, 12361], "median": 11747, "cpu_us": 60.3, "p99": 0.14, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "socket", "rps": [20755, 20807, 24615], "median": 20807, "cpu_us": 130.0, "p99": 4.278, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "pipe", "rps": [23082, 23193, 26543], "median": 23193, "cpu_us": 111.5, "p99": 3.834, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "bulk", "rps": [21196, 21759, 22192], "median": 21759, "cpu_us": 117.5, "p99": 4.325, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "socket", "rps": [17942, 18851, 19910, 20746, 22497], "median": 19910, "cpu_us": 135.0, "p99": 5.081, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "pipe", "rps": [21113, 23976, 23990, 24447, 27145], "median": 23990, "cpu_us": 106.5, "p99": 3.794, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c64", "arm": "bulk", "rps": [21245, 21507, 22228, 22612, 28680], "median": 22228, "cpu_us": 115.5, "p99": 3.991, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c16", "arm": "socket", "rps": [19102, 19925, 20098, 20419, 22936], "median": 20098, "cpu_us": 126.0, "p99": 1.525, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c16", "arm": "pipe", "rps": [21331, 21347, 22701, 23184, 25388], "median": 22701, "cpu_us": 113.5, "p99": 1.147, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c16", "arm": "bulk", "rps": [20282, 22843, 23599, 24086, 24360], "median": 23599, "cpu_us": 107.5, "p99": 1.206, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big4m_w4_c16", "arm": "socket", "rps": [396, 404, 415], "median": 404, "cpu_us": 7700.0, "p99": 53.503, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big4m_w4_c16", "arm": "bulk", "rps": [367, 370, 403], "median": 370, "cpu_us": 8500.0, "p99": 57.253, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big1m_w4_c16", "arm": "socket", "rps": [2772, 2785, 3134], "median": 2785, "cpu_us": 990.0, "p99": 10.211, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big1m_w4_c16", "arm": "bulk", "rps": [2910, 3281, 3411], "median": 3281, "cpu_us": 830.0, "p99": 7.358, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "stream64k_c16", "arm": "socket", "rps": [2051, 2144, 2166], "median": 2144, "cpu_us": 1230.0, "p99": 11.244, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "stream64k_c16", "arm": "bulk", "rps": [1995, 2370, 2377], "median": 2370, "cpu_us": 1113.3, "p99": 8.708, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "post1m_w4_c16", "arm": "socket", "rps": [1068, 1560, 1640], "median": 1560, "cpu_us": 1705.0, "p99": 14.974, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "post1m_w4_c16", "arm": "bulk", "rps": [1098, 1302, 1350], "median": 1302, "cpu_us": 1940.0, "p99": 16.102, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "post1m_w4_c16", "arm": "socket", "rps": [1110, 1189, 1202, 1238, 1258], "median": 1202, "cpu_us": 2220.0, "p99": 18.652, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "post1m_w4_c16", "arm": "bulk", "rps": [1060, 1176, 1191, 1253, 1271], "median": 1191, "cpu_us": 2250.0, "p99": 18.76, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big4m_w4_c16", "arm": "socket", "rps": [393, 401, 406, 417, 461], "median": 406, "cpu_us": 7680.0, "p99": 52.293, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "big4m_w4_c16", "arm": "bulk", "rps": [400, 402, 414, 418, 421], "median": 414, "cpu_us": 7633.3, "p99": 49.413, "bad": 0, "against": "dev 22ecc05 (stdout socket), pipe = dev with stdout on a pipe"}
+{"cell": "sse_c16", "arm": "bulk", "rps": [21962, 22199, 22316], "median": 22199, "cpu_us": 111.5, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "sse_c16", "arm": "fp", "rps": [11681, 12086, 12588], "median": 12086, "cpu_us": 199.5, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "sse_c64", "arm": "bulk", "rps": [21632, 23159, 24651], "median": 23159, "cpu_us": 107.5, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "sse_c64", "arm": "fp", "rps": [13013, 14057, 14090], "median": 14057, "cpu_us": 171.0, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "stream64k_c16", "arm": "bulk", "rps": [2090, 2251, 2319], "median": 2251, "cpu_us": 1176.7, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "stream64k_c16", "arm": "fp", "rps": [3963, 4033, 4465], "median": 4033, "cpu_us": 606.7, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "bulk1m_c16", "arm": "bulk", "rps": [3459, 3574, 4035], "median": 3574, "cpu_us": 773.3, "against": "FrankenPHP 1.14.1, 4 workers"}
+{"cell": "bulk1m_c16", "arm": "fp", "rps": [3904, 3913, 4174], "median": 3913, "cpu_us": 673.3, "against": "FrankenPHP 1.14.1, 4 workers"}

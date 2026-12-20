@@ -301,6 +301,23 @@ at one connection, for 3% on a 1 MiB upload (doc/BENCHMARKS.md, 2026-12-19).
 A worker's own output still never reaches the client on its own: anything it
 writes to stdout outside a frame is a protocol error, as before.
 
+Since 2026-12-20 stdout is a pipe again, and the socket pair carries only
+large frame payloads. A spawned worker on Linux gets its end as descriptor 4
+and `HAMSTER_BULK_FD=4` in its environment. A frame of 32 KiB or more is
+written as its length prefix on stdout with the top bit set
+(`0x80000000 | length`), then its payload on descriptor 4; Hamster reads the
+payload from the socket right after the prefix, so frames keep their order.
+Smaller frames stay whole on stdout. The socket had made each small write
+dearer: an SSE stream of 20 events, each its own frame, ran 12-17% faster
+with stdout back on a pipe, while large bodies and streams keep the socket's
+speed (doc/BENCHMARKS.md, 2026-12-20). `hamster_write_frame()` and
+`hamster_stream_write()` do this by themselves; a worker that never opens
+descriptor 4 writes everything to stdout as before. PHP opens a socket
+descriptor as a socket stream, which writes with a timeout by default and
+waits in `poll()` whenever the socket is full; the bundled protocol sets no
+timeout (`stream_set_timeout($socket, -1)`), so a write blocks as one to
+stdout does. Prefork workers are not affected.
+
 ## Pool Configuration
 
 ```toml
