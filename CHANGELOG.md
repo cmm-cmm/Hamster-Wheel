@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
+Streamed PHP responses, HTTP/3 (opt-in), compressed static copies, the stream ring and shared body file for PHP workers on Linux, fewer system calls per PHP request, `--version` and `--help`, and the 1.0 readiness checklist.
+
 ### Added
 - **`--version` and `--help`**: `hamster-wheel --version` (`-V`) prints the version and build, `--help` (`-h`) the options, both exit 0; `--config PATH` may now also follow `--validate` or `--control COMMAND` (doc/CONFIGURATION.md). A listener that cannot be bound now says which: `cannot listen on 127.0.0.1:8080 (server.listen): Address already in use` instead of `server I/O: Address already in use`.
 - **Stability checks for the stream ring and overload**: a seventh fuzz target, `worker_ring`, drives a PHP worker's stream ring through any claims and releases (1,080,698 inputs, no finding); `benchmarks/overload_linux.py` drives a server past its PHP queue, body budget, connection limit and request timeout and checks how it fails; `soak_linux.py --stream` adds the stream ring and 256 KiB bodies to the soak (30 minutes, 35.2 million requests, no error; then 60 minutes on `dev`, 61.7 million requests, no error; doc/FUZZING.md, doc/SOAK.md).
@@ -41,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Larger PHP worker stdin pipe on Linux**: the worker's stdin is grown to 256 KiB like its stdout, so a 1 MiB request body takes about 6 writes instead of 19. POST 1 MiB at four workers, C16: 2,109 to 2,544 RPS, 17% less server CPU (doc/BENCHMARKS.md, 2026-12-14).
 
 ### Fixed
+- **Fuzz harness: a marker the request carried itself was reported as an escaped file**: a redirect with `keep_path` echoes the request path, so an input holding the marker string got it back in `Location`. A marker is now only checked for inputs that do not carry it (doc/FUZZING.md).
 - **A PHP request refused before its body was read now closes the connection cleanly**: the 503 of the body memory budget, and the 413, 408 and 400 for a body over the limit, too slow or invalid, carry `Connection: close`. Hyper closed those connections anyway, but a client that pools connections sent its next request into the close and got a connection error instead of the answer (doc/SOAK.md, "Overload").
 
 ## [0.9.1] - 2026-12-14
@@ -81,5 +86,6 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[0.10.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.3.1...v0.9.1
 [0.9.0]: https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1
