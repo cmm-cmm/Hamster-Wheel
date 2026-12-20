@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Stability checks for the stream ring and overload**: a seventh fuzz target, `worker_ring`, drives a PHP worker's stream ring through any claims and releases (1,080,698 inputs, no finding); `benchmarks/overload_linux.py` drives a server past its PHP queue, body budget, connection limit and request timeout and checks how it fails; `soak_linux.py --stream` adds the stream ring and 256 KiB bodies to the soak (30 minutes, 35.2 million requests, no error; doc/FUZZING.md, doc/SOAK.md).
 - **Laravel cells against Apache with mod_php**: `benchmarks/frankenphp_linux.py --apache` now also serves the Laravel group (the application's own `.htaccess`, once without OPcache as XAMPP ships and once with it), loads the distribution's mod_php extensions without OPcache in every Apache cell (`--apache-php-conf-d`), and `--skip-frankenphp` leaves FrankenPHP out. Laravel, same PHP 8.3 on both sides: Hamster 4.1-5.8 times Apache with OPcache, 50-69 times without (doc/BENCHMARKS.md, 2026-12-20).
 - **Apache with mod_php in the comparison benchmark**: `benchmarks/frankenphp_linux.py --apache PATH` adds the traditional PHP setup as another arm, configured as a basic XAMPP install is (prefork MPM, mod_php, Apache's default process and keep-alive settings, no OPcache), for the static, worker, stream and classic groups; its worker and stream cells run the same routes as a plain per-request script (doc/BENCHMARKS.md, 2026-12-20).
 - **`benchmarks/frankenphp_linux.py --pin`**: runs every server process on one half of the CPUs and oha on the other, so the client's own CPU does not decide a server's rate on a small host; rows record the split (doc/BENCHMARKS.md, 2026-12-20).
@@ -35,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **PHP worker headers without copies**: request headers are encoded into the worker frame straight from the parsed request, and response header values share the frame's buffer. On a browser page request with eight response headers the server's user-space instructions fell 24% and its allocations from 65 to 16 per request (doc/BENCHMARKS.md, 2026-12-14). The wire format is unchanged.
 - **Large static files stream inline on Linux**: when a static location's `static_io` runs inline (the default `auto` on a local Linux filesystem), files above 64 KiB are now read on the connection thread instead of one blocking-pool hand-off per 128 KiB. Linux release A/B: 65 KiB C32 38,149 to 88,910 RPS, 1 MiB C32 4,757 to 8,998 RPS (doc/BENCHMARKS.md, 2026-12-14). `blocking_pool` and Windows defaults are unchanged.
 - **Larger PHP worker stdin pipe on Linux**: the worker's stdin is grown to 256 KiB like its stdout, so a 1 MiB request body takes about 6 writes instead of 19. POST 1 MiB at four workers, C16: 2,109 to 2,544 RPS, 17% less server CPU (doc/BENCHMARKS.md, 2026-12-14).
+
+### Fixed
+- **A PHP request refused before its body was read now closes the connection cleanly**: the 503 of the body memory budget, and the 413, 408 and 400 for a body over the limit, too slow or invalid, carry `Connection: close`. Hyper closed those connections anyway, but a client that pools connections sent its next request into the close and got a connection error instead of the answer (doc/SOAK.md, "Overload").
 
 ## [0.9.1] - 2026-12-14
 
