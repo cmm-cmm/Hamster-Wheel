@@ -159,7 +159,9 @@ def wait_for_port(port, seconds=15):
 def load(oha, path, requests, concurrency, method, body, headers=(), prefix=()):
     command = [*prefix, oha, "--no-tui", "--output-format", "json", "-n", str(requests),
                "-c", str(concurrency), "-m", method]
-    if body is not None:
+    if isinstance(body, tuple):
+        command += ["-D", body[1]]  # ("file", path): a body too large for one argument
+    elif body is not None:
         command += ["-d", body]
     for header in headers:
         command += ["-H", header]
