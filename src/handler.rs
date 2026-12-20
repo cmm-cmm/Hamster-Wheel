@@ -57,6 +57,8 @@ pub enum Handler {
         /// Whole-file responses carry their file's version, for a
         /// compression cache wrapped around this handler.
         versioned: bool,
+        /// Small files read whole, for this generation of the location.
+        cache: Option<Arc<static_files::SmallFileCache>>,
     },
     Simple {
         status: StatusCode,
@@ -143,6 +145,7 @@ impl Handler {
             inline,
             precompressed,
             versioned: false,
+            cache: static_files::SmallFileCache::for_location(inline).map(Arc::new),
         }
     }
 
@@ -286,6 +289,7 @@ impl Handler {
                 inline,
                 precompressed,
                 versioned,
+                cache,
             } => {
                 static_files::serve(
                     request,
@@ -294,6 +298,7 @@ impl Handler {
                     *inline,
                     *precompressed,
                     *versioned,
+                    cache.as_deref(),
                 )
                 .await
             }

@@ -175,6 +175,30 @@ which the same mutant also fails. Hard links are outside this model: a hard
 link inside the root is a name inside the root, and only the operator can
 keep one from pointing at a private file.
 
+### Kept small files
+
+Since 2026-12-20 an inline location on Linux keeps the small files it has
+read whole (`SmallFileCache` in `src/static_files.rs`): a plain GET of at
+most 64 KiB, with no precompressed sidecar to choose from, stores the bytes
+it read through the validated descriptor, with that descriptor's device,
+inode, length and status change time, and the path the request named (a
+directory's `index.html` included). The entry is kept only after the
+containment check, the access rules and the PHP-source rule have passed for
+that object, and only if `stat` of the path still names it at that moment.
+A later GET for the same request path calls `stat` on that path and serves
+the kept bytes only when all four values match; anything else drops the
+entry and takes the full path above. Writing or truncating the file changes
+its change time, and renaming another file or a link over its name changes
+the inode, so a link swapped in to the outside is opened and refused as
+before, and the kept bytes are always those of the object that was
+validated under that name. Not seen: a directory higher up renamed, with the
+same inode reached by the same name through a new link; the client then gets
+the bytes it already got from that URL. The cache belongs to one
+configuration generation (a reload starts empty), holds at most 8 MiB or
+4,096 files per location, and stops adding when full. It saved five of six
+system calls per small GET: CPU per request fell from 18.1 to 12.9 µs at
+C32 (doc/BENCHMARKS.md, 2026-12-20).
+
 ### Which thread runs it
 
 `static_io` (doc/CONFIGURATION.md) only chooses the thread: the connection's
