@@ -687,6 +687,20 @@ impl WorkerProcess {
         }
     }
 
+    /// Whether the process has already exited, as far as the reactor knows,
+    /// without a system call: the wait future is polled once and dropped.
+    /// Linux watches a worker through a pidfd, whose readiness the reactor
+    /// records as soon as the process ends; `try_wait` would ask the kernel
+    /// with `waitpid` on every request. Without a pidfd Tokio's own poll
+    /// calls `waitpid`, which is what `try_wait` did.
+    fn exited_now(&mut self) -> io::Result<Option<ExitReport>> {
+        let wait = std::pin::pin!(self.wait());
+        match std::future::Future::poll(wait, &mut Context::from_waker(std::task::Waker::noop())) {
+            Poll::Ready(report) => report.map(Some),
+            Poll::Pending => Ok(None),
+        }
+    }
+
     async fn terminate(&mut self) {
         match self {
             Self::Spawned(child) => terminate_child(child).await,
@@ -1136,7 +1150,7 @@ impl PhpWorker {
     ) -> Result<SentRequest, PhpWorkerError> {
         let started = Instant::now();
         let prior_exit = match &mut self.inner {
-            WorkerSlot::Running(worker) => worker.child.try_wait(),
+            WorkerSlot::Running(worker) => worker.child.exited_now(),
             WorkerSlot::Unavailable(reason) => {
                 return Err(PhpWorkerError::Unavailable(reason.clone()));
             }

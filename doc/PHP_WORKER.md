@@ -234,9 +234,13 @@ request rather than guesses that it probably did not.
    means the generation task is gone and never took the job. This has existed
    since 0.2.
 2. **A worker that was already dead, or that refused the first byte.** `execute`
-   now returns `PhpWorkerError::NotStarted` when `try_wait` reaps the process
-   before a byte of the frame is written, or when the frame write fails having
-   transferred **zero** bytes. `write_frame_tracked` exists to answer that
+   now returns `PhpWorkerError::NotStarted` when the process is found to have
+   exited before a byte of the frame is written, or when the frame write fails
+   having transferred **zero** bytes. The check polls the process's wait future
+   once: on Linux that reads the pidfd readiness the reactor already holds, so
+   it costs no system call per request (it was a `waitpid` until 2026-12-20);
+   a process that died a moment earlier and is not yet reported is caught by
+   the zero-byte write instead. `write_frame_tracked` exists to answer that
    question, because `write_all` cannot.
 
 Everything else stays a `502`. A write that moved any number of bytes may have

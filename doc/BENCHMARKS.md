@@ -5132,6 +5132,101 @@ Servers on vCPUs 0-1, oha on 2-3 (`--pin`):
   the server between requests; with the servers on two vCPUs Hamster leads
   1.58x.
 
+### 2026-12-20 — Real application pages against Apache with mod_php (Linux)
+
+Asked for: pages that do what an application does on each request, beyond a
+login page, against the traditional setup. `frankenphp_linux.py --apache
+/usr/sbin/apache2 --skip-frankenphp --laravel /tmp/pms-scratch --symfony
+/tmp/sfdemo app symfony`, once with shared CPUs and once with `--pin`.
+
+- **Laravel** (the scratch app, Laravel 12.77): `laravel_app.py` adds a
+  `bench_items` table of 10,000 rows to its SQLite database and three routes
+  in the `web` group. `/bench/db` reads 20 rows by primary key and returns
+  JSON. `/bench/session` reads and writes a file session through Laravel's
+  `FileSessionHandler` (a visit counter and a small cart); the session
+  belongs to the client connection, so each keep-alive connection is one
+  returning visitor. `/bench/upload` takes a 256 KiB multipart file and
+  returns its size and SHA-256.
+- **Symfony**: Symfony Demo 2.9.0 (Symfony 7.4, Doctrine ORM, Twig, SQLite;
+  the last release for PHP 8.3), `APP_ENV=prod`, container warmed and assets
+  compiled. Its JavaScript vendor packages could not be fetched on this host,
+  so they are empty files; pages render the same HTML. The blog index runs
+  the paginated Doctrine query of the latest posts with their tags; the blog
+  post page loads one post with its comments.
+
+Hamster: four workers (`laravel_worker.php`, `symfony_worker.php`), PHP
+8.3.6 CLI with OPcache. Apache 2.4.58 prefork with mod_php 8.3.6, set up as
+in the Laravel entry above (the distribution's extensions; once without
+OPcache, once with it), Symfony through `FallbackResource /index.php`.
+Apache without OPcache got 500 requests a run. 4 vCPU host, three runs each,
+alternating; pinned: servers on vCPU 0-1, oha on 2-3. Every request of every
+arm answered 200. Raw rows: `benchmarks/results/real_apps_shared_20261220.jsonl`
+and `real_apps_pinned_20261220.jsonl`.
+
+| Cell | CPUs | Server | RPS | Hamster's ratio | p50 ms | p99 ms | CPU µs/req |
+|---|---|---|---:|---:|---:|---:|---:|
+| laravel db 20 rows W4 C1 | shared | Hamster | 628 | — | 1.55 | 2.97 | 1,450 |
+| laravel db 20 rows W4 C1 | shared | Apache + mod_php, no OPcache | 12 | 52.33x | 81.40 | 134.72 | 82,560 |
+| laravel db 20 rows W4 C1 | shared | Apache + mod_php, OPcache | 122 | 5.15x | 7.86 | 12.87 | 6,437 |
+| laravel db 20 rows W4 C16 | shared | Hamster | 1,970 | — | 7.85 | 12.28 | 1,393 |
+| laravel db 20 rows W4 C16 | shared | Apache + mod_php, no OPcache | 35 | 56.29x | 443.48 | 906.19 | 83,280 |
+| laravel db 20 rows W4 C16 | shared | Apache + mod_php, OPcache | 434 | 4.54x | 34.18 | 66.99 | 5,610 |
+| laravel file session W4 C16 | shared | Hamster | 1,713 | — | 9.17 | 13.58 | 1,487 |
+| laravel file session W4 C16 | shared | Apache + mod_php, no OPcache | 38 | 45.08x | 409.18 | 1220.25 | 76,740 |
+| laravel file session W4 C16 | shared | Apache + mod_php, OPcache | 434 | 3.95x | 33.89 | 78.31 | 5,508 |
+| laravel upload 256 KiB W4 C4 | shared | Hamster | 817 | — | 4.26 | 10.20 | 3,007 |
+| laravel upload 256 KiB W4 C4 | shared | Apache + mod_php, no OPcache | 41 | 19.93x | 83.38 | 174.18 | 70,140 |
+| laravel upload 256 KiB W4 C4 | shared | Apache + mod_php, OPcache | 386 | 2.12x | 9.05 | 20.89 | 6,070 |
+| symfony blog index W4 C1 | shared | Hamster | 101 | — | 9.09 | 16.84 | 9,635 |
+| symfony blog index W4 C1 | shared | Apache + mod_php, no OPcache | 9.969 | 10.13x | 93.46 | 160.22 | 99,760 |
+| symfony blog index W4 C1 | shared | Apache + mod_php, OPcache | 56 | 1.80x | 17.80 | 24.95 | 17,815 |
+| symfony blog index W4 C16 | shared | Hamster | 319 | — | 49.25 | 68.87 | 9,118 |
+| symfony blog index W4 C16 | shared | Apache + mod_php, no OPcache | 25 | 12.76x | 594.53 | 3429.38 | 116,820 |
+| symfony blog index W4 C16 | shared | Apache + mod_php, OPcache | 176 | 1.81x | 88.09 | 156.97 | 16,748 |
+| symfony blog post W4 C16 | shared | Hamster | 348 | — | 44.93 | 63.21 | 8,370 |
+| symfony blog post W4 C16 | shared | Apache + mod_php, no OPcache | 27 | 12.89x | 566.62 | 3412.87 | 108,260 |
+| symfony blog post W4 C16 | shared | Apache + mod_php, OPcache | 176 | 1.98x | 90.06 | 139.89 | 16,734 |
+| laravel db 20 rows W4 C1 | pinned | Hamster | 564 | — | 1.64 | 3.20 | 1,607 |
+| laravel db 20 rows W4 C1 | pinned | Apache + mod_php, no OPcache | 11 | 51.27x | 83.06 | 123.31 | 84,820 |
+| laravel db 20 rows W4 C1 | pinned | Apache + mod_php, OPcache | 124 | 4.55x | 7.63 | 13.23 | 6,357 |
+| laravel db 20 rows W4 C16 | pinned | Hamster | 1,255 | — | 12.46 | 18.74 | 1,563 |
+| laravel db 20 rows W4 C16 | pinned | Apache + mod_php, no OPcache | 20 | 62.75x | 777.10 | 1602.88 | 97,060 |
+| laravel db 20 rows W4 C16 | pinned | Apache + mod_php, OPcache | 229 | 5.48x | 67.66 | 138.30 | 6,836 |
+| laravel file session W4 C16 | pinned | Hamster | 1,258 | — | 12.50 | 18.11 | 1,523 |
+| laravel file session W4 C16 | pinned | Apache + mod_php, no OPcache | 25 | 50.32x | 627.65 | 871.25 | 77,380 |
+| laravel file session W4 C16 | pinned | Apache + mod_php, OPcache | 296 | 4.25x | 50.88 | 104.21 | 5,292 |
+| laravel upload 256 KiB W4 C4 | pinned | Hamster | 648 | — | 5.95 | 12.35 | 2,853 |
+| laravel upload 256 KiB W4 C4 | pinned | Apache + mod_php, no OPcache | 29 | 22.34x | 136.10 | 164.67 | 67,720 |
+| laravel upload 256 KiB W4 C4 | pinned | Apache + mod_php, OPcache | 302 | 2.15x | 12.72 | 21.78 | 5,413 |
+| symfony blog index W4 C1 | pinned | Hamster | 134 | — | 7.26 | 10.80 | 7,270 |
+| symfony blog index W4 C1 | pinned | Apache + mod_php, no OPcache | 12 | 11.17x | 84.81 | 101.74 | 85,000 |
+| symfony blog index W4 C1 | pinned | Apache + mod_php, OPcache | 79 | 1.70x | 12.95 | 14.32 | 12,560 |
+| symfony blog index W4 C16 | pinned | Hamster | 263 | — | 59.15 | 95.13 | 7,592 |
+| symfony blog index W4 C16 | pinned | Apache + mod_php, no OPcache | 21 | 12.52x | 752.62 | 979.73 | 94,160 |
+| symfony blog index W4 C16 | pinned | Apache + mod_php, OPcache | 155 | 1.70x | 100.74 | 186.65 | 12,818 |
+| symfony blog post W4 C16 | pinned | Hamster | 265 | — | 58.27 | 86.84 | 7,516 |
+| symfony blog post W4 C16 | pinned | Apache + mod_php, no OPcache | 21 | 12.62x | 769.83 | 922.96 | 96,020 |
+| symfony blog post W4 C16 | pinned | Apache + mod_php, OPcache | 146 | 1.82x | 107.70 | 179.20 | 13,644 |
+
+- FACT: against Apache with OPcache Hamster served 4.5-5.5 times the
+  requests on the database page, 3.9-4.2 times on the session page, 2.1
+  times on the upload and 1.7-2.0 times on Symfony Demo; against Apache
+  without OPcache 10-63 times.
+- FACT: Symfony Demo's own work is most of each request. The same kernel
+  handling the blog index 300 times in one PHP process took 6.8 ms a request
+  with the distribution's `php.ini` and 8.4 ms with this benchmark's
+  (`PHPRC` points at a file that does not set `zend.assertions = -1`, so
+  `assert()` calls run, in every arm alike). Hamster's workers used 7.3-9.6
+  ms of CPU a request, Apache with OPcache 12.6-17.8 ms, which boots the
+  kernel again each time.
+- FACT: in the upload, SHA-256 of 256 KiB took 0.9 ms of PHP and creating,
+  writing and removing the temporary file 0.38 ms (measured alone); the
+  adapter's multipart parser took 27 µs. Hamster's CPU per request rose from
+  1.4 ms on the database page to 2.9-3.0 ms.
+- INFERENCE: the ratio falls as the application's own work per request
+  rises, since a persistent worker saves the boot and nothing else. On these
+  pages every cell stayed above 1.5x Apache with OPcache.
+
 ### 2026-12-20 — Laravel against Apache with mod_php (Linux)
 
 Asked for: the Laravel cells against the traditional setup, with the same PHP
