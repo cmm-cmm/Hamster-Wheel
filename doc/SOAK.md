@@ -380,3 +380,89 @@ compressed-copy cache do not fail under steady mixed load, and short of what
 a slow leak needs. The rise flattening after minute 11 fits caches and
 allocator arenas filling (the compressed-copy cache holds one 16 KiB page in
 three codings). A 60-minute run, like the earlier ones, is still to do.
+
+# Overload, Linux (2026-12-20)
+
+`benchmarks/overload_linux.py --seconds 10` drives one server past each of
+its limits for ten seconds and checks how it fails: only the success status
+and the limit's own answer, no client errors but requests oha cuts at its
+deadline, 2,000 ordinary requests all served right after, and the process's
+RSS, descriptors, threads and workers before and after. A fresh server per
+phase, 4 vCPU host.
+
+| Phase | Limit | Load | Answers | Client errors | Recovery | RSS before → after (KiB) |
+|---|---|---|---|---|---:|---|
+| `php_queue` | 2 workers, `queue_capacity = 8`, 50 ms in PHP | 64 connections | 394 × 200, 1,449,362 × 503 (p99 1.3 ms) | none | 0.08 s | 9,660 → 10,948 |
+| `body_budget` | `max_body_memory = 4 MiB` | 32 connections posting 1 MiB | 146 × 201, 40,569 × 503 | none | 0.11 s | 9,352 → 34,976 |
+| `connections` | `max_connections = 64` | 512 clients, a new connection per request | 505,748 × 200 (p99 7.4 ms) | none | 0.05 s | 9,288 → 13,972 |
+| `slow_php` | `request_timeout = 1`, 2 workers, 3 s in PHP | 8 connections | 18 × 504, 1,245 × 503 | none | 0.38 s | 9,584 → 9,996 |
+
+Descriptors and threads were the same before and after in every phase, and
+every pool had its workers back.
+
+## Finding, fixed: a body refusal did not say it closed the connection
+
+The first run's `body_budget` phase had 16,271 client errors ("connection
+closed before message completed") besides its 503s. A PHP worker request
+refused before its body was read (the budget, a declared size over the
+limit, a body timeout or an invalid body) cannot leave another request on
+the connection, and Hyper closes it after the response, but the 503 did not
+carry `Connection: close`. oha, like any client that pools connections, sent
+its next request into the closing connection. The refusal now says
+`Connection: close` (`body_admission_response` in `src/php_worker.rs`,
+asserted in `the_body_budget_caps_concurrent_bodies_and_releases_every_one`),
+and the same phase had no client errors.
+
+- FACT: RSS after `body_budget` stayed higher than before (35 MiB against
+  9 MiB). Five rounds of eight seconds of the same load on one server ended
+  at 40.6, 45.7, 42.7, 43.2 and 45.5 MiB: it levels off rather than grows.
+- INFERENCE: the allocator keeping the freed 1 MiB bodies and responses
+  (up to 4 MiB admitted, four 1 MiB echoes, socket buffers) for reuse.
+- Two first expectations were wrong and were changed, not the server: with
+  keep-alive, the 64 admitted connections keep their slots for the whole
+  run and the other 448 wait in the backlog throughout (which is what the
+  limit is for), so the phase opens a new connection per request; and a
+  pool whose workers are all being replaced after a timeout answers 503 at
+  once instead of queueing, so `slow_php` accepts 503 and requires at least
+  one 504.
+
+# Soak run, Linux, stream ring and large bodies (2026-12-20)
+
+`benchmarks/soak_linux.py --minutes 30 --cycle 60 --full --stream`, on the
+tree of `claude/stability-checks` (dev after #71, plus the body-refusal fix
+above). `--stream` is new: two more PHP pools, `/stream` (2 workers, 4
+connections, 1 MiB in 16 pieces of 64 KiB through the stream ring of #68 and
+#69) and `/echo` (2 workers, 4 connections, a 256 KiB POST sent back, over
+the inline limit each way), next to the `--full` clients of 2026-12-13
+(compressed static over HTTP/1.1, connection churn, HTTP/2, the `/hello`
+pool with prefork and `max_requests`, PHP-FPM over a Unix socket), with a
+configuration and certificate reload every five cycles. 4 vCPU host; the
+`worker_ring` fuzz target ran beside it for the first twenty minutes. Raw
+rows: `benchmarks/results/soak_stream_20261220.jsonl`.
+
+The run was stopped by the session's 30-minute limit on background
+commands a few seconds before the script's own end, so the 29 cycle lines
+are recorded and the summary line (exit code, server log) is not.
+
+| Client | Requests | req/s min / max |
+|---|---:|---|
+| h1_static (compressed 16 KiB) | 13,808,249 | 5,921 / 10,471 |
+| h1_churn | 4,490,849 | 1,959 / 3,341 |
+| h2_static | 9,964,097 | 4,284 / 7,602 |
+| worker (4 prefork workers) | 2,993,681 | 1,286 / 2,262 |
+| fpm | 1,773,565 | 760 / 1,337 |
+| stream (1 MiB through the ring) | 1,345,131 | 580 / 1,023 |
+| echo (256 KiB each way) | 848,848 | 375 / 626 |
+
+- FACT: 29 cycles, **35,224,420 requests, 0 unexpected statuses, 0 client
+  errors**, 5 configuration and 5 certificate reloads, `/ready` 200 after
+  every cycle.
+- FACT: server RSS after each cycle 28,852 KiB at the first, 29,928 KiB at
+  the last; it rose by 0.8 MiB in the first fifteen minutes and by 0.3 MiB
+  in the last fifteen. Descriptors 52-55, threads 7-9, worker processes 9
+  (4 `/hello` workers and their prefork parent, 2 + 2 for the new pools) in
+  every sample.
+- INFERENCE: thirty minutes of the stream ring and large bodies under mixed
+  load show no growth beyond what caches and allocator arenas take early,
+  and no failure. The 60-minute run is still to do; the session cannot keep
+  a command running that long.

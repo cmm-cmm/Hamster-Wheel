@@ -16,6 +16,7 @@ libFuzzer. The targets call `hamster_wheel::fuzz`, which exists only with the
 | `http1_connection` | the bytes of one cleartext HTTP/1.1 connection | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source |
 | `http2_connection` | the frames of one HTTP/2 connection after the client preface | the same as `http1_connection` |
 | `worker_stream` | bytes a PHP worker writes for one response, read as the server reads them: the RESPONSE frame, then a body sent in part frames, piece by piece | a panic; a piece that is empty or larger than the read size; more bytes read than the limit (added 2026-12-13) |
+| `worker_ring` | claims and releases of chunks in a PHP worker's stream ring (Linux): position and length as a worker announces them in STREAM_CHUNK_SHARED, and the order the server drops the views | a panic; an accepted chunk that wraps the ring or leaves the data region; two held chunks that share a byte; the released position the worker reads passing a held chunk; a held chunk's first or last byte overwritten (added 2026-12-20) |
 | `http3_connection` | an HTTP/3 client's control stream and up to 16 request streams, each a 16-bit length and its bytes, over an in-memory QUIC transport (`src/fuzz/memory_quic.rs`) | a panic, a connection still open after its input is spent, or a response that contains the file outside the document root or PHP source (added 2026-12-19) |
 
 The two connection targets serve a fixed configuration from a temporary
@@ -256,6 +257,27 @@ another, so a peer could turn connections into stderr writes: the HTTP/2
 finding 2 again. The fuzzer's output showed it at once. The end of a
 connection is no longer logged (`src/http3.rs`); a rerun of
 `http3_connection` from its corpus wrote no such line (below).
+
+## Results, 2026-12-20: `worker_ring`
+
+New target for the stream ring (#68, #69): a worker writes each streamed
+chunk of 32 KiB or more into a shared 4 MiB mapping and announces only its
+position and length, and the server hands out a view of that range without
+copying it. Both numbers come from PHP, so the checks in
+`StreamRing::take` are what keep the views apart and inside the mapping.
+The harness keeps one ring for all inputs, as a worker keeps one for its
+life, plays the worker (writes a stamp into the first and last byte of each
+chunk it was allowed), and drops views in the order the input says.
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `worker_ring` | debug assertions | 1,200 | 1,080,698 | 899 | 359 | 412 | none |
+
+FACT: Linux, 4 vCPU, nightly, cargo-fuzz 0.13.2, from the two committed
+seeds, while a soak ran on the same host (the rate was 3,700 a second
+before the soak started). The first version of the harness made a fresh
+4 MiB ring and stamped every byte of each chunk for every input and ran at
+70 inputs a second; it was rewritten before this run.
 
 ## Not covered
 

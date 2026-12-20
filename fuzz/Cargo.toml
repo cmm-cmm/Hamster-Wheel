@@ -67,3 +67,10 @@ path = "fuzz_targets/http3_connection.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "worker_ring"
+path = "fuzz_targets/worker_ring.rs"
+test = false
+doc = false
+bench = false
