@@ -218,6 +218,9 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         case '/bulk':
             $response['body'] = hamster_bulk_output() === null ? 'no' : 'yes';
             break;
+        case '/ring':
+            $response['body'] = hamster_ring() === null ? 'no' : 'yes';
+            break;
         case '/exit-after-response':
             $response['body'] = 'exiting';
             break;

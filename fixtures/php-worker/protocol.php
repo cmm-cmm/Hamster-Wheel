@@ -41,6 +41,11 @@ const HAMSTER_STREAM_HEAD = 13;
 const HAMSTER_STREAM_CHUNK = 14;
 const HAMSTER_STREAM_END = 15;
 const HAMSTER_CANCEL = 16;
+// Only when the server set HAMSTER_RING_FD (Linux): a streamed chunk written
+// to the worker's stream ring, announced by request ID, position and length.
+const HAMSTER_STREAM_CHUNK_SHARED = 19;
+/** The ring file's header page; data position p lives at 4096 + p % size. */
+const HAMSTER_RING_HEADER = 4096;
 /** The most data one STREAM_CHUNK carries: the frame less kind and ID. */
 const HAMSTER_STREAM_CHUNK_BYTES = HAMSTER_MAX_FRAME - 9;
 /** How often, at most, a stream write looks for a CANCEL: 20 ms. */
@@ -660,6 +665,9 @@ function hamster_stream_send($stdout, int $id, string $data): void
     for ($offset = 0; $offset < $length; $offset += HAMSTER_STREAM_CHUNK_BYTES) {
         $size = min(HAMSTER_STREAM_CHUNK_BYTES, $length - $offset);
         $piece = $size === $length ? $data : substr($data, $offset, $size);
+        if ($size >= HAMSTER_SPLIT_WRITE_BYTES && hamster_ring_send($stdout, $id, $piece)) {
+            continue;
+        }
         $header = chr(HAMSTER_STREAM_CHUNK) . hamster_pack_u64($id);
         if ($size < HAMSTER_SPLIT_WRITE_BYTES) {
             hamster_write_all($stdout, pack('N', $size + 9) . $header . $piece);
@@ -667,6 +675,70 @@ function hamster_stream_send($stdout, int $id, string $data): void
         }
         hamster_write_split($stdout, $size + 9, $header, $piece);
     }
+}
+
+/**
+ * The worker's stream ring, opened once: its file, data size, the next
+ * position and the server's last released position.
+ */
+function hamster_ring(): ?stdClass
+{
+    static $ring = false;
+    if ($ring === false) {
+        $ring = null;
+        $fd = getenv('HAMSTER_RING_FD');
+        $size = getenv('HAMSTER_RING_BYTES');
+        if (is_string($fd) && ctype_digit($fd) && is_string($size) && ctype_digit($size)) {
+            $file = @fopen("php://fd/{$fd}", 'r+b');
+            if ($file !== false) {
+                stream_set_read_buffer($file, 0);
+                stream_set_write_buffer($file, 0);
+                $ring = (object) ['file' => $file, 'size' => (int) $size, 'next' => 0, 'released' => 0];
+            }
+        }
+    }
+    return $ring;
+}
+
+/**
+ * Writes $data to the stream ring and announces it as a STREAM_CHUNK_SHARED,
+ * when the ring has room for it past what the server still holds. False
+ * when it has none, or there is no ring: send it in frames then.
+ */
+function hamster_ring_send($stdout, int $id, string $data): bool
+{
+    $ring = hamster_ring();
+    $length = strlen($data);
+    if ($ring === null || $length > $ring->size) {
+        return false;
+    }
+    $position = $ring->next;
+    if ($position % $ring->size + $length > $ring->size) {
+        // A chunk never wraps: it starts at the next turn.
+        $position = intdiv($position + $ring->size - 1, $ring->size) * $ring->size;
+    }
+    $end = $position + $length;
+    if ($end - $ring->released > $ring->size) {
+        // Ask the server how far it has got before giving up on the ring.
+        fseek($ring->file, 0);
+        $header = fread($ring->file, 8);
+        if (! is_string($header) || strlen($header) !== 8) {
+            return false;
+        }
+        $ring->released = unpack('P', $header)[1];
+        if ($end - $ring->released > $ring->size) {
+            return false;
+        }
+    }
+    fseek($ring->file, HAMSTER_RING_HEADER + $position % $ring->size);
+    hamster_write_all($ring->file, $data);
+    $ring->next = $end;
+    hamster_write_all(
+        $stdout,
+        pack('N', 21) . chr(HAMSTER_STREAM_CHUNK_SHARED) . hamster_pack_u64($id)
+            . hamster_pack_u64($position) . pack('N', $length)
+    );
+    return true;
 }
 
 /** Ends request $id's streamed body. Send it once the request is cleaned up. */

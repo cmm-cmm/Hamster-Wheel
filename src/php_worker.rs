@@ -626,6 +626,9 @@ struct RunningWorker {
     /// The worker's shared body file, for RESPONSE_SHARED (Linux).
     #[cfg(target_os = "linux")]
     shared_body: Option<std::fs::File>,
+    /// The worker's stream ring, for STREAM_CHUNK_SHARED (Linux).
+    #[cfg(target_os = "linux")]
+    ring: Option<std::sync::Arc<stream_ring::StreamRing>>,
 }
 
 impl RunningWorker {
@@ -849,6 +852,8 @@ impl PhpWorker {
             stdout: BufReader::with_capacity(WORKER_READ_BUFFER, WorkerOutput::Socket(stdout)),
             #[cfg(target_os = "linux")]
             shared_body: None,
+            #[cfg(target_os = "linux")]
+            ring: None,
             stderr_task: None,
             pid: forked.pid,
             next_request_id: 1,
@@ -927,6 +932,8 @@ impl PhpWorker {
         #[cfg(target_os = "linux")]
         let shared_body = shared_body::attach(&mut command);
         #[cfg(target_os = "linux")]
+        let ring = stream_ring::StreamRing::attach(&mut command);
+        #[cfg(target_os = "linux")]
         let channel =
             worker_bulk::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
                 executable: self.config.executable.clone(),
@@ -953,6 +960,10 @@ impl PhpWorker {
         // The command holds the child's ends of its stdio until dropped; the
         // worker's exit must be the last close, so that it reads as EOF.
         drop(command);
+        #[cfg(target_os = "linux")]
+        if let Some(ring) = &ring {
+            ring.spawned();
+        }
         let spawned_pid = child.id().ok_or_else(|| {
             PhpWorkerError::Startup("spawned PHP process has no process ID".to_owned())
         })?;
@@ -1032,6 +1043,8 @@ impl PhpWorker {
             stdout: BufReader::with_capacity(WORKER_READ_BUFFER, stdout),
             #[cfg(target_os = "linux")]
             shared_body,
+            #[cfg(target_os = "linux")]
+            ring,
             stderr_task: Some(stderr_task),
             pid: ready.pid,
             next_request_id: 1,
@@ -1436,6 +1449,40 @@ impl PhpWorker {
                         deliver(&mut sender, chunk, idle).await;
                     }
                 }
+                Next::Frame(Ok(Ok(StreamFrame::Shared { position, length }))) => {
+                    #[cfg(target_os = "linux")]
+                    let chunk = match &worker.ring {
+                        Some(ring) => {
+                            // Chunks right after it whose frames are already
+                            // read in go out with it, as one view.
+                            let length = length
+                                + stream_ring::buffered_continuation(
+                                    &mut worker.stdout,
+                                    request_id,
+                                    position.saturating_add(length),
+                                );
+                            ring.take(position, length)
+                        }
+                        None => Err(ProtocolError::Invalid(
+                            "STREAM_CHUNK_SHARED from a worker without a stream ring".to_owned(),
+                        )),
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let chunk: Result<bytes::Bytes, ProtocolError> = {
+                        let _ = (position, length);
+                        Err(ProtocolError::Invalid(
+                            "STREAM_CHUNK_SHARED is Linux only".to_owned(),
+                        ))
+                    };
+                    match chunk {
+                        Ok(chunk) => deliver(&mut sender, chunk, idle).await,
+                        Err(error) => {
+                            break PhpWorkerError::Request(format!(
+                                "reading the streamed response failed: {error}"
+                            ));
+                        }
+                    }
+                }
             }
         };
         if let Some(sender) = sender {
@@ -1782,6 +1829,8 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
         .env_remove(BULK_ENV)
+        .env_remove(RING_ENV)
+        .env_remove(RING_BYTES_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -6463,6 +6512,398 @@ mod worker_bulk {
             reader.read_exact(&mut rest).await.unwrap();
             assert_eq!(&rest, b"\0\0\0\x04done");
             writer.await.unwrap();
+        }
+    }
+}
+
+/// The kind byte of STREAM_CHUNK_SHARED, as php_protocol.rs reads it.
+#[cfg(target_os = "linux")]
+const STREAM_CHUNK_SHARED_KIND: u8 = 19;
+
+/// Names the descriptor of a spawned worker's stream ring; see
+/// [`stream_ring`].
+const RING_ENV: &str = "HAMSTER_RING_FD";
+/// Names the size of the ring's data region, in bytes.
+const RING_BYTES_ENV: &str = "HAMSTER_RING_BYTES";
+
+/// A spawned worker on Linux gets a second in-memory file (`memfd`) as
+/// descriptor 5, named by `HAMSTER_RING_FD`, which Hamster also maps into
+/// its own memory. A large streamed chunk is written there instead of
+/// through a pipe or socket, and announced with STREAM_CHUNK_SHARED (its
+/// position and length); Hamster hands the client the mapped bytes
+/// themselves, so the chunk is copied once, by the kernel, into the client's
+/// socket. Through the bulk socket the server first copied it out of the
+/// socket's buffers into its own (`unix_stream_recvmsg`, a quarter of the
+/// server's CPU on a 1 MiB stream; doc/BENCHMARKS.md, 2026-12-20).
+///
+/// The file is a header page and a data region of [`RING_BYTES`] used as a
+/// ring. Positions only grow; position `p` lives at `4096 + p % RING_BYTES`.
+/// A chunk never wraps: one that would cross the end starts at the next
+/// multiple of the size instead. The header's first eight bytes are the
+/// position up to which Hamster has finished with the data (sent it, or
+/// dropped it), little-endian; the worker writes a chunk only where that
+/// leaves room, and sends it through the bulk socket otherwise. Hamster
+/// checks every announced chunk against what it has handed out and released
+/// and retires a worker that claims anything else.
+#[cfg(target_os = "linux")]
+mod stream_ring {
+    use std::{
+        collections::BTreeMap,
+        fs::File,
+        io,
+        os::fd::{AsRawFd, FromRawFd},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
+
+    use bytes::Bytes;
+    use tokio::process::Command;
+
+    use super::{RING_BYTES_ENV, RING_ENV};
+    use crate::php_protocol::ProtocolError;
+
+    /// The data region: enough for the chunks a few clients have in flight.
+    pub(super) const RING_BYTES: u64 = 4 * 1024 * 1024;
+    const HEADER_BYTES: u64 = 4096;
+    const CHILD_FD: i32 = 5;
+    const LOWEST_PARENT_FD: i32 = 10;
+    const MFD_CLOEXEC: u32 = 1;
+    const F_DUPFD_CLOEXEC: i32 = 1030;
+    const PROT_READ: i32 = 1;
+    const PROT_WRITE: i32 = 2;
+    const MAP_SHARED: i32 = 1;
+
+    unsafe extern "C" {
+        fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn mmap(
+            address: *mut std::ffi::c_void,
+            length: usize,
+            protection: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut std::ffi::c_void;
+        fn munmap(address: *mut std::ffi::c_void, length: usize) -> i32;
+    }
+
+    /// The mapping of one worker's ring file, shared by every chunk handed
+    /// out from it.
+    pub(super) struct StreamRing {
+        base: *mut u8,
+        length: usize,
+        /// The worker's end until it is spawned.
+        child: Mutex<Option<File>>,
+        state: Mutex<RingState>,
+    }
+
+    // SAFETY: the mapping is plain shared memory; the header is only
+    // accessed through an AtomicU64 and data ranges are read-only views
+    // whose reuse the release protocol orders.
+    unsafe impl Send for StreamRing {}
+    unsafe impl Sync for StreamRing {}
+
+    struct RingState {
+        /// Where the next chunk may start (or the next multiple of the size).
+        next: u64,
+        /// Everything before this is finished with and may be reused.
+        released: u64,
+        /// Finished ranges past `released`, by start.
+        finished: BTreeMap<u64, u64>,
+    }
+
+    impl StreamRing {
+        /// Creates and maps the file and arranges for the worker to receive
+        /// it as descriptor 5. Call after the other descriptors are placed.
+        /// Best effort: without it streamed chunks use the bulk socket.
+        pub(super) fn attach(command: &mut Command) -> Option<Arc<Self>> {
+            // SAFETY: a NUL-terminated name and flags.
+            let fd = unsafe { memfd_create(c"hamster-ring".as_ptr(), MFD_CLOEXEC) };
+            if fd < 0 {
+                return None;
+            }
+            // SAFETY: `fd` was just created and is owned by nobody else.
+            let file = unsafe { File::from_raw_fd(fd) };
+            let length = (HEADER_BYTES + RING_BYTES) as usize;
+            file.set_len(length as u64).ok()?;
+            // SAFETY: maps `length` bytes of a file this process owns, shared;
+            // checked for MAP_FAILED below.
+            let base = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    length,
+                    PROT_READ | PROT_WRITE,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if base as isize == -1 {
+                return None;
+            }
+            // SAFETY: duplicates a descriptor this process owns, close-on-exec.
+            let raw = unsafe { fcntl(file.as_raw_fd(), F_DUPFD_CLOEXEC, LOWEST_PARENT_FD) };
+            if raw < 0 {
+                // SAFETY: unmaps the mapping made above.
+                unsafe { munmap(base, length) };
+                return None;
+            }
+            drop(file);
+            // SAFETY: `raw` was just returned by fcntl.
+            let child = unsafe { File::from_raw_fd(raw) };
+            // SAFETY: runs in the forked child before exec and calls only
+            // `dup2`.
+            unsafe {
+                command.pre_exec(move || {
+                    if dup2(raw, CHILD_FD) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            command
+                .env(ENV_NAME, CHILD_FD.to_string())
+                .env(RING_BYTES_ENV, RING_BYTES.to_string());
+            Some(Arc::new(Self {
+                base: base.cast(),
+                length,
+                child: Mutex::new(Some(child)),
+                state: Mutex::new(RingState {
+                    next: 0,
+                    released: 0,
+                    finished: BTreeMap::new(),
+                }),
+            }))
+        }
+
+        /// Closes Hamster's copy of the worker's end, once it is spawned.
+        pub(super) fn spawned(&self) {
+            self.child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+        }
+
+        fn released_cell(&self) -> &AtomicU64 {
+            // SAFETY: the header page is mapped, aligned to a page, and only
+            // ever accessed as this atomic.
+            unsafe { &*self.base.cast::<AtomicU64>() }
+        }
+
+        /// The bytes of a chunk the worker announced at `position`, as a view
+        /// of the mapping that releases its range when dropped.
+        pub(super) fn take(
+            self: &Arc<Self>,
+            position: u64,
+            length: u64,
+        ) -> Result<Bytes, ProtocolError> {
+            let invalid = |why: &str| {
+                Err(ProtocolError::Invalid(format!(
+                    "STREAM_CHUNK_SHARED at {position} of {length} bytes: {why}"
+                )))
+            };
+            if length == 0 || length > RING_BYTES {
+                return invalid("bad length");
+            }
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let skip_to = state.next.div_ceil(RING_BYTES) * RING_BYTES;
+            let fits = state.next % RING_BYTES + length <= RING_BYTES;
+            if !(position == state.next && fits) && !(position == skip_to && !fits) {
+                return invalid("not where the ring continues");
+            }
+            let Some(end) = position.checked_add(length) else {
+                return invalid("past the end of positions");
+            };
+            if end - state.released > RING_BYTES {
+                return invalid("over data still in use");
+            }
+            if position > state.next {
+                // The skipped tail of the ring holds nothing.
+                let skipped = state.next;
+                finish(&mut state, skipped, position);
+                self.publish(&state);
+            }
+            state.next = end;
+            drop(state);
+            Ok(Bytes::from_owner(Slice {
+                ring: Arc::clone(self),
+                start: position,
+                end,
+            }))
+        }
+
+        fn publish(&self, state: &RingState) {
+            self.released_cell()
+                .store(state.released.to_le(), Ordering::Release);
+        }
+
+        fn release(&self, start: u64, end: u64) {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            finish(&mut state, start, end);
+            self.publish(&state);
+        }
+    }
+
+    /// Records `start..end` as finished and moves `released` past every
+    /// finished range that now joins it.
+    fn finish(state: &mut RingState, start: u64, end: u64) {
+        state.finished.insert(start, end);
+        while let Some(end) = state.finished.remove(&state.released) {
+            state.released = end;
+        }
+    }
+
+    impl Drop for StreamRing {
+        fn drop(&mut self) {
+            // SAFETY: unmaps the mapping this value made; every `Slice` holds
+            // an `Arc` to it, so none outlives it.
+            unsafe { munmap(self.base.cast(), self.length) };
+        }
+    }
+
+    /// One chunk's range of the mapping.
+    struct Slice {
+        ring: Arc<StreamRing>,
+        start: u64,
+        end: u64,
+    }
+
+    impl AsRef<[u8]> for Slice {
+        fn as_ref(&self) -> &[u8] {
+            let offset = (HEADER_BYTES + self.start % RING_BYTES) as usize;
+            let length = (self.end - self.start) as usize;
+            // SAFETY: the range lies in the data region (a chunk never wraps)
+            // and the worker does not write it until this slice is dropped.
+            unsafe { std::slice::from_raw_parts(self.ring.base.add(offset), length) }
+        }
+    }
+
+    impl Drop for Slice {
+        fn drop(&mut self) {
+            self.ring.release(self.start, self.end);
+        }
+    }
+
+    const ENV_NAME: &str = RING_ENV;
+
+    /// A STREAM_CHUNK_SHARED frame on the wire: prefix, kind, ID, position
+    /// and length.
+    const SHARED_FRAME: usize = 4 + 21;
+    /// The most one joined view covers.
+    const JOIN_BYTES: u64 = 1024 * 1024;
+
+    /// The total length of the STREAM_CHUNK_SHARED frames for `request_id`
+    /// already in `reader`'s buffer that continue the ring at `end` without
+    /// a turn, consumed; 0 when the next buffered frame is anything else.
+    /// Nothing is awaited.
+    pub(super) fn buffered_continuation<R: tokio::io::AsyncRead + Unpin>(
+        reader: &mut tokio::io::BufReader<R>,
+        request_id: u64,
+        mut end: u64,
+    ) -> u64 {
+        use tokio::io::AsyncBufRead;
+        let mut joined = 0;
+        loop {
+            let buffer = reader.buffer();
+            if buffer.len() < SHARED_FRAME
+                || buffer[..4] != 21_u32.to_be_bytes()
+                || buffer[4] != super::STREAM_CHUNK_SHARED_KIND
+                || buffer[5..13] != request_id.to_be_bytes()
+            {
+                return joined;
+            }
+            let position = u64::from_be_bytes(buffer[13..21].try_into().expect("eight bytes"));
+            let length = u64::from(u32::from_be_bytes(
+                buffer[21..25].try_into().expect("four bytes"),
+            ));
+            if position != end
+                || end.is_multiple_of(RING_BYTES)
+                || end % RING_BYTES + length > RING_BYTES
+                || joined + length > JOIN_BYTES
+                || length == 0
+            {
+                return joined;
+            }
+            std::pin::Pin::new(&mut *reader).consume(SHARED_FRAME);
+            joined += length;
+            end += length;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn ring() -> Arc<StreamRing> {
+            let mut command = Command::new("true");
+            StreamRing::attach(&mut command).expect("memfd ring")
+        }
+
+        fn write(ring: &StreamRing, position: u64, bytes: &[u8]) {
+            let offset = (HEADER_BYTES + position % RING_BYTES) as usize;
+            // SAFETY: a test writing into its own mapping.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ring.base.add(offset), bytes.len());
+            }
+        }
+
+        #[test]
+        fn chunks_come_back_as_views_and_release_in_order() {
+            let ring = ring();
+            write(&ring, 0, b"hello");
+            let first = ring.take(0, 5).unwrap();
+            assert_eq!(first, "hello");
+            write(&ring, 5, b"world");
+            let second = ring.take(5, 5).unwrap();
+            assert_eq!(second, "world");
+            // Out of order: nothing is released until the first is done.
+            drop(second);
+            assert_eq!(ring.released_cell().load(Ordering::Acquire), 0);
+            drop(first);
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                10
+            );
+        }
+
+        #[test]
+        fn a_chunk_that_would_wrap_starts_at_the_next_turn() {
+            let ring = ring();
+            let near_end = RING_BYTES - 3;
+            let filler = ring.take(0, near_end).unwrap();
+            drop(filler);
+            // Crossing the end is refused; the next turn is accepted.
+            assert!(ring.take(near_end, 8).is_err());
+            write(&ring, RING_BYTES, b"turned");
+            let turned = ring.take(RING_BYTES, 6).unwrap();
+            assert_eq!(turned, "turned");
+            // The skipped tail counts as released.
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                RING_BYTES
+            );
+            drop(turned);
+            assert_eq!(
+                u64::from_le(ring.released_cell().load(Ordering::Acquire)),
+                RING_BYTES + 6
+            );
+        }
+
+        #[test]
+        fn claims_over_data_in_use_or_out_of_place_are_refused() {
+            let ring = ring();
+            let held = ring.take(0, RING_BYTES / 2).unwrap();
+            let held_too = ring.take(RING_BYTES / 2, RING_BYTES / 2).unwrap();
+            // The next turn would overwrite data still held.
+            assert!(ring.take(RING_BYTES, 1).is_err());
+            assert!(ring.take(5, 1).is_err(), "not where the ring continues");
+            assert!(ring.take(RING_BYTES, 0).is_err(), "empty");
+            drop(held);
+            drop(held_too);
+            assert!(ring.take(RING_BYTES, 1).is_ok());
         }
     }
 }
