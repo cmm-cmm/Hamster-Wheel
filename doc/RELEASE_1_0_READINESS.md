@@ -118,7 +118,7 @@ about mixing binaries.
 | Surface | Proposed class | What exactly is covered | Why |
 |---|---|---|---|
 | Configuration file schema | **Stable** | Every key in `doc/hamster.reference.toml` and `doc/CONFIGURATION.md`: its name, type, default and meaning. Unknown keys stay an error. | Operators write it, and a 1.x upgrade must not need a config rewrite. `deny_unknown_fields` already turns any break into a startup or `--validate` error rather than a silent change. |
-| Command line | **Stable** | `--config`, `--validate`, `--control <command>`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
+| Command line | **Stable** | `--config`, `--validate`, `--control <command>`, `--version` and `--help`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
 | Control commands | **Stable** names and outcomes: `ping`, `status`, `stop`, `reload`, `reload-certificates`. The text of `status` is **Unstable**. | Automation acts on success or failure, not on the wording. |
 | Admin HTTP endpoints | **Stable**: `GET`/`HEAD` `/health`, `/ready` (200 or 503) and `/metrics` | Load balancers and Prometheus scrape them. |
 | Metric names and labels | **Stable** for the names in `src/metrics.rs` at 1.0 and their label keys; new metrics may be added | Dashboards and alerts break silently when a name changes. |

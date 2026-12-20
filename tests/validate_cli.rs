@@ -173,6 +173,30 @@ fn the_built_in_configuration_validates() {
 }
 
 #[test]
+fn version_and_help_print_to_stdout_and_exit_zero() {
+    let (ok, report, errors) = validate(&["--version"]);
+    assert!(ok, "{errors}");
+    assert!(
+        report.starts_with(&format!("hamster-wheel {} (", env!("CARGO_PKG_VERSION"))),
+        "{report}"
+    );
+    let (ok, report, errors) = validate(&["-h"]);
+    assert!(ok, "{errors}");
+    assert!(report.starts_with("usage: hamster-wheel"), "{report}");
+    assert!(report.contains("--validate"), "{report}");
+}
+
+#[test]
+fn config_may_follow_validate() {
+    let scratch = Scratch::new("order");
+    let config = scratch.write("hamster.toml", &minimal(reserve_address()));
+    let path = config.to_str().expect("UTF-8 path");
+    let (ok, report, errors) = validate(&["--validate", "--config", path]);
+    assert!(ok, "{errors}");
+    assert!(report.contains("configuration=ok"), "{report}");
+}
+
+#[test]
 fn validate_is_rejected_beside_a_control_command() {
     let (ok, _report, errors) = validate(&["--validate", "--control", "status"]);
     assert!(!ok);

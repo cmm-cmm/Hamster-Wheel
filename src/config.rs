@@ -919,6 +919,9 @@ where
         Invocation::Validate(_) => Err(ConfigError::Arguments(
             "--validate is not a server invocation".to_owned(),
         )),
+        Invocation::Version | Invocation::Help => Err(ConfigError::Arguments(
+            "--version and --help are not server invocations".to_owned(),
+        )),
     }
 }
 
@@ -934,16 +937,53 @@ pub enum Invocation {
         selection: ConfigSelection,
         command: crate::control::Command,
     },
+    /// Print the version and build, and exit.
+    Version,
+    /// Print the usage, and exit.
+    Help,
 }
 
-const USAGE: &str = "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate]";
+const USAGE: &str =
+    "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate] | --version | --help";
+
+/// What `--help` prints: the usage, then one line per option.
+pub const HELP: &str =
+    "usage: hamster-wheel [--config PATH] [--control COMMAND | --validate] | --version | --help
+
+  --config PATH      the configuration file; without it, the built-in configuration
+  --validate         compile the configuration, print what it would serve, start nothing
+  --control COMMAND  send ping, status, stop, reload or reload-certificates to the
+                     running server the configuration names
+  --version, -V      print the version and build
+  --help, -h         print this
+
+--config may come before or after the other option.";
 
 pub fn parse_invocation<I, S>(arguments: I) -> Result<Invocation, ConfigError>
 where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
 {
-    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    let mut arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    match arguments.as_slice() {
+        [flag] if flag == "--version" || flag == "-V" => return Ok(Invocation::Version),
+        [flag] if flag == "--help" || flag == "-h" => return Ok(Invocation::Help),
+        _ => {}
+    }
+    // `--config PATH` may come first or last: `--validate --config x` reads
+    // as naturally as `--config x --validate`. Anywhere else it is an error
+    // below, as any unknown arrangement is.
+    if let [.., flag, path] = arguments.as_slice()
+        && flag == "--config"
+        && arguments.len() > 2
+        && arguments[0] != "--config"
+        && arguments[arguments.len() - 3] != "--control"
+    {
+        let path = path.clone();
+        arguments.truncate(arguments.len() - 2);
+        arguments.insert(0, path);
+        arguments.insert(0, OsString::from("--config"));
+    }
     // The control endpoint's name lives in the configuration, so a client
     // invocation reads the same file the server was started with.
     let (selection, rest) = match arguments.as_slice() {
@@ -3594,6 +3634,34 @@ mod tests {
         assert!(parse_arguments(["--config", "custom.toml", "--validate"]).is_err());
         assert!(parse_invocation(["--validate", "extra"]).is_err());
         assert!(parse_invocation(["--validate", "--control", "stop"]).is_err());
+    }
+
+    #[test]
+    fn takes_config_after_the_other_option_and_answers_version_and_help() {
+        assert_eq!(
+            parse_invocation(["--validate", "--config", "custom.toml"]).unwrap(),
+            Invocation::Validate(ConfigSelection::File(PathBuf::from("custom.toml")))
+        );
+        assert_eq!(
+            parse_invocation(["--control", "reload", "--config", "custom.toml"]).unwrap(),
+            Invocation::Control {
+                selection: ConfigSelection::File(PathBuf::from("custom.toml")),
+                command: crate::control::Command::Reload,
+            }
+        );
+        // Twice, or with nothing to read, is still an error.
+        assert!(parse_invocation(["--config", "a.toml", "--config", "b.toml"]).is_err());
+        assert!(parse_invocation(["--validate", "--config"]).is_err());
+        assert!(parse_invocation(["--validate", "--config", "a.toml", "extra"]).is_err());
+        for flag in ["--version", "-V"] {
+            assert_eq!(parse_invocation([flag]).unwrap(), Invocation::Version);
+        }
+        for flag in ["--help", "-h"] {
+            assert_eq!(parse_invocation([flag]).unwrap(), Invocation::Help);
+        }
+        assert!(parse_invocation(["--version", "--config", "a.toml"]).is_err());
+        assert!(parse_arguments(["--version"]).is_err());
+        assert!(HELP.starts_with(USAGE), "--help opens with the usage line");
     }
 
     #[test]

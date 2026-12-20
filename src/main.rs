@@ -38,6 +38,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .block_on(control(selection, command))
         }
         config::Invocation::Validate(selection) => validate(selection),
+        config::Invocation::Version => print_line(&format!(
+            "hamster-wheel {} ({})",
+            config::VERSION,
+            config::BUILD_STAMP
+        )),
+        config::Invocation::Help => print_line(config::HELP),
     }
 }
 
@@ -80,5 +86,14 @@ async fn control(
     {
         let _ = (&name, command);
         Err("the control endpoint is a Windows named pipe".into())
+    }
+}
+
+/// Prints `--version` or `--help` output. A reader that stops early, as
+/// `| head` does, is not an error.
+fn print_line(text: &str) -> Result<(), Box<dyn Error>> {
+    match writeln!(std::io::stdout().lock(), "{text}") {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
     }
 }
