@@ -4894,3 +4894,41 @@ are the other way round (the stdout socket entry of 2026-12-19).
   as much again (`unix_stream_recvmsg` 25% of server CPU) plus the worker's
   writes. Closing the gap would need the body to reach the client socket
   without passing through the server.
+
+### 2026-12-20 — Small static files kept per location (Linux)
+
+Asked for: every cell at 1.5x or more. On `dev` (22ecc05) a 22-byte static
+file at C32 ran 1.19x RoadRunner 3.5.0 (128,772 / 108,561), and 1.03-1.17x
+in two reruns today. Each GET made six system calls (`openat`, `statx`,
+`readlink` of `/proc/self/fd/N`, `read`, `close`, and the response `writev`);
+perf put `pid_revalidate`, `__d_lookup_rcu` and `down_read_killable` among
+the top kernel symbols. This compares the build before the change with
+`SmallFileCache` (doc/STATIC_CONTAINMENT.md, "Kept small files"), release
+builds, 4 vCPU host, `public/index.html`, oha, five runs alternated. Raw
+rows: `benchmarks/results/static_small_file_cache_20261220.jsonl`.
+
+| Cell | before RPS (median) | kept RPS (median) | Change | CPU µs before / kept |
+|---|---:|---:|---:|---|
+| static 22 B C32 | 125,695 (108,549-142,945) | 141,798 (129,537-152,839) | +13% | 18.1 / 12.9 |
+| static 22 B C1 | 20,774 (20,372-21,930) | 23,111 (21,544-23,794) | +11% | 25.6 / 21.6 |
+
+`benchmarks/frankenphp_linux.py static` with the change, twice (median of
+three runs each):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | vs FrankenPHP | vs RoadRunner |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1, run 1 | 21,009 | 10,624 | 14,924 | 1.98x | 1.41x |
+| static 22 B C1, run 2 | 23,904 | 10,735 | 13,504 | 2.23x | 1.77x |
+| static 22 B C32, run 1 | 162,701 | 62,766 | 109,186 | 2.59x | 1.49x |
+| static 22 B C32, run 2 | 147,442 | 59,787 | 97,818 | 2.47x | 1.51x |
+
+- FACT: a kept file costs one `statx` by path; CPU per request fell 29% at
+  C32 and 16% at C1.
+- FACT: `tests/containment_race.rs` with `HAMSTER_RACE_SECONDS=15` in
+  release, both `static_io` modes, passed: no byte from outside the root.
+- FACT: at C32 Hamster now spends 12.9 µs per request and RoadRunner 23-25;
+  oha takes about half of the four vCPUs at these rates, which is why the
+  rate ratio (about 1.5x) is smaller than the CPU ratio (1.8-1.9x).
+- INFERENCE: the C32 cell sits at the 1.5x line on this host, inside its
+  run-to-run spread; the rest of Hamster's time is mostly the kernel's TCP
+  work and Tokio's wake-ups, not the file.

@@ -72,6 +72,10 @@ on the same thread the location chose: inline, each read runs on the
 connection's thread as the client takes the previous one, which at 1 MiB
 measured 1.9x the throughput of one blocking-pool hand-off per read
 (doc/BENCHMARKS.md, 2026-12-14).
+An inline location on Linux also keeps the small files it has read (at most 8
+MiB per location), and serves one again after a single `stat` shows the same
+file under the same name; doc/STATIC_CONTAINMENT.md, "Kept small files", says
+what that checks.
 Choose `blocking_pool` for a local disk that can be slow to answer (a spun-down
 or failing drive) and `inline` only for a root you know is local. `static_io`
 on another handler is an error. On Linux, `auto` measured 1.7x the throughput

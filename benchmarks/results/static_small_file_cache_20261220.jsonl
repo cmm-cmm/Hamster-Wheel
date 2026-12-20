@@ -1,0 +1,16 @@
+{"cell": "static_c32", "arm": "base", "rps": [108549, 119382, 125695, 137285, 142945], "median": 125695, "cpu_us": 18.1, "against": "dev 22ecc05 + #64 build, same host"}
+{"cell": "static_c32", "arm": "cache", "rps": [129537, 138136, 141798, 144052, 152839], "median": 141798, "cpu_us": 12.9, "against": "dev 22ecc05 + #64 build, same host"}
+{"cell": "static_c1", "arm": "base", "rps": [20372, 20392, 20774, 21469, 21930], "median": 20774, "cpu_us": 25.6, "against": "dev 22ecc05 + #64 build, same host"}
+{"cell": "static_c1", "arm": "cache", "rps": [21544, 22905, 23111, 23367, 23794], "median": 23111, "cpu_us": 21.6, "against": "dev 22ecc05 + #64 build, same host"}
+{"cell": "static 22 B C1", "server": "hamster", "rps": [20487, 21009, 21907], "cpu_us": 23.4, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C1", "server": "frankenphp", "rps": [9711, 10624, 11669], "cpu_us": 111.2, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C1", "server": "roadrunner", "rps": [12396, 14924, 15434], "cpu_us": 75.4, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "hamster", "rps": [141895, 162701, 174263], "cpu_us": 12.55, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "frankenphp", "rps": [61042, 62766, 65351], "cpu_us": 45.2, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "roadrunner", "rps": [100295, 109186, 110747], "cpu_us": 23.1, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C1", "server": "hamster", "rps": [23522, 23904, 24172], "cpu_us": 20.8, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C1", "server": "frankenphp", "rps": [10730, 10735, 12434], "cpu_us": 109.6, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C1", "server": "roadrunner", "rps": [13192, 13504, 14617], "cpu_us": 85.6, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "hamster", "rps": [142098, 147442, 157730], "cpu_us": 12.9, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "frankenphp", "rps": [57388, 59787, 60409], "cpu_us": 46.95, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
+{"cell": "static 22 B C32", "server": "roadrunner", "rps": [97409, 97818, 102348], "cpu_us": 25.4, "against": "benchmarks/frankenphp_linux.py static, FrankenPHP 1.14.1, RoadRunner 3.5.0"}
