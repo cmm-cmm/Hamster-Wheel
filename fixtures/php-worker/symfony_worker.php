@@ -142,25 +142,57 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     // Output a controller echoes would, under a SAPI, precede the response
     // body. Keep that order for ordinary responses; a streamed response's
     // own output is its body.
-    $echoed = hamster_guard_output(static function () use ($kernel, $request, &$response, &$body, &$failure): void {
+    $echoed = hamster_guard_output(static function () use ($kernel, $request, &$response, &$failure): void {
         try {
             $response = $kernel->handle($request);
-            $body = hamster_response_body($response);
-            if ($kernel instanceof TerminableInterface) {
-                $kernel->terminate($request, $response);
-            }
-            hamster_discard_uploads();
         } catch (Throwable $error) {
             $failure = $error;
         }
     });
+    $streamed = false;
+    if ($failure === null) {
+        try {
+            // A StreamedResponse goes to the client as its callback prints;
+            // terminate() and the cleanup run after it, before STREAM_END.
+            $streamed = hamster_stream_httpfoundation($stdin, $stdout, $decoded['id'], $response, $echoed);
+        } catch (Throwable $error) {
+            $failure = $error;
+        }
+    }
+    $late = '';
+    if ($failure === null) {
+        $late = hamster_guard_output(static function () use ($kernel, $request, $response, $streamed, &$body, &$failure): void {
+            try {
+                if (! $streamed) {
+                    $body = hamster_response_body($response);
+                }
+                if ($kernel instanceof TerminableInterface) {
+                    $kernel->terminate($request, $response);
+                }
+                hamster_discard_uploads();
+            } catch (Throwable $error) {
+                $failure = $error;
+            }
+        });
+    }
     if ($failure !== null) {
         // Possibly-started and possibly half-applied: no frame, exit. The
-        // server answers 502 and starts a clean generation.
+        // server answers 502, or cuts a stream short, and starts a clean
+        // generation.
         fwrite(STDERR, 'symfony worker: request failed outside the kernel error handler: '
             . get_class($failure) . ': ' . $failure->getMessage() . "\n");
         exit(70);
     }
+    if ($streamed) {
+        // What terminate() printed has no place after the body; say so.
+        if ($late !== '') {
+            fwrite(STDERR, 'symfony worker: dropped ' . strlen($late) . " bytes printed after a streamed response\n");
+        }
+        hamster_stream_end($stdout, $decoded['id']);
+        unset($request, $response, $body, $decoded);
+        continue;
+    }
+    $echoed .= $late;
     if ($echoed !== '') {
         $body = $echoed . $body;
     }

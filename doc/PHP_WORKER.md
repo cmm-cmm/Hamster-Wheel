@@ -564,6 +564,26 @@ hamster_stream_end($stdout, $request['id']);
 
 `hamster_stream_write()` splits a piece larger than a frame by itself.
 
+**Laravel and Symfony.** The bundled adapters send a `StreamedResponse`
+(Laravel's `response()->stream()`, `response()->eventStream()` and
+`response()->streamJson()`, Symfony's `StreamedResponse` and
+`StreamedJsonResponse`) this way: the status and headers at once, then each
+write its callback makes, as it makes it, through an output buffer of chunk
+size 1, as a SAPI that flushes every write would. An SSE callback that calls
+only `flush()` therefore reaches the client event by event. The Laravel
+adapter streams from `respond()` and sends `STREAM_END` after Octane's
+cleanup; the Symfony worker runs `terminate()` and the upload cleanup after
+the body and before `STREAM_END`. Output a Symfony controller printed before
+returning goes first, as with any response; output `terminate()` prints after
+a stream has nowhere to go and is reported on stderr. An exception from the
+callback after the head went out stops the worker, which cuts the response
+short and retires the generation, as for any failure mid-response. Every
+write becomes a frame, so a callback that prints a million tiny pieces pays
+for a million frames; one that builds rows into larger pieces does not.
+`HAMSTER_STREAM_RESPONSES=0` in the pool's `env` restores the old behaviour:
+the body is collected and sent whole. A `BinaryFileResponse` is still read
+whole or, better, sent with X-Sendfile.
+
 **Timeouts.** `php.request_timeout` applies to each frame instead of the
 whole response: a stream may run as long as its worker keeps writing (an SSE
 endpoint sends a comment line as a heartbeat), while one that writes nothing

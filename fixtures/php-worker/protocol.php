@@ -639,7 +639,8 @@ function hamster_stream_start($stdout, int $id, int $status, array $headers, str
  * Sends $data as the next piece of request $id's streamed body and returns
  * whether the client is still there. After false the rest is dropped by the
  * server, so a long stream (SSE) can stop: call hamster_stream_end() next.
- * $stdin is the worker's request stream, read only for a CANCEL. On Windows
+ * $stdin is the worker's request stream, read only for a CANCEL (null: not
+ * looked for). On Windows
  * pipes cannot be polled, so there it always returns true and the server
  * drops what the worker writes after the client left.
  */
@@ -678,7 +679,7 @@ function hamster_stream_end($stdout, int $id): void
 function hamster_stream_cancelled($stdin, int $id): bool
 {
     $state = hamster_stream_state();
-    if ($state->cancelled || PHP_OS_FAMILY === 'Windows') {
+    if ($state->cancelled || $stdin === null || PHP_OS_FAMILY === 'Windows') {
         return $state->cancelled;
     }
     // Look at most every HAMSTER_CANCEL_CHECK_NS: a burst of small events
