@@ -1,0 +1,12 @@
+{"cell": "stream64k_c16", "arm": "dev", "rps": [1874, 1913, 1970], "median": 1913, "cpu_us": 1376.7, "against": "dev ae62ffe"}
+{"cell": "stream64k_c16", "arm": "join", "rps": [2098, 2337, 2573], "median": 2337, "cpu_us": 1170.0, "against": "dev ae62ffe"}
+{"cell": "sse_c64", "arm": "dev", "rps": [22667, 23267, 24670], "median": 23267, "cpu_us": 110.0, "against": "dev ae62ffe"}
+{"cell": "sse_c64", "arm": "join", "rps": [22785, 23073, 23425], "median": 23073, "cpu_us": 115.0, "against": "dev ae62ffe"}
+{"cell": "sse_c16", "arm": "dev", "rps": [19330, 23204, 23723], "median": 23204, "cpu_us": 112.0, "against": "dev ae62ffe"}
+{"cell": "sse_c16", "arm": "join", "rps": [20561, 22631, 23758], "median": 22631, "cpu_us": 116.5, "against": "dev ae62ffe"}
+{"cell": "stream64k_c16", "arm": "bulk", "rps": [2279, 2292, 2523], "median": 2292, "cpu_us": 1250.0, "against": "FrankenPHP 1.14.1"}
+{"cell": "stream64k_c16", "arm": "fp", "rps": [4451, 4792, 4880], "median": 4792, "cpu_us": 516.7, "against": "FrankenPHP 1.14.1"}
+{"cell": "bulk1m_c16", "arm": "bulk", "rps": [2860, 3127, 4057], "median": 3127, "cpu_us": 876.7, "against": "FrankenPHP 1.14.1"}
+{"cell": "bulk1m_c16", "arm": "fp", "rps": [3170, 3190, 3582], "median": 3190, "cpu_us": 843.3, "against": "FrankenPHP 1.14.1"}
+{"cell": "sse_c64", "arm": "bulk", "rps": [22751, 28251, 28560], "median": 28251, "cpu_us": 90.5, "against": "FrankenPHP 1.14.1"}
+{"cell": "sse_c64", "arm": "fp", "rps": [12554, 15481, 15759], "median": 15481, "cpu_us": 153.5, "against": "FrankenPHP 1.14.1"}

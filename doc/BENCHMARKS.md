@@ -4933,6 +4933,37 @@ three runs each):
   run-to-run spread; the rest of Hamster's time is mostly the kernel's TCP
   work and Tokio's wake-ups, not the file.
 
+### 2026-12-20 — Streamed chunks that are already waiting, sent in one write (Linux)
+
+Asked for: every cell at 1.5x or more. A 1 MiB body streamed in 16 pieces of
+64 KiB cost the server about 870 µs of system time per request, against 387
+for the same megabyte as one shared body; `strace` showed one `writev` per
+piece, and the gap was in `tcp_sendmsg`. `WorkerBody` now joins the chunks
+already waiting in its channel (at most 256 KiB, never waiting for one) into
+one frame. Release builds, 4 vCPU host, four workers, oha, three runs
+alternated against `dev` (ae62ffe). Raw rows:
+`benchmarks/results/stream_join_ab_20261220.jsonl`.
+
+| Cell | dev RPS (median) | joined RPS (median) | CPU µs dev / joined |
+|---|---:|---:|---|
+| stream 16 × 64 KiB C16 | 1,913 | 2,337 (+22%) | 1,377 / 1,170 |
+| SSE 20 events C64 | 23,267 | 23,073 | 110 / 115 |
+| SSE 20 events C16 | 23,204 | 22,631 | 112 / 117 |
+
+- FACT: against FrankenPHP 1.14.1, three alternated runs: stream 16 × 64
+  KiB 2,292 / 4,792 (0.48x), 1 MiB in one piece 3,127 / 3,190 (0.98x), SSE
+  C64 28,251 / 15,481 (1.82x).
+- FACT, the ceiling on this host: a static 1 MiB file served by nginx 1.24
+  with `sendfile` (no PHP, no copy into user space) ran 6,329-6,682 RPS at
+  C16, Hamster's static handler 4,979-6,235, while FrankenPHP's PHP-built
+  1 MiB ran 3,900-5,100. With the server on two vCPUs and oha on the other
+  two (`taskset`), Hamster against FrankenPHP: 1 MiB in one piece 1.03x, in
+  16 pieces 0.60x, SSE C64 2.88x; static 22 B C32 against RoadRunner 2.49x.
+- INFERENCE: a PHP-built 1 MiB body cannot reach 1.5x FrankenPHP on this
+  host, since even a static file with no PHP stays within 1.3-1.7x of it;
+  the client's own reading of 1 MiB per request takes much of the four
+  vCPUs.
+
 ## Hamster, FrankenPHP and RoadRunner, shared and pinned CPUs (Linux, 2026-12-20)
 
 `benchmarks/frankenphp_linux.py --pin` runs every server process on the first
