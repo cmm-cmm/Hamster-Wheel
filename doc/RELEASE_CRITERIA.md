@@ -104,7 +104,7 @@ harness fix), 4 vCPU Linux host, Rust stable, PHP 8.3.
 | A. Ignored suites (Linux) | met with PHP 8.3 and Laravel 12 (`/tmp/pms-scratch`, `HAMSTER_PMS_PROBE=1`): `--lib` 10, `php_worker` 96, `unix_signals` 2, `php_cgi` with PHP-FPM and php-cgi 25 |
 | A. Windows | partly: GitHub Actions builds, lints and runs the default tests on `windows-latest` for every PR (green on #75 and #76); the Windows ignored suites were last run on a Windows host on 2026-12-14 |
 | B. Soak | met on Linux: 60 minutes on `dev` at `f49ac29`, 61.7M requests, 0 errors (`doc/SOAK.md`); Windows last on 2026-12-14 |
-| B. Fuzzing | FUZZ_D |
+| B. Fuzzing | met: every target at least twenty minutes on this code, no finding in the server; one harness false positive in `http1_connection` (a redirect echoing a marker the request sent) fixed and that target run twenty minutes again (`doc/FUZZING.md`, 2026-12-20) |
 | B. Packages | met on Linux: tarball and `.deb` for 0.10.0 built twice from one binary with identical SHA-256; the `.deb` says `0.10.0-1` and the KonexForge maintainer. The systemd container run was not repeated |
 | B. Security review | not repeated since 2026-12-14; the changes since (HTTP/3 opt-in, streamed responses, the stream ring and shared body file, compressed copies) are covered by fuzzing, overload and soak, not by a review |
 | B. Benchmarks | the FrankenPHP, RoadRunner and Apache comparison was last run on `dev` after #69-#70 (`doc/BENCHMARKS.md`, 2026-12-20); #73 changed the PHP request path and was measured on its own (6.8 to 5.7 system calls a request, rate within noise) |

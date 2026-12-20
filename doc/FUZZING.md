@@ -302,6 +302,36 @@ FACT: no crash, leak report or timeout in any target; every run exited 0.
 A soak ran on the same host for part of the time, so rates are lower than
 on an idle host.
 
+### Second ten minutes, and a harness finding
+
+Each target ran ten more minutes from the corpus the first run left, two at
+a time, so every target has had at least twenty minutes on this code
+(`doc/RELEASE_CRITERIA.md` asks for twenty).
+
+| Target | Build | Seconds | Executions | exec/s | Coverage (edges) | Corpus | Findings |
+|---|---|---:|---:|---:|---:|---:|---|
+| `http1_connection` | debug assertions | 1,200 | 799,983 | 666 | 7,928 | 2,656 | none after the harness fix below |
+| `http2_connection` | `-O` | 600 | 1,847,928 | 3,074 | 8,024 | 1,372 | none |
+| `http3_connection` | debug assertions | 600 | 442,330 | 735 | 6,954 | 995 | none |
+| `worker_frames` | debug assertions | 600 | 31,896,769 | 53,072 | 263 | 82 | none |
+| `worker_stream` | debug assertions | 600 | 12,795,763 | 21,290 | 602 | 130 | none |
+| `worker_ring` | debug assertions | 600 | 448,207 | 745 | 359 | 332 | none |
+| `fastcgi_response` | debug assertions | 600 | 5,288,880 | 8,800 | 1,677 | 2,714 | none |
+| `request_headers` | debug assertions | 600 | 12,510,856 | 20,816 | 839 | 899 | none |
+
+Harness finding, fixed: `http1_connection` stopped after 356,365 inputs with
+`served ESCAPED-7f3a9c2e`, the check that a file outside the document root
+never reaches a client. The input sent the marker itself, in the path of a
+request under `/old`, the fixture's redirect with `keep_path`, and the server
+answered `308` with that path in `Location`, as documented
+(doc/CONFIGURATION.md, `keep_path`). libFuzzer learns the marker from the
+check's own comparison, so it was bound to try it. `check_containment` now
+takes the input and skips a marker the input carries; every other input is
+checked as before, and `fuzz::tests::harness_exercises_redirects_headers_and_request_ids`
+shows an echoed marker passes and an unrequested one still fails. The saved
+input runs clean, is in the corpus, and the target then ran twenty minutes
+(the first row) with no finding.
+
 ## Not covered
 
 - QUIC packet handling: `http3_connection` starts above it, at quinn's
