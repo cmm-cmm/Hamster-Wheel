@@ -10,7 +10,8 @@ fixtures/php-worker/worker.php does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
       [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
-      [--compress] [--prefork] [--fpm PATH] [--pin] [GROUP ...]
+      [--compress] [--prefork] [--fpm PATH] [--pin]
+      [--apache PATH [--apache-php-module PATH]] [GROUP ...]
 
 GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
@@ -61,6 +62,21 @@ and oha share every CPU, and on a small host oha's own work (receiving each
 response, about half of four vCPUs for small files) decides much of the
 rate. Each server sizes its threads from the CPUs it is given (Hamster and
 Tokio, Go's GOMAXPROCS). Rows record the split as "pin".
+--apache names an Apache httpd binary (`/usr/sbin/apache2` on Debian and
+Ubuntu, `httpd` elsewhere) and adds the traditional PHP setup as another arm,
+configured as a basic XAMPP install is: the prefork MPM with mod_php
+(--apache-php-module, default the Debian path of libphp8.3.so), Apache's own
+default process and keep-alive settings (StartServers 5, MinSpareServers 5,
+MaxSpareServers 10, MaxRequestWorkers 250, MaxConnectionsPerChild 0;
+KeepAlive On, MaxKeepAliveRequests 100, KeepAliveTimeout 5), no OPcache and
+no extensions beyond what PHP builds in (the distribution's conf.d is not
+read). It serves the static, worker, stream and classic groups: every request
+runs a PHP script from the start, since mod_php has no persistent workers, so
+its worker and stream cells run the routes of the FrankenPHP worker as a
+plain script, and its classic cells run fixtures/php-cgi/bench.php. It has no
+compress arm (Apache has no zstd, and a basic XAMPP install compresses
+nothing). Like the other arms it writes no access log, and PHP runs with
+output_buffering=0 so flush() sends each piece. Rows record "apache".
 RoadRunner sends each request's context to PHP as protobuf. Without the C
 extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
 2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
@@ -221,6 +237,85 @@ def frankenphp_configs(directory, laravel, compress):
             for name, text in paths.items()}
 
 
+# The FrankenPHP worker's routes as a script that answers one request, for
+# servers that start PHP afresh for every request (Apache with mod_php).
+PER_REQUEST_SCRIPT = WORKER.replace("while (frankenphp_handle_request($handler)) {\n}\n",
+                                    "$handler();\n")
+assert PER_REQUEST_SCRIPT != WORKER
+
+APACHE_PHP_MODULE = "/usr/lib/apache2/modules/libphp8.3.so"
+APACHE_MODULES = "/usr/lib/apache2/modules"
+
+# A basic XAMPP install: Apache's stock httpd.conf, extra/httpd-mpm.conf and
+# extra/httpd-default.conf values with the prefork MPM and mod_php.
+APACHE_CONF = """ServerRoot "{directory}"
+Listen 127.0.0.1:8080
+ServerName localhost
+PidFile "{directory}/apache.pid"
+ErrorLog "{directory}/apache_error.log"
+LogLevel warn
+LoadModule mpm_prefork_module {modules}/mod_mpm_prefork.so
+LoadModule authz_core_module {modules}/mod_authz_core.so
+LoadModule mime_module {modules}/mod_mime.so
+LoadModule dir_module {modules}/mod_dir.so
+LoadModule php_module {php_module}
+{user}
+StartServers 5
+MinSpareServers 5
+MaxSpareServers 10
+MaxRequestWorkers 250
+MaxConnectionsPerChild 0
+Timeout 60
+KeepAlive On
+MaxKeepAliveRequests 100
+KeepAliveTimeout 5
+TypesConfig /etc/mime.types
+PHPIniDir "{directory}/apache_php"
+DocumentRoot "{root}"
+<Directory "{root}">
+    Require all granted
+    DirectoryIndex index.php index.html
+    {fallback}
+</Directory>
+<FilesMatch "\\.php$">
+    SetHandler application/x-httpd-php
+</FilesMatch>
+"""
+
+# php.ini for mod_php: PHP's defaults, OPcache not loaded, unbuffered output.
+APACHE_PHP_INI = """output_buffering = 0
+display_errors = Off
+log_errors = Off
+"""
+
+
+def apache_configs(directory, php_module):
+    """Apache configs by name, readable by the user its children run as."""
+    os.chmod(directory, 0o755)
+    os.makedirs(os.path.join(directory, "apache_php"))
+    write(os.path.join(directory, "apache_php", "php.ini"), APACHE_PHP_INI)
+    script_root = os.path.join(directory, "apache_worker")
+    os.makedirs(script_root)
+    write(os.path.join(script_root, "index.php"), PER_REQUEST_SCRIPT)
+    # As root Apache starts its children as an unprivileged user.
+    user = "User www-data\nGroup www-data" if os.geteuid() == 0 else ""
+    roots = {
+        "static": (f"{REPO}/public", ""),
+        "script": (script_root, "FallbackResource /index.php"),
+        "classic": (f"{REPO}/fixtures/php-cgi", ""),
+    }
+    return {name: write(os.path.join(directory, f"apache_{name}.conf"),
+                        APACHE_CONF.format(directory=directory, modules=APACHE_MODULES,
+                                           php_module=php_module, user=user, root=root,
+                                           fallback=fallback))
+            for name, (root, fallback) in roots.items()}
+
+
+# Apache's config for each group it serves.
+APACHE_CELLS = {"static": "static", "worker": "script", "stream": "script",
+                "classic": "classic"}
+
+
 ROADRUNNER_DIR = f"{REPO}/benchmarks/roadrunner"
 
 
@@ -338,8 +433,10 @@ def measure(oha, command, environment, path, requests, concurrency, expected, me
                                env=cgi_environment,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         lh.wait_for_port(lh.FASTCGI_PORT)
+    # A session of its own: Apache's prefork MPM signals its whole process
+    # group when it stops, which would otherwise include this script.
     server = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
+                              stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         lh.wait_for_port(8080)
         time.sleep(0.5)
@@ -384,6 +481,8 @@ def main():
     parser.add_argument("--fpm")
     parser.add_argument("--jit", action="store_true")
     parser.add_argument("--php", default=f"{REPO}/php/8.5/php")
+    parser.add_argument("--apache")
+    parser.add_argument("--apache-php-module", default=APACHE_PHP_MODULE)
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     roadrunner = os.path.abspath(args.roadrunner) if args.roadrunner else None
@@ -414,6 +513,10 @@ def main():
                        if args.roadrunner_protobuf else None)
         rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php), rr_protobuf)
                       if roadrunner else {})
+        apache = os.path.abspath(args.apache) if args.apache else None
+        apache_confs = apache_configs(directory, args.apache_php_module) if apache else {}
+        # Without the distribution's conf.d mod_php loads no OPcache.
+        apache_environment = dict(os.environ, PHP_INI_SCAN_DIR="")
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
         if laravel:
@@ -442,6 +545,9 @@ def main():
 
         def road(name):
             return [roadrunner, "serve", "-c", rr_configs[name], "-w", directory]
+
+        def httpd(name):
+            return [apache, "-f", apache_confs[name], "-DFOREGROUND"]
 
         # group, cell, Hamster config, FrankenPHP config, path, requests, concurrency,
         # status, method, body
@@ -492,6 +598,11 @@ def main():
                     arms["roadrunner"] = (road(rr_name or fr), None, rr_paths.get(path, path))
                     order = ("hamster", "frankenphp", "roadrunner", "roadrunner", "frankenphp",
                              "hamster", "hamster", "frankenphp", "roadrunner")
+                if apache and group in APACHE_CELLS:
+                    arms["apache"] = (httpd(APACHE_CELLS[group]), apache_environment, path)
+                    # Each arm three times, alternating: forward, back, forward.
+                    names = list(dict.fromkeys(order)) + ["apache"]
+                    order = tuple(names + names[::-1] + names)
                 rows = {arm: [] for arm in arms}
                 for arm in order:
                     command, environment, arm_path = arms[arm]
@@ -519,6 +630,9 @@ def main():
                         if group == "worker":
                             extra["php"] = os.path.realpath(args.php)
                             extra["ext_protobuf"] = rr_protobuf is not None
+                    if arm == "apache":
+                        extra["setup"] = "prefork, mod_php, no OPcache"
+                        extra["php_module"] = os.path.realpath(args.apache_php_module)
                     if pin:
                         extra["pin"] = f"servers {pin[0]}, oha {pin[1]}"
                     print(json.dumps(dict(
