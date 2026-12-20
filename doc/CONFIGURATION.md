@@ -653,6 +653,11 @@ worker is spawned, no log file is created, so it is safe to run on the machine
 that is currently serving. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.
 
+`--config PATH` may also follow the other option (`--validate --config
+PATH`, `--control reload --config PATH`). `hamster-wheel --version` (or `-V`)
+prints the version and build, as `/metrics` and `--validate` report them, and
+`--help` (or `-h`) prints the options; both exit 0.
+
 A running server can re-read this file with `--control reload`. It publishes
 the next **generation** when the change is one a reload may make — the route
 graph, static roots, `deny_paths`, `deny_names`, host aliases, and the
