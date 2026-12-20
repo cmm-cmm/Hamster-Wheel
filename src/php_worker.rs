@@ -6898,7 +6898,7 @@ mod stream_ring {
         // The first and last byte of a chunk carry its stamp: a later claim
         // that overlapped it would overwrite one of them.
         let intact = |view: &Bytes, mark: u8| view[0] == mark && view[view.len() - 1] == mark;
-        for operation in data.chunks_exact(3) {
+        for operation in data.as_chunks::<3>().0 {
             let pick = u64::from(u16::from_be_bytes([operation[1], operation[2]]));
             let kind = operation[0] % 4;
             if kind == 3 {
