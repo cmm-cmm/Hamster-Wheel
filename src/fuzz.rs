@@ -39,6 +39,20 @@ pub fn worker_frames(data: &[u8]) {
     let _ = php_protocol::decode_forked(data);
 }
 
+/// Claims and releases chunks of a PHP worker's stream ring (Linux).
+///
+/// A worker announces each chunk it wrote to the shared ring by position and
+/// length; Hamster hands out a view of that range without copying it. The
+/// worker controls both numbers, so the checks that keep views apart and
+/// inside the mapping must hold for any sequence of them
+/// (`php_worker::stream_ring::fuzz_claims` says what is asserted).
+pub fn worker_ring(data: &[u8]) {
+    #[cfg(target_os = "linux")]
+    crate::php_worker::fuzz_stream_ring(data);
+    #[cfg(not(target_os = "linux"))]
+    let _ = data;
+}
+
 /// The most a streamed response may declare in [`worker_stream`]: small
 /// enough that a refusal path is reached, large enough for many pieces.
 const STREAM_LIMIT: usize = 64 * 1024;

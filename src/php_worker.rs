@@ -6545,6 +6545,12 @@ const RING_BYTES_ENV: &str = "HAMSTER_RING_BYTES";
 /// leaves room, and sends it through the bulk socket otherwise. Hamster
 /// checks every announced chunk against what it has handed out and released
 /// and retires a worker that claims anything else.
+/// The stream ring's claim checks, for `fuzz::worker_ring`.
+#[cfg(all(feature = "fuzzing", target_os = "linux"))]
+pub(crate) fn fuzz_stream_ring(data: &[u8]) {
+    stream_ring::fuzz_claims(data);
+}
+
 #[cfg(target_os = "linux")]
 mod stream_ring {
     use std::{
@@ -6833,6 +6839,93 @@ mod stream_ring {
         }
     }
 
+    /// Drives one ring through the claims and releases `data` describes, as
+    /// a worker that writes anything to its protocol pipe could, and checks
+    /// what makes the views memory safe: every accepted chunk lies in the
+    /// data region without wrapping, no two chunks still held overlap, and
+    /// the released position the worker reads never passes a chunk still
+    /// held.
+    ///
+    /// Each operation takes three bytes: a kind, then two that pick a
+    /// length. Kinds 0 to 2 claim at the position the ring continues from,
+    /// at the next turn, or at a position the input chooses; kind 3 drops
+    /// one held chunk. The ring is fresh for each input.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) fn fuzz_claims(data: &[u8]) {
+        let mut command = Command::new("true");
+        let Some(ring) = StreamRing::attach(&mut command) else {
+            return;
+        };
+        ring.spawned();
+        let mut held: Vec<(u64, u64, Bytes, u8)> = Vec::new();
+        let mut cursor = 0_u64;
+        let mut stamp = 0_u8;
+        for operation in data.chunks_exact(3) {
+            let pick = u64::from(u16::from_be_bytes([operation[1], operation[2]]));
+            let kind = operation[0] % 4;
+            if kind == 3 {
+                if !held.is_empty() {
+                    let index = (pick as usize) % held.len();
+                    let (start, end, view, mark) = held.swap_remove(index);
+                    assert!(view.iter().all(|&byte| byte == mark), "{start}..{end} was overwritten");
+                }
+                continue;
+            }
+            // Lengths up to the whole data region, small ones most often.
+            let length = match operation[0] / 4 % 4 {
+                0 => pick % 64,
+                1 => pick * 16,
+                2 => pick * 64,
+                _ => RING_BYTES - pick,
+            };
+            let position = match kind {
+                0 => cursor,
+                1 => cursor.div_ceil(RING_BYTES) * RING_BYTES,
+                _ => cursor.saturating_add(pick).saturating_sub(32_768),
+            };
+            stamp = stamp.wrapping_add(1).max(1);
+            // The worker writes the chunk before it announces it; a chunk
+            // refused here is one it must not have been allowed to write.
+            let Ok(view) = ring.take(position, length) else {
+                continue;
+            };
+            let end = position + length;
+            assert!(length > 0 && length <= RING_BYTES, "length {length}");
+            assert!(
+                position % RING_BYTES + length <= RING_BYTES,
+                "{position}..{end} wraps"
+            );
+            assert_eq!(view.len() as u64, length);
+            for &(start, other_end, _, _) in &held {
+                assert!(
+                    end <= start || other_end <= position,
+                    "{position}..{end} overlaps held {start}..{other_end}"
+                );
+                // Equal positions modulo the ring are the same bytes.
+                let (a, b) = (position % RING_BYTES, start % RING_BYTES);
+                let (a_end, b_end) = (a + length, b + (other_end - start));
+                assert!(
+                    a_end <= b || b_end <= a,
+                    "{position}..{end} shares bytes with held {start}..{other_end}"
+                );
+            }
+            let offset = (HEADER_BYTES + position % RING_BYTES) as usize;
+            // SAFETY: the harness plays the worker, writing the chunk it
+            // was just allowed to; the assertions above put it in the data
+            // region, apart from every chunk still held.
+            unsafe { std::ptr::write_bytes(ring.base.add(offset), stamp, length as usize) };
+            let released = u64::from_le(ring.released_cell().load(Ordering::Acquire));
+            for &(start, _, _, _) in &held {
+                assert!(released <= start, "released {released} past held {start}");
+            }
+            held.push((position, end, view, stamp));
+            cursor = end;
+        }
+        for (start, end, view, mark) in held {
+            assert!(view.iter().all(|&byte| byte == mark), "{start}..{end} was overwritten");
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -6890,6 +6983,14 @@ mod stream_ring {
                 u64::from_le(ring.released_cell().load(Ordering::Acquire)),
                 RING_BYTES + 6
             );
+        }
+
+        #[test]
+        fn the_fuzz_harness_accepts_claims_and_checks_them() {
+            // Claims at the continuing position, a drop, a turn, a refused
+            // claim over held data and a large one.
+            fuzz_claims(&[0, 0, 5, 0, 0, 9, 3, 0, 0, 1, 0, 3, 2, 0x80, 0, 12, 0, 0, 0, 1, 0]);
+            fuzz_claims(&[12, 0, 1, 0, 0, 4, 3, 0, 1, 3, 0, 0, 1, 0, 2]);
         }
 
         #[test]
