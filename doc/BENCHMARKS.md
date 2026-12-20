@@ -4838,3 +4838,59 @@ rows: `benchmarks/results/worker_shared_body_ab_20261219.jsonl`.
   the two I/O changes together are +51% on this cell.
 - INFERENCE: the POST cell loses a little because the 100 µs read holds up
   the uploads that the same connection thread is reading.
+
+### 2026-12-20 — Small worker frames on a pipe, large payloads on a socket (Linux)
+
+Asked for: every cell at 1.5x FrankenPHP or more. Measured on `dev`
+(22ecc05), SSE with 20 events had fallen from 1.76x to 1.46x FrankenPHP at
+C64 since the stdout socket. This compares `dev` (stdout on a socket pair),
+`dev` with stdout back on a pipe, and this change (stdout a pipe, payloads of
+frames of 32 KiB or more on a socket pair, `HAMSTER_BULK_FD`), release
+builds, 4 vCPU host, four or one `fixtures/php-worker/worker.php` workers,
+oha, runs alternated. CPU is the whole process tree per request. Raw rows:
+`benchmarks/results/worker_bulk_ab_20261220.jsonl`.
+
+**Why.** Kernel profile (perf) of the server during SSE: a socket allocates,
+charges and frees a buffer for every write, a pipe appends a small write to a
+page it holds. `cpu2` split for SSE C64: socket server 30 µs user / 32 µs
+system and PHP 26 / 19; pipe server 30 / 22 and PHP 28 / 9. Large writes
+are the other way round (the stdout socket entry of 2026-12-19).
+
+| Cell | socket (dev) RPS | pipe RPS | split RPS | CPU µs socket / split |
+|---|---:|---:|---:|---|
+| SSE 20 events W4 C16 (5 runs) | 20,098 | 22,701 | 23,599 (+17%) | 126 / 108 |
+| SSE 20 events W4 C64 (5 runs) | 19,910 | 23,990 | 22,228 (+12%) | 135 / 116 |
+| hello W1 C1 | 11,380 | 11,652 | 11,747 | 62 / 60 |
+| json W1 C1 | 11,748 | 11,525 | 12,173 | 61 / 59 |
+| hello W4 C32 | 46,951 | 46,877 | 48,599 | 55 / 53 |
+| GET 1 MiB W4 C16 | 2,785 | | 3,281 | 990 / 830 |
+| GET 4 MiB W4 C16 (5 runs) | 406 | 299* | 414 | 7,680 / 7,633 |
+| stream 16 × 64 KiB W4 C16 | 2,144 | 1,991* | 2,370 | 1,230 / 1,113 |
+| POST 1 MiB echoed W4 C16 (5 runs) | 1,202 | | 1,191 | 2,220 / 2,250 |
+
+\* from the first comparison, before the split build's fixes below.
+
+- FACT: SSE gains 12-17% with 10-15% less CPU per request; the split build
+  is within noise of the plain pipe there, and the ranges of five runs
+  overlap between them.
+- FACT: large bodies and streamed 64 KiB pieces stay at the socket's speed,
+  where the plain pipe was 7-26% slower; small responses and uploads do not
+  change.
+- FACT: two things in the first split build cost large bodies 20%: PHP opens
+  a socket descriptor as a socket stream, which writes with a timeout (each
+  write that fills the socket returned `EAGAIN` and waited in `poll()`;
+  fixed with `stream_set_timeout($socket, -1)`), and the reader initialized
+  the caller's whole unfilled buffer before every socket read (now read
+  through `ReadBuf::take`). Returning one frame part per read cost small
+  responses 7%; a read now returns every frame the pipe buffer holds.
+- FACT: against FrankenPHP 1.14.1, three alternated runs each: SSE C16
+  22,199 / 12,086 (1.84x), SSE C64 23,159 / 14,057 (1.65x), 1 MiB in one
+  piece 3,574 / 3,913 (0.91x), 1 MiB in 16 pieces of 64 KiB 2,251 / 4,033
+  (0.56x).
+- INFERENCE: the two 1 MiB cells cannot reach 1.5x this way. Profiled at
+  C16, sending the body to the client (`tcp_sendmsg`) costs both servers
+  about the same, and is most of FrankenPHP's 430-610 µs per request; here
+  the body also crosses from PHP to the server, which costs the reader about
+  as much again (`unix_stream_recvmsg` 25% of server CPU) plus the worker's
+  writes. Closing the gap would need the body to reach the client socket
+  without passing through the server.

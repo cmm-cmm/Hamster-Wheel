@@ -224,8 +224,7 @@ function hamster_write_frame($stream, string|HamsterLargeResponse $payload): voi
     }
     // Prepending the prefix would copy the whole payload; a second write is
     // cheaper for a large frame. Rust reads the prefix on its own anyway.
-    hamster_write_all($stream, pack('N', $length));
-    hamster_write_all($stream, $payload);
+    hamster_write_split($stream, $length, $payload);
 }
 
 function hamster_is_response(string $payload): bool
@@ -244,9 +243,10 @@ function hamster_write_parts($stream, string|HamsterLargeResponse $payload): voi
     for ($offset = 0; $offset < $length; $offset += HAMSTER_PART_BYTES) {
         $size = min(HAMSTER_PART_BYTES, $length - $offset);
         $kind = $offset + $size === $length ? HAMSTER_LAST_PART : HAMSTER_PART;
-        hamster_write_all($stream, pack('N', $size + 1) . chr($kind));
-        hamster_write_all(
+        hamster_write_split(
             $stream,
+            $size + 1,
+            chr($kind),
             is_string($payload) ? substr($payload, $offset, $size) : $payload->slice($offset, $size)
         );
     }
@@ -265,8 +265,60 @@ function hamster_max_response_size(): int
     return max(HAMSTER_MAX_FRAME, (int) $configured);
 }
 
-/** Frames this large are written as prefix and payload, without a copy. */
+/**
+ * Frames this large are written as prefix and payload, without a copy, and
+ * the payload goes to the bulk socket when the server gave one.
+ */
 const HAMSTER_SPLIT_WRITE_BYTES = 32 * 1024;
+/**
+ * Only when the server set HAMSTER_BULK_FD (Linux): a length prefix with
+ * this bit set says that the frame's payload follows on that descriptor, a
+ * socket, instead of on stdout. Small frames stay on stdout, a pipe, which
+ * takes small writes cheaply; a socket takes large ones cheaply.
+ */
+const HAMSTER_BULK_BIT = 0x80000000;
+
+/** @return resource|null The bulk socket, opened once. */
+function hamster_bulk_output()
+{
+    static $socket = false;
+    if ($socket === false) {
+        $socket = null;
+        $fd = getenv('HAMSTER_BULK_FD');
+        if (is_string($fd) && ctype_digit($fd)) {
+            $opened = @fopen("php://fd/{$fd}", 'wb');
+            if ($opened !== false) {
+                // PHP writes to a socket stream with a timeout by default:
+                // each write that fills the socket returns early and waits
+                // in poll(). Without one, a write blocks like one to stdout.
+                stream_set_timeout($opened, -1);
+                $socket = $opened;
+            }
+        }
+    }
+    return $socket;
+}
+
+/**
+ * Writes a frame of $length bytes whose payload is $parts, in order: on
+ * $stream, or, for a large frame from a worker with a bulk socket, the
+ * prefix on $stream and the payload on the socket.
+ */
+function hamster_write_split($stream, int $length, string ...$parts): void
+{
+    $bulk = hamster_bulk_output();
+    if ($bulk === null) {
+        hamster_write_all($stream, pack('N', $length));
+        foreach ($parts as $part) {
+            hamster_write_all($stream, $part);
+        }
+        return;
+    }
+    hamster_write_all($stream, pack('N', $length | HAMSTER_BULK_BIT));
+    foreach ($parts as $part) {
+        hamster_write_all($bulk, $part);
+    }
+}
 
 // The integer readers unpack at an offset rather than through
 // hamster_take(): a request has a few dozen fields and the substring each
@@ -607,13 +659,12 @@ function hamster_stream_send($stdout, int $id, string $data): void
     for ($offset = 0; $offset < $length; $offset += HAMSTER_STREAM_CHUNK_BYTES) {
         $size = min(HAMSTER_STREAM_CHUNK_BYTES, $length - $offset);
         $piece = $size === $length ? $data : substr($data, $offset, $size);
-        $prefix = pack('N', $size + 9) . chr(HAMSTER_STREAM_CHUNK) . hamster_pack_u64($id);
+        $header = chr(HAMSTER_STREAM_CHUNK) . hamster_pack_u64($id);
         if ($size < HAMSTER_SPLIT_WRITE_BYTES) {
-            hamster_write_all($stdout, $prefix . $piece);
+            hamster_write_all($stdout, pack('N', $size + 9) . $header . $piece);
             continue;
         }
-        hamster_write_all($stdout, $prefix);
-        hamster_write_all($stdout, $piece);
+        hamster_write_split($stdout, $size + 9, $header, $piece);
     }
 }
 
