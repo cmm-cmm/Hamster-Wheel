@@ -5131,3 +5131,75 @@ Servers on vCPUs 0-1, oha on 2-3 (`--pin`):
   prefork children use all of them at C4, while Hamster's four workers wait on
   the server between requests; with the servers on two vCPUs Hamster leads
   1.58x.
+
+### 2026-12-20 — Laravel against Apache with mod_php (Linux)
+
+Asked for: the Laravel cells against the traditional setup, with the same PHP
+on both sides. `frankenphp_linux.py --apache /usr/sbin/apache2
+--skip-frankenphp --laravel /tmp/pms-scratch laravel` (the scratch app of
+`prepare_scratch_app.sh`; FrankenPHP left out, its embedded PHP 8.6 cannot
+boot it). Hamster: four `laravel_worker.php` workers, PHP 8.3.6 CLI with
+OPcache. Apache 2.4.58: prefork and mod_php 8.3.6 as a basic XAMPP install
+(Laravel's own `public/.htaccess` through mod_rewrite, AllowOverride All),
+the distribution's mod_php extensions, once without OPcache (XAMPP's default)
+and once with it. Same `APP_ENV=production` environment for every arm.
+Apache without OPcache got 500 requests a run. 4 vCPU host, three runs each,
+alternating. Raw rows: `benchmarks/results/apache_laravel_20261220.jsonl`.
+
+| Cell | CPUs | Server | RPS | Hamster's ratio | p50 ms | p99 ms | CPU µs/req |
+|---|---|---|---:|---:|---:|---:|---:|
+| laravel /login W4 C1 | shared | Hamster | 827 | — | 1.10 | 2.33 | 1,093 |
+| laravel /login W4 C1 | shared | Apache + mod_php, no OPcache | 14 | 59.07x | 66.86 | 114.30 | 67,420 |
+| laravel /login W4 C1 | shared | Apache + mod_php, OPcache | 143 | 5.78x | 6.41 | 15.40 | 5,380 |
+| laravel /login W4 C16 | shared | Hamster | 2,415 | — | 6.39 | 10.63 | 1,111 |
+| laravel /login W4 C16 | shared | Apache + mod_php, no OPcache | 39 | 61.92x | 401.25 | 933.86 | 74,960 |
+| laravel /login W4 C16 | shared | Apache + mod_php, OPcache | 451 | 5.35x | 33.15 | 71.74 | 4,943 |
+| laravel welcome W4 C1 | shared | Hamster | 735 | — | 1.29 | 2.38 | 1,245 |
+| laravel welcome W4 C1 | shared | Apache + mod_php, no OPcache | 12 | 61.25x | 76.70 | 112.72 | 77,620 |
+| laravel welcome W4 C1 | shared | Apache + mod_php, OPcache | 142 | 5.18x | 6.68 | 12.01 | 5,505 |
+| laravel welcome W4 C16 | shared | Hamster | 1,820 | — | 8.52 | 13.19 | 1,476 |
+| laravel welcome W4 C16 | shared | Apache + mod_php, no OPcache | 36 | 50.56x | 427.79 | 789.24 | 81,220 |
+| laravel welcome W4 C16 | shared | Apache + mod_php, OPcache | 442 | 4.12x | 31.62 | 68.86 | 5,416 |
+| laravel /login W4 C1 | pinned | Hamster | 847 | — | 1.10 | 2.46 | 1,053 |
+| laravel /login W4 C1 | pinned | Apache + mod_php, no OPcache | 14 | 60.50x | 69.64 | 103.41 | 70,380 |
+| laravel /login W4 C1 | pinned | Apache + mod_php, OPcache | 152 | 5.57x | 6.35 | 10.17 | 5,083 |
+| laravel /login W4 C16 | pinned | Hamster | 1,596 | — | 9.78 | 15.01 | 1,242 |
+| laravel /login W4 C16 | pinned | Apache + mod_php, no OPcache | 23 | 69.39x | 651.35 | 1002.60 | 83,500 |
+| laravel /login W4 C16 | pinned | Apache + mod_php, OPcache | 296 | 5.39x | 52.59 | 102.20 | 5,386 |
+| laravel welcome W4 C1 | pinned | Hamster | 618 | — | 1.59 | 3.17 | 1,445 |
+| laravel welcome W4 C1 | pinned | Apache + mod_php, no OPcache | 11 | 56.18x | 76.75 | 138.04 | 84,980 |
+| laravel welcome W4 C1 | pinned | Apache + mod_php, OPcache | 136 | 4.54x | 7.31 | 11.67 | 5,810 |
+| laravel welcome W4 C16 | pinned | Hamster | 1,240 | — | 12.64 | 18.75 | 1,574 |
+| laravel welcome W4 C16 | pinned | Apache + mod_php, no OPcache | 22 | 56.36x | 718.35 | 980.31 | 90,160 |
+| laravel welcome W4 C16 | pinned | Apache + mod_php, OPcache | 276 | 4.49x | 57.90 | 105.63 | 5,580 |
+
+- FACT: Hamster served 4.1-5.8 times the requests of Apache with OPcache and
+  50-69 times those of Apache without it, with about a fifth of the CPU per
+  request of Apache with OPcache (1,053-1,574 µs against 4,943-5,810 µs).
+- INFERENCE: mod_php boots Laravel again on every request (about 5 ms of CPU
+  with OPcache, 67-90 ms without); Hamster's workers keep it booted, which is
+  where a persistent worker pays on a real application.
+
+The other Apache cells were run again with the distribution's mod_php
+extensions loaded, as a PHP install has them (the run above this entry loaded
+none). Hamster against Apache, median RPS of three runs; raw rows:
+`benchmarks/results/apache_extensions_20261220.jsonl`.
+
+| Cell | Hamster RPS shared | Apache RPS shared | Ratio shared | Hamster RPS pinned | Apache RPS pinned | Ratio pinned |
+|---|---:|---:|---:|---:|---:|---:|
+| static 22 B C1 | 20,125 | 14,299 | 1.41x | 21,053 | 14,010 | 1.50x |
+| static 22 B C32 | 100,832 | 45,562 | 2.21x | 83,491 | 49,920 | 1.67x |
+| worker hello W1 C1 | 10,212 | 8,033 | 1.27x | 10,667 | 7,866 | 1.36x |
+| worker json W1 C1 | 9,924 | 7,902 | 1.26x | 10,804 | 7,985 | 1.35x |
+| worker echo 12 B W1 C1 | 7,246 | 6,501 | 1.11x | 12,719 | 8,284 | 1.54x |
+| worker hello W4 C4 | 27,795 | 37,437 | 0.74x | 29,612 | 18,965 | 1.56x |
+| worker hello W4 C32 | 35,252 | 19,152 | 1.84x | 33,967 | 18,879 | 1.80x |
+| stream sse 20 events W4 C16 | 18,398 | 10,732 | 1.71x | 16,947 | 10,145 | 1.67x |
+| stream sse 20 events W4 C64 | 16,159 | 12,571 | 1.29x | 15,485 | 11,743 | 1.32x |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 3,842 | 3,032 | 1.27x | 4,961 | 2,644 | 1.88x |
+| classic hello 4 C1 | 8,674 | 10,379 | 0.84x | 9,424 | 11,701 | 0.81x |
+| classic json 4 C16 | 23,935 | 28,302 | 0.85x | 27,626 | 30,337 | 0.91x |
+
+- FACT: within run-to-run noise of the run without extensions; the classic
+  cells stay below 1 (0.81-0.91x) and worker hello W4 C4 with shared CPUs at
+  0.74x.

@@ -11,7 +11,8 @@ fixtures/php-worker/worker.php does.
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
       [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
       [--compress] [--prefork] [--fpm PATH] [--pin]
-      [--apache PATH [--apache-php-module PATH]] [GROUP ...]
+      [--apache PATH [--apache-php-module PATH] [--apache-php-conf-d DIR]]
+      [--skip-frankenphp] [GROUP ...]
 
 GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
 default; laravel and rows only with --laravel, and all leaves rows out because
@@ -68,15 +69,22 @@ configured as a basic XAMPP install is: the prefork MPM with mod_php
 (--apache-php-module, default the Debian path of libphp8.3.so), Apache's own
 default process and keep-alive settings (StartServers 5, MinSpareServers 5,
 MaxSpareServers 10, MaxRequestWorkers 250, MaxConnectionsPerChild 0;
-KeepAlive On, MaxKeepAliveRequests 100, KeepAliveTimeout 5), no OPcache and
-no extensions beyond what PHP builds in (the distribution's conf.d is not
-read). It serves the static, worker, stream and classic groups: every request
-runs a PHP script from the start, since mod_php has no persistent workers, so
-its worker and stream cells run the routes of the FrankenPHP worker as a
-plain script, and its classic cells run fixtures/php-cgi/bench.php. It has no
-compress arm (Apache has no zstd, and a basic XAMPP install compresses
+KeepAlive On, MaxKeepAliveRequests 100, KeepAliveTimeout 5), .htaccess files
+allowed with mod_rewrite loaded, and PHP with the extensions the
+distribution enables for mod_php (--apache-php-conf-d, default
+/etc/php/8.3/apache2/conf.d) but without OPcache. It serves the static,
+worker, stream, classic and laravel groups: every request runs a PHP script
+from the start, since mod_php has no persistent workers, so its worker and
+stream cells run the routes of the FrankenPHP worker as a plain script, its
+classic cells run fixtures/php-cgi/bench.php, and its Laravel cells run the
+application's public/index.php through its own .htaccess. The Laravel cells
+add a second Apache arm with OPcache ("apache_opcache"), as a production
+site would run it, and give Apache without OPcache 500 requests a run. It has
+no compress arm (Apache has no zstd, and a basic XAMPP install compresses
 nothing). Like the other arms it writes no access log, and PHP runs with
 output_buffering=0 so flush() sends each piece. Rows record "apache".
+--skip-frankenphp leaves FrankenPHP out, for example from the Laravel cells
+when its embedded PHP cannot boot the application.
 RoadRunner sends each request's context to PHP as protobuf. Without the C
 extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
 2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
@@ -244,10 +252,14 @@ PER_REQUEST_SCRIPT = WORKER.replace("while (frankenphp_handle_request($handler))
 assert PER_REQUEST_SCRIPT != WORKER
 
 APACHE_PHP_MODULE = "/usr/lib/apache2/modules/libphp8.3.so"
+# The extensions the distribution enables for mod_php (Debian and Ubuntu).
+APACHE_PHP_CONF_D = "/etc/php/8.3/apache2/conf.d"
 APACHE_MODULES = "/usr/lib/apache2/modules"
 
 # A basic XAMPP install: Apache's stock httpd.conf, extra/httpd-mpm.conf and
-# extra/httpd-default.conf values with the prefork MPM and mod_php.
+# extra/httpd-default.conf values with the prefork MPM and mod_php; like
+# XAMPP's htdocs, every document root allows .htaccess files (AllowOverride
+# All) and mod_rewrite is loaded.
 APACHE_CONF = """ServerRoot "{directory}"
 Listen 127.0.0.1:8080
 ServerName localhost
@@ -258,6 +270,9 @@ LoadModule mpm_prefork_module {modules}/mod_mpm_prefork.so
 LoadModule authz_core_module {modules}/mod_authz_core.so
 LoadModule mime_module {modules}/mod_mime.so
 LoadModule dir_module {modules}/mod_dir.so
+LoadModule env_module {modules}/mod_env.so
+LoadModule rewrite_module {modules}/mod_rewrite.so
+LoadModule headers_module {modules}/mod_headers.so
 LoadModule php_module {php_module}
 {user}
 StartServers 5
@@ -270,10 +285,11 @@ KeepAlive On
 MaxKeepAliveRequests 100
 KeepAliveTimeout 5
 TypesConfig /etc/mime.types
-PHPIniDir "{directory}/apache_php"
-DocumentRoot "{root}"
+PHPIniDir "{ini_dir}"
+{env}DocumentRoot "{root}"
 <Directory "{root}">
     Require all granted
+    AllowOverride All
     DirectoryIndex index.php index.html
     {fallback}
 </Directory>
@@ -288,32 +304,72 @@ display_errors = Off
 log_errors = Off
 """
 
+# The Laravel cells also run Apache with OPcache, as a production site would;
+# memory_limit as the other servers' Laravel cells have it.
+APACHE_LARAVEL_INI = "memory_limit = 512M\n"
+APACHE_OPCACHE_INI = "zend_extension = opcache.so\nopcache.enable = 1\n"
 
-def apache_configs(directory, php_module):
+
+def apache_scan_dir(directory, conf_d):
+    """A copy of the distribution's mod_php conf.d without OPcache: the
+    extensions a PHP install enables, as XAMPP's PHP has them built in."""
+    scan = os.path.join(directory, "apache_conf_d")
+    os.makedirs(scan)
+    if conf_d and os.path.isdir(conf_d):
+        for name in sorted(os.listdir(conf_d)):
+            if name.endswith(".ini") and "opcache" not in name:
+                shutil.copy(os.path.join(conf_d, name), scan)
+    return scan
+
+
+def apache_configs(directory, php_module, laravel=None):
     """Apache configs by name, readable by the user its children run as."""
     os.chmod(directory, 0o755)
-    os.makedirs(os.path.join(directory, "apache_php"))
-    write(os.path.join(directory, "apache_php", "php.ini"), APACHE_PHP_INI)
+    inis = {"apache_php": APACHE_PHP_INI,
+            "apache_php_laravel": APACHE_PHP_INI + APACHE_LARAVEL_INI,
+            "apache_php_laravel_opcache": APACHE_PHP_INI + APACHE_LARAVEL_INI + APACHE_OPCACHE_INI}
+    for name, text in inis.items():
+        os.makedirs(os.path.join(directory, name))
+        write(os.path.join(directory, name, "php.ini"), text)
     script_root = os.path.join(directory, "apache_worker")
     os.makedirs(script_root)
     write(os.path.join(script_root, "index.php"), PER_REQUEST_SCRIPT)
     # As root Apache starts its children as an unprivileged user.
     user = "User www-data\nGroup www-data" if os.geteuid() == 0 else ""
+    # name: (document root, directory extra, php.ini directory, environment)
     roots = {
-        "static": (f"{REPO}/public", ""),
-        "script": (script_root, "FallbackResource /index.php"),
-        "classic": (f"{REPO}/fixtures/php-cgi", ""),
+        "static": (f"{REPO}/public", "", "apache_php", {}),
+        "script": (script_root, "FallbackResource /index.php", "apache_php", {}),
+        "classic": (f"{REPO}/fixtures/php-cgi", "", "apache_php", {}),
     }
+    if laravel:
+        # Laravel's own public/.htaccess routes every path that is not a file
+        # to index.php, as on XAMPP (AllowOverride All, mod_rewrite).
+        front = ""
+        roots["laravel"] = (f"{laravel}/public", front, "apache_php_laravel", LARAVEL_ENV)
+        roots["laravel_opcache"] = (f"{laravel}/public", front, "apache_php_laravel_opcache",
+                                    LARAVEL_ENV)
     return {name: write(os.path.join(directory, f"apache_{name}.conf"),
                         APACHE_CONF.format(directory=directory, modules=APACHE_MODULES,
                                            php_module=php_module, user=user, root=root,
-                                           fallback=fallback))
-            for name, (root, fallback) in roots.items()}
+                                           fallback=fallback,
+                                           ini_dir=os.path.join(directory, ini),
+                                           env="".join(f"SetEnv {k} {v}\n"
+                                                       for k, v in env.items())))
+            for name, (root, fallback, ini, env) in roots.items()}
+
+
+# Requests per run for Apache without OPcache in the Laravel cells.
+APACHE_LARAVEL_REQUESTS = 500
+
+
+def arm_is_slow(arm):
+    return arm == "apache"
 
 
 # Apache's config for each group it serves.
-APACHE_CELLS = {"static": "static", "worker": "script", "stream": "script",
-                "classic": "classic"}
+APACHE_CELLS = {"static": ("static",), "worker": ("script",), "stream": ("script",),
+                "classic": ("classic",), "laravel": ("laravel", "laravel_opcache")}
 
 
 ROADRUNNER_DIR = f"{REPO}/benchmarks/roadrunner"
@@ -483,6 +539,8 @@ def main():
     parser.add_argument("--php", default=f"{REPO}/php/8.5/php")
     parser.add_argument("--apache")
     parser.add_argument("--apache-php-module", default=APACHE_PHP_MODULE)
+    parser.add_argument("--apache-php-conf-d", default=APACHE_PHP_CONF_D)
+    parser.add_argument("--skip-frankenphp", action="store_true")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     roadrunner = os.path.abspath(args.roadrunner) if args.roadrunner else None
@@ -514,9 +572,12 @@ def main():
         rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php), rr_protobuf)
                       if roadrunner else {})
         apache = os.path.abspath(args.apache) if args.apache else None
-        apache_confs = apache_configs(directory, args.apache_php_module) if apache else {}
-        # Without the distribution's conf.d mod_php loads no OPcache.
-        apache_environment = dict(os.environ, PHP_INI_SCAN_DIR="")
+        apache_confs = (apache_configs(directory, args.apache_php_module, laravel)
+                        if apache else {})
+        # The distribution's extensions without OPcache; the opcache arm loads
+        # it from its own php.ini.
+        apache_environment = (dict(os.environ, PHP_INI_SCAN_DIR=apache_scan_dir(
+            directory, args.apache_php_conf_d)) if apache else None)
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
         if laravel:
@@ -598,18 +659,30 @@ def main():
                     arms["roadrunner"] = (road(rr_name or fr), None, rr_paths.get(path, path))
                     order = ("hamster", "frankenphp", "roadrunner", "roadrunner", "frankenphp",
                              "hamster", "hamster", "frankenphp", "roadrunner")
+                added = []
                 if apache and group in APACHE_CELLS:
-                    arms["apache"] = (httpd(APACHE_CELLS[group]), apache_environment, path)
+                    for conf in APACHE_CELLS[group]:
+                        arm = "apache_opcache" if conf.endswith("opcache") else "apache"
+                        arms[arm] = (httpd(conf), apache_environment, path)
+                        added.append(arm)
+                if args.skip_frankenphp:
+                    del arms["frankenphp"]
+                if added or args.skip_frankenphp:
                     # Each arm three times, alternating: forward, back, forward.
-                    names = list(dict.fromkeys(order)) + ["apache"]
+                    names = [arm for arm in dict.fromkeys(order) if arm in arms] + added
                     order = tuple(names + names[::-1] + names)
                 rows = {arm: [] for arm in arms}
+                # Apache without OPcache serves Laravel at a few dozen requests
+                # a second; it gets fewer requests so a run stays near a minute.
                 for arm in order:
                     command, environment, arm_path = arms[arm]
-                    rows[arm].append(measure(args.oha, command, environment, arm_path, requests,
-                                             concurrency,
+                    arm_requests, arm_warmup = (
+                        (min(requests, APACHE_LARAVEL_REQUESTS), min(warmup, concurrency * 4))
+                        if laravel_like and arm_is_slow(arm) else (requests, warmup))
+                    rows[arm].append(measure(args.oha, command, environment, arm_path,
+                                             arm_requests, concurrency,
                                              expected, method, body,
-                                             group == "classic" and arm == "hamster", warmup,
+                                             group == "classic" and arm == "hamster", arm_warmup,
                                              headers, fpm, pin))
                 for arm, runs in rows.items():
                     runs.sort(key=lambda r: r["rps"])
@@ -630,13 +703,17 @@ def main():
                         if group == "worker":
                             extra["php"] = os.path.realpath(args.php)
                             extra["ext_protobuf"] = rr_protobuf is not None
-                    if arm == "apache":
-                        extra["setup"] = "prefork, mod_php, no OPcache"
+                    if arm in ("apache", "apache_opcache"):
+                        extra["setup"] = ("prefork, mod_php, OPcache" if arm == "apache_opcache"
+                                          else "prefork, mod_php, no OPcache")
                         extra["php_module"] = os.path.realpath(args.apache_php_module)
                     if pin:
                         extra["pin"] = f"servers {pin[0]}, oha {pin[1]}"
+                    arm_requests = (min(requests, APACHE_LARAVEL_REQUESTS)
+                                    if laravel_like and arm_is_slow(arm) else requests)
                     print(json.dumps(dict(
-                        cell=cell, server=arm, **extra, requests=requests, concurrency=concurrency,
+                        cell=cell, server=arm, **extra, requests=arm_requests,
+                        concurrency=concurrency,
                         rps=[round(r["rps"]) if r["rps"] >= 10 else round(r["rps"], 3)
                              for r in runs],
                         **{k: median[k] for k in ("p50", "p95", "p99", "cpu_us", "rss_mib",
