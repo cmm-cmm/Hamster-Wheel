@@ -277,7 +277,15 @@ pub(crate) struct WorkerBody {
     /// Bytes still to come; `None` for a streamed body of unknown length.
     remaining: Option<u64>,
     finished: bool,
+    /// What a streamed body received after the pieces it joined into one
+    /// frame: its end, or an error, returned on the next poll.
+    after_joined: Option<Option<io::Error>>,
 }
+
+/// A streamed body joins the chunks that are already waiting into one frame
+/// of at most this size, so they reach the client in one write. Only chunks
+/// already received are joined: a frame is never held back for the next.
+const JOIN_BYTES: usize = 256 * 1024;
 
 /// The sending half of a streamed [`WorkerBody`] (STREAM_HEAD). Bounded, so
 /// a worker that produces faster than its client reads waits for it, and a
@@ -320,6 +328,7 @@ impl WorkerBody {
                 pieces: Pieces::Sized(pieces),
                 remaining: Some(length),
                 finished: length == 0,
+                after_joined: None,
             },
         )
     }
@@ -333,8 +342,43 @@ impl WorkerBody {
                 pieces: Pieces::Stream(pieces),
                 remaining: None,
                 finished: false,
+                after_joined: None,
             },
         )
+    }
+
+    /// `piece` followed by the streamed chunks already waiting, up to
+    /// [`JOIN_BYTES`]; an end or error found among them is kept for the next
+    /// poll.
+    fn join_waiting(&mut self, piece: Bytes) -> Bytes {
+        let Pieces::Stream(pieces) = &mut self.pieces else {
+            return piece;
+        };
+        let mut joined: Option<bytes::BytesMut> = None;
+        let mut length = piece.len();
+        while length < JOIN_BYTES {
+            let next = match pieces.try_recv() {
+                Ok(Ok(next)) if next.is_empty() => {
+                    self.after_joined = Some(None);
+                    break;
+                }
+                Ok(Ok(next)) => next,
+                Ok(Err(error)) => {
+                    self.after_joined = Some(Some(error));
+                    break;
+                }
+                Err(_) => break,
+            };
+            length += next.len();
+            joined
+                .get_or_insert_with(|| {
+                    let mut buffer = bytes::BytesMut::with_capacity(JOIN_BYTES.max(length));
+                    buffer.extend_from_slice(&piece);
+                    buffer
+                })
+                .extend_from_slice(&next);
+        }
+        joined.map_or(piece, bytes::BytesMut::freeze)
     }
 
     fn fail(&mut self, error: io::Error) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
@@ -356,6 +400,15 @@ impl Body for WorkerBody {
         if self.finished {
             return Poll::Ready(None);
         }
+        match self.after_joined.take() {
+            Some(None) => {
+                self.finished = true;
+                self.pieces.close();
+                return Poll::Ready(None);
+            }
+            Some(Some(error)) => return self.fail(error),
+            None => {}
+        }
         match self.pieces.poll_recv(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(piece))) => {
@@ -366,6 +419,7 @@ impl Body for WorkerBody {
                         self.pieces.close();
                         return Poll::Ready(None);
                     }
+                    let piece = self.join_waiting(piece);
                     return Poll::Ready(Some(Ok(Frame::data(piece))));
                 };
                 let length = piece.len() as u64;
@@ -617,6 +671,45 @@ mod tests {
         let (sender, mut body) = WorkerBody::channel(2);
         sender.send(Ok(Bytes::from_static(b"too long"))).unwrap();
         assert!(body.frame().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stream_joins_only_the_chunks_already_waiting() {
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, "one");
+        // Three waiting chunks and the end come out as one frame, then the end.
+        for piece in [&b"a"[..], b"b", b"c", b""] {
+            sender.send(Ok(Bytes::from_static(piece))).await.unwrap();
+        }
+        let joined = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(joined, "abc");
+        assert!(body.frame().await.is_none());
+        assert!(body.is_end_stream());
+
+        // An error behind waiting chunks follows the chunks.
+        let (sender, mut body) = WorkerBody::stream();
+        sender.send(Ok(Bytes::from_static(b"x"))).await.unwrap();
+        sender.send(Ok(Bytes::from_static(b"y"))).await.unwrap();
+        sender
+            .send(Err(io::Error::other("worker died")))
+            .await
+            .unwrap();
+        let joined = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(joined, "xy");
+        assert!(body.frame().await.unwrap().is_err());
+        assert!(body.frame().await.is_none());
+
+        // Frames stop growing at JOIN_BYTES.
+        let (sender, mut body) = WorkerBody::stream();
+        let large = Bytes::from(vec![7_u8; JOIN_BYTES / 2]);
+        for _ in 0..STREAM_CHUNKS_IN_FLIGHT {
+            sender.send(Ok(large.clone())).await.unwrap();
+        }
+        drop(sender);
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(frame.len(), JOIN_BYTES);
     }
 
     #[tokio::test]
