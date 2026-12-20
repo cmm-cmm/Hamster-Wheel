@@ -707,11 +707,16 @@ enum WorkerInput {
 /// The worker's protocol output: its standard output, or a forked worker's
 /// connection.
 enum WorkerOutput {
-    /// Not on Linux, where a spawned worker's stdout is a socket.
+    /// Not on Linux, where a spawned worker's stdout comes with a bulk
+    /// socket.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Pipe(ChildStdout),
+    /// A forked worker's socket.
     #[cfg(target_os = "linux")]
     Socket(tokio::net::unix::OwnedReadHalf),
+    /// A spawned worker's stdout pipe with its bulk socket.
+    #[cfg(target_os = "linux")]
+    Split(Box<worker_bulk::SplitOutput>),
 }
 
 impl AsyncWrite for WorkerInput {
@@ -774,6 +779,8 @@ impl AsyncRead for WorkerOutput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_read(context, buffer),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_read(context, buffer),
+            #[cfg(target_os = "linux")]
+            Self::Split(split) => Pin::new(split.as_mut()).poll_read(context, buffer),
         }
     }
 }
@@ -921,7 +928,7 @@ impl PhpWorker {
         let shared_body = shared_body::attach(&mut command);
         #[cfg(target_os = "linux")]
         let channel =
-            worker_socket::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
+            worker_bulk::attach(&mut command).map_err(|source| PhpWorkerError::Spawn {
                 executable: self.config.executable.clone(),
                 source,
             })?;
@@ -952,7 +959,7 @@ impl PhpWorker {
         #[cfg(target_os = "linux")]
         let (stdin, mut stdout) = channel.into_parent(&mut child).map_err(|error| {
             PhpWorkerError::Startup(format!(
-                "PHP worker socket could not be registered: {error}"
+                "PHP worker bulk socket could not be registered: {error}"
             ))
         })?;
         #[cfg(not(target_os = "linux"))]
@@ -1774,6 +1781,7 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
+        .env_remove(BULK_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -5934,78 +5942,148 @@ mod shared_body {
     }
 }
 
-/// On Linux a spawned worker's stdout is one end of a Unix socket pair
-/// instead of a pipe; PHP writes to it as to any descriptor and changes
-/// nothing. A pipe moves a large body a page at a time through buffers the
-/// kernel allocates and frees on each write: a 64 KiB write loop measured
-/// 1.5 GB/s through a pipe (2.4 with the pipe grown to 1 MiB) and 5.0 GB/s
-/// through a socket pair on the benchmark host, the reader spending 655, 432
-/// and 167 µs of system time per MiB. A 1 MiB response through four workers
-/// went from 2,292 to 3,095 RPS (doc/BENCHMARKS.md, 2026-12-19).
+/// Names the descriptor of a spawned worker's bulk socket; see
+/// [`worker_bulk`].
+const BULK_ENV: &str = "HAMSTER_BULK_FD";
+
+/// On Linux a spawned worker writes its frames to a stdout pipe, and large
+/// frame payloads to a second descriptor, one end of a Unix socket pair,
+/// named by `HAMSTER_BULK_FD` (descriptor 4). A frame whose length prefix on
+/// the pipe has its top bit set has its payload on the socket instead,
+/// right after; Hamster reads the two in order, so the frames reach the
+/// protocol code as if they had all come through the pipe.
 ///
-/// Only stdout. Moving stdin as well cost a small request about 12 µs of CPU
-/// and 10% of its rate at one connection, while a 1 MiB request body gained
-/// 3%; small writes are cheaper into a pipe, which appends to a page it
-/// already holds. Stdin stays a grown pipe ([`pipe_capacity`]) and stderr a
-/// pipe. Prefork workers talk over a Unix socket in both directions.
+/// Each channel carries what it moves cheaply. A pipe appends a small write
+/// to a page it already holds, while a socket allocates and frees a buffer
+/// for every write: an SSE stream of 20 events, one write each, ran 20,098
+/// RPS with stdout on a socket and 23,599 with this split, four workers at
+/// C16.
+/// A pipe moves a large body a page at a time instead: a 64 KiB write loop
+/// measured 1.5 GB/s through a pipe (2.4 with the pipe grown to 1 MiB) and
+/// 5.0 GB/s through a socket pair, the reader spending 655, 432 and 167 µs
+/// of system time per MiB (doc/BENCHMARKS.md, 2026-12-19 and 2026-12-20).
+/// A worker without the variable, or one that never sets the bit, uses the
+/// pipe alone. Prefork workers talk over one Unix socket in both directions.
 #[cfg(target_os = "linux")]
-mod worker_socket {
-    use std::{io, os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
+mod worker_bulk {
+    use std::{
+        io,
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+        os::unix::net::UnixStream,
+        pin::Pin,
+        task::{Context, Poll, ready},
+    };
 
-    use tokio::process::{Child, Command};
+    use tokio::{
+        io::{AsyncRead, ReadBuf},
+        net::unix::OwnedReadHalf,
+        process::{Child, ChildStdout, Command},
+    };
 
-    use super::{WorkerInput, WorkerOutput};
+    use super::{BULK_ENV as ENV, WorkerInput, WorkerOutput};
 
-    /// What the socket may hold, as the grown pipe did.
+    /// The top bit of a length prefix on the pipe: the payload is on the
+    /// socket.
+    pub(super) const BULK_BIT: u32 = 0x8000_0000;
+    /// The worker's descriptor for its end of the socket.
+    const CHILD_FD: i32 = 4;
+    /// Above the descriptors a worker is given, so `dup2` onto 3 or 4 in the
+    /// child never closes this one first.
+    const LOWEST_PARENT_FD: i32 = 10;
+    /// What the socket may hold.
     const BUFFER_BYTES: usize = 256 * 1024;
-
-    /// Hamster's end, until the worker is spawned.
-    pub(super) struct Channel(UnixStream);
-
-    /// Makes a socket pair and sets the worker's end as `command`'s stdout.
-    /// Drop the command after spawning it, or the worker's end stays open in
-    /// Hamster and its exit never reads as end of file.
-    pub(super) fn attach(command: &mut Command) -> io::Result<Channel> {
-        let (parent, child) = UnixStream::pair()?;
-        set_buffer(&child, SO_SNDBUF);
-        set_buffer(&parent, SO_RCVBUF);
-        command.stdout(Stdio::from(OwnedFd::from(child)));
-        Ok(Channel(parent))
-    }
-
-    impl Channel {
-        /// Hamster's ends of the spawned worker's protocol: its stdin pipe,
-        /// grown, and this socket.
-        pub(super) fn into_parent(
-            self,
-            child: &mut Child,
-        ) -> io::Result<(WorkerInput, WorkerOutput)> {
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| io::Error::other("PHP worker stdin was not piped"))?;
-            super::pipe_capacity::grow(&stdin);
-            // Only read: the worker's replies come this way, requests go
-            // through the pipe.
-            self.0.shutdown(std::net::Shutdown::Write)?;
-            self.0.set_nonblocking(true)?;
-            let (output, _) = tokio::net::UnixStream::from_std(self.0)?.into_split();
-            Ok((WorkerInput::Pipe(stdin), WorkerOutput::Socket(output)))
-        }
-    }
+    /// Pipe bytes read ahead of the frame being returned.
+    const PIPE_BUFFER: usize = 64 * 1024;
 
     const SOL_SOCKET: i32 = 1;
     const SO_SNDBUF: i32 = 7;
     const SO_RCVBUF: i32 = 8;
+    const F_DUPFD_CLOEXEC: i32 = 1030;
 
     unsafe extern "C" {
         fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, length: u32) -> i32;
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+    }
+
+    /// Hamster's end of the socket, and the worker's until it is spawned.
+    pub(super) struct Channel {
+        parent: UnixStream,
+        child: OwnedFd,
+    }
+
+    /// Makes the socket pair and arranges for the worker to receive its end
+    /// as descriptor 4. Call it after any other `pre_exec` that places a
+    /// descriptor, and drop the command after spawning it, so the worker's
+    /// exit is the last close of its end.
+    pub(super) fn attach(command: &mut Command) -> io::Result<Channel> {
+        let (parent, child) = UnixStream::pair()?;
+        set_buffer(&child, SO_SNDBUF);
+        set_buffer(&parent, SO_RCVBUF);
+        // SAFETY: duplicates a descriptor this process owns to the lowest
+        // free one at or above LOWEST_PARENT_FD, close-on-exec; returns -1
+        // and changes nothing on failure.
+        let raw = unsafe { fcntl(child.as_raw_fd(), F_DUPFD_CLOEXEC, LOWEST_PARENT_FD) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        drop(child);
+        // SAFETY: `raw` was just returned by fcntl and is owned by nobody
+        // else.
+        let child = unsafe { OwnedFd::from_raw_fd(raw) };
+        // SAFETY: runs in the forked child before exec and calls only
+        // `dup2`, which is async-signal-safe. The copy on descriptor 4 is not
+        // close-on-exec; `child` is, and closes at exec.
+        unsafe {
+            command.pre_exec(move || {
+                if dup2(raw, CHILD_FD) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.env(ENV, CHILD_FD.to_string());
+        Ok(Channel { parent, child })
+    }
+
+    impl Channel {
+        /// Hamster's ends of the spawned worker's protocol: its stdin pipe,
+        /// and its stdout pipe joined with this socket, both pipes grown.
+        /// Closes Hamster's copy of the worker's end, so the worker's exit
+        /// reads as end of file.
+        pub(super) fn into_parent(
+            self,
+            child: &mut Child,
+        ) -> io::Result<(WorkerInput, WorkerOutput)> {
+            let Self {
+                parent,
+                child: worker_end,
+            } = self;
+            drop(worker_end);
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("PHP worker stdin was not piped"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("PHP worker stdout was not piped"))?;
+            super::pipe_capacity::grow(&stdin);
+            super::pipe_capacity::grow(&stdout);
+            // Only read: requests go through the stdin pipe.
+            parent.shutdown(std::net::Shutdown::Write)?;
+            parent.set_nonblocking(true)?;
+            let (bulk, _) = tokio::net::UnixStream::from_std(parent)?.into_split();
+            Ok((
+                WorkerInput::Pipe(stdin),
+                WorkerOutput::Split(Box::new(SplitOutput::new(stdout, bulk))),
+            ))
+        }
     }
 
     /// Best effort: past `net.core.wmem_max` the kernel caps the size, and a
     /// failure keeps the default, which only costs more round trips.
     fn set_buffer(socket: &UnixStream, option: i32) {
-        use std::os::fd::AsRawFd;
         let bytes = i32::try_from(BUFFER_BYTES).unwrap_or(i32::MAX);
         // SAFETY: `setsockopt` on a descriptor this process owns, with a
         // pointer to a live `i32` and its size.
@@ -6020,22 +6098,371 @@ mod worker_socket {
         }
     }
 
+    /// Joins the pipe and the socket into one stream of frames. It follows
+    /// the frame boundaries on the pipe: a length prefix with [`BULK_BIT`]
+    /// set is returned without the bit, followed by that many bytes from the
+    /// socket; any other prefix is followed by its payload from the pipe.
+    pub(super) struct SplitOutput {
+        pipe: Source<ChildStdout>,
+        bulk: Source<OwnedReadHalf>,
+        state: SplitState,
+    }
+
+    /// A reader with the read-ahead buffer used for the pipe.
+    struct Source<R> {
+        reader: R,
+        buffer: Box<[u8]>,
+        start: usize,
+        end: usize,
+        eof: bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum SplitState {
+        /// At a frame boundary: the next bytes on the pipe are a prefix.
+        Boundary,
+        /// Returning a prefix, from this offset of its four bytes.
+        Prefix {
+            bytes: [u8; 4],
+            sent: usize,
+            then: Body,
+        },
+        /// Returning a payload.
+        Body(Body),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Body {
+        Pipe(usize),
+        Bulk(usize),
+    }
+
+    impl<R: AsyncRead + Unpin> Source<R> {
+        fn new(reader: R, capacity: usize) -> Self {
+            Self {
+                reader,
+                buffer: vec![0; capacity].into_boxed_slice(),
+                start: 0,
+                end: 0,
+                eof: false,
+            }
+        }
+
+        fn buffered(&self) -> &[u8] {
+            &self.buffer[self.start..self.end]
+        }
+
+        fn consume(&mut self, count: usize) {
+            self.start += count;
+            if self.start == self.end {
+                self.start = 0;
+                self.end = 0;
+            }
+        }
+
+        /// Reads more into the buffer, keeping what is there. Ready with
+        /// false at end of file.
+        fn poll_fill(&mut self, context: &mut Context<'_>) -> Poll<io::Result<bool>> {
+            if self.eof {
+                return Poll::Ready(Ok(false));
+            }
+            if self.start > 0 {
+                self.buffer.copy_within(self.start..self.end, 0);
+                self.end -= self.start;
+                self.start = 0;
+            }
+            let mut read = ReadBuf::new(&mut self.buffer[self.end..]);
+            ready!(Pin::new(&mut self.reader).poll_read(context, &mut read))?;
+            let filled = read.filled().len();
+            if filled == 0 {
+                self.eof = true;
+                return Poll::Ready(Ok(false));
+            }
+            self.end += filled;
+            Poll::Ready(Ok(true))
+        }
+
+        /// Copies up to `limit` bytes into `out`, from the buffer if it holds
+        /// any, else straight from the reader. Returns how many; 0 at end of
+        /// file.
+        fn poll_copy(
+            &mut self,
+            context: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+            limit: usize,
+        ) -> Poll<io::Result<usize>> {
+            let limit = limit.min(out.remaining());
+            if self.start < self.end {
+                let count = limit.min(self.end - self.start);
+                out.put_slice(&self.buffer[self.start..self.start + count]);
+                self.consume(count);
+                return Poll::Ready(Ok(count));
+            }
+            if self.eof {
+                return Poll::Ready(Ok(0));
+            }
+            // Into the caller's unfilled space as it is: initializing it first
+            // would clear the rest of a large body on every read.
+            let mut read = out.take(limit);
+            ready!(Pin::new(&mut self.reader).poll_read(context, &mut read))?;
+            let count = read.filled().len();
+            if count == 0 {
+                self.eof = true;
+            }
+            // SAFETY: the reader filled `count` bytes of the space `take`
+            // lent it, which starts at `out`'s first unfilled byte.
+            unsafe { out.assume_init(count) };
+            out.advance(count);
+            Poll::Ready(Ok(count))
+        }
+    }
+
+    impl SplitOutput {
+        pub(super) fn new(pipe: ChildStdout, bulk: OwnedReadHalf) -> Self {
+            Self {
+                pipe: Source::new(pipe, PIPE_BUFFER),
+                // Read straight into the caller's buffer.
+                bulk: Source::new(bulk, 0),
+                state: SplitState::Boundary,
+            }
+        }
+    }
+
+    impl AsyncRead for SplitOutput {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            poll_split(
+                &mut this.pipe,
+                &mut this.bulk,
+                &mut this.state,
+                context,
+                out,
+            )
+        }
+    }
+
+    /// The reading of [`SplitOutput`], over any two readers, for tests. It
+    /// fills `out` as far as it can without waiting: one call can return the
+    /// end of a frame, several small frames and the start of the next.
+    fn poll_split<P: AsyncRead + Unpin, B: AsyncRead + Unpin>(
+        pipe: &mut Source<P>,
+        bulk: &mut Source<B>,
+        state: &mut SplitState,
+        context: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let start = out.filled().len();
+        // Returns what was filled so far, or `poll` when that is nothing.
+        macro_rules! wait {
+            ($poll:expr) => {
+                match $poll {
+                    Poll::Ready(value) => value?,
+                    Poll::Pending if out.filled().len() > start => return Poll::Ready(Ok(())),
+                    Poll::Pending => return Poll::Pending,
+                }
+            };
+        }
+        while out.remaining() > 0 {
+            match state {
+                SplitState::Boundary => {
+                    while pipe.buffered().len() < 4 {
+                        if !wait!(pipe.poll_fill(context)) {
+                            // End of file. A partial prefix is passed on as
+                            // it is, for the protocol code to call truncated.
+                            let count = pipe.buffered().len().min(out.remaining());
+                            out.put_slice(&pipe.buffered()[..count]);
+                            pipe.consume(count);
+                            return Poll::Ready(Ok(()));
+                        }
+                    }
+                    let mut prefix = [0; 4];
+                    prefix.copy_from_slice(&pipe.buffered()[..4]);
+                    pipe.consume(4);
+                    let length = u32::from_be_bytes(prefix);
+                    let then = if length & BULK_BIT != 0 {
+                        let length = length & !BULK_BIT;
+                        prefix = length.to_be_bytes();
+                        Body::Bulk(length as usize)
+                    } else {
+                        Body::Pipe(length as usize)
+                    };
+                    *state = SplitState::Prefix {
+                        bytes: prefix,
+                        sent: 0,
+                        then,
+                    };
+                }
+                SplitState::Prefix { bytes, sent, then } => {
+                    let count = (4 - *sent).min(out.remaining());
+                    out.put_slice(&bytes[*sent..*sent + count]);
+                    *sent += count;
+                    if *sent == 4 {
+                        *state = match *then {
+                            Body::Pipe(0) | Body::Bulk(0) => SplitState::Boundary,
+                            body => SplitState::Body(body),
+                        };
+                    }
+                }
+                SplitState::Body(Body::Pipe(left)) => {
+                    let count = wait!(pipe.poll_copy(context, out, *left));
+                    if count == 0 {
+                        // End of file inside a frame: the protocol code sees
+                        // it cut short.
+                        return Poll::Ready(Ok(()));
+                    }
+                    *left -= count;
+                    if *left == 0 {
+                        *state = SplitState::Boundary;
+                    }
+                }
+                SplitState::Body(Body::Bulk(left)) => {
+                    let count = wait!(bulk.poll_copy(context, out, *left));
+                    if count == 0 && out.filled().len() > start {
+                        // What came before is returned; the next call fails.
+                        return Poll::Ready(Ok(()));
+                    }
+                    if count == 0 {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "PHP worker bulk socket closed inside a frame",
+                        )));
+                    }
+                    *left -= count;
+                    if *left == 0 {
+                        *state = SplitState::Boundary;
+                    }
+                }
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
     #[cfg(test)]
     mod tests {
-        use std::io::{Read, Write};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        #[test]
-        fn a_socket_pair_carries_bytes_both_ways() {
-            let (mut parent, mut child) = std::os::unix::net::UnixStream::pair().unwrap();
-            super::set_buffer(&parent, super::SO_SNDBUF);
-            child.write_all(b"ready").unwrap();
-            let mut buffer = [0; 5];
-            parent.read_exact(&mut buffer).unwrap();
-            assert_eq!(&buffer, b"ready");
-            parent.write_all(b"req").unwrap();
-            let mut buffer = [0; 3];
-            child.read_exact(&mut buffer).unwrap();
-            assert_eq!(&buffer, b"req");
+        use super::*;
+
+        struct Joined<P, B> {
+            pipe: Source<P>,
+            bulk: Source<B>,
+            state: SplitState,
+        }
+
+        impl<P: AsyncRead + Unpin, B: AsyncRead + Unpin> AsyncRead for Joined<P, B> {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                context: &mut Context<'_>,
+                out: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let this = self.get_mut();
+                poll_split(
+                    &mut this.pipe,
+                    &mut this.bulk,
+                    &mut this.state,
+                    context,
+                    out,
+                )
+            }
+        }
+
+        fn joined<P: AsyncRead + Unpin, B: AsyncRead + Unpin>(
+            pipe: P,
+            bulk: B,
+            pipe_buffer: usize,
+        ) -> Joined<P, B> {
+            Joined {
+                pipe: Source::new(pipe, pipe_buffer),
+                bulk: Source::new(bulk, 0),
+                state: SplitState::Boundary,
+            }
+        }
+
+        fn frame(payload: &[u8]) -> Vec<u8> {
+            let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+
+        #[tokio::test]
+        async fn frames_from_both_channels_come_out_in_pipe_order() {
+            let large = vec![b'x'; 100_000];
+            let mut pipe = frame(b"small one");
+            pipe.extend_from_slice(&((large.len() as u32) | BULK_BIT).to_be_bytes());
+            pipe.extend_from_slice(&frame(b"after"));
+            pipe.extend_from_slice(&(3 | BULK_BIT).to_be_bytes());
+            pipe.extend_from_slice(&frame(b""));
+            let mut bulk = large.clone();
+            bulk.extend_from_slice(b"end");
+
+            let mut expected = frame(b"small one");
+            expected.extend_from_slice(&frame(&large));
+            expected.extend_from_slice(&frame(b"after"));
+            expected.extend_from_slice(&frame(b"end"));
+            expected.extend_from_slice(&frame(b""));
+
+            // Through tiny buffers and reads, so every boundary is crossed.
+            for pipe_buffer in [4, 7, 64 * 1024] {
+                for read_size in [1, 3, 4096, 1 << 20] {
+                    let mut reader = joined(&pipe[..], &bulk[..], pipe_buffer);
+                    let mut got = Vec::new();
+                    let mut piece = vec![0; read_size];
+                    loop {
+                        let count = reader.read(&mut piece).await.unwrap();
+                        if count == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(&piece[..count]);
+                    }
+                    assert_eq!(got, expected, "buffer {pipe_buffer}, reads of {read_size}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_bulk_payload_cut_short_is_an_error_and_a_cut_prefix_passes_through() {
+            let pipe = (10 | BULK_BIT).to_be_bytes();
+            let mut reader = joined(&pipe[..], &b"short"[..], 64);
+            let mut got = Vec::new();
+            let error = reader.read_to_end(&mut got).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(got, b"\0\0\0\x0ashort");
+
+            let mut reader = joined(&b"\0\0"[..], &b""[..], 64);
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).await.unwrap();
+            assert_eq!(got, b"\0\0");
+        }
+
+        #[tokio::test]
+        async fn a_socket_pair_carries_the_payload_written_after_its_prefix() {
+            let (parent, mut child) = tokio::net::UnixStream::pair().unwrap();
+            let (bulk, _) = parent.into_split();
+            let (pipe_reader, mut pipe_writer) = tokio::io::duplex(64);
+            let writer = tokio::spawn(async move {
+                let payload = vec![7_u8; 300_000];
+                pipe_writer
+                    .write_all(&((payload.len() as u32) | BULK_BIT).to_be_bytes())
+                    .await
+                    .unwrap();
+                child.write_all(&payload).await.unwrap();
+                pipe_writer.write_all(&frame(b"done")).await.unwrap();
+            });
+            let mut reader = joined(pipe_reader, bulk, 16);
+            let mut length = [0; 4];
+            reader.read_exact(&mut length).await.unwrap();
+            assert_eq!(u32::from_be_bytes(length), 300_000);
+            let mut payload = vec![0; 300_000];
+            reader.read_exact(&mut payload).await.unwrap();
+            assert!(payload.iter().all(|byte| *byte == 7));
+            let mut rest = [0; 8];
+            reader.read_exact(&mut rest).await.unwrap();
+            assert_eq!(&rest, b"\0\0\0\x04done");
+            writer.await.unwrap();
         }
     }
 }

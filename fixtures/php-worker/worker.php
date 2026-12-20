@@ -215,6 +215,9 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         case '/shared-body':
             $response['body'] = hamster_shared_body_file() === null ? 'no' : 'yes';
             break;
+        case '/bulk':
+            $response['body'] = hamster_bulk_output() === null ? 'no' : 'yes';
+            break;
         case '/exit-after-response':
             $response['body'] = 'exiting';
             break;
