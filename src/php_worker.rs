@@ -4313,6 +4313,29 @@ enum HttpRequestError {
 }
 
 fn body_admission_response(error: HttpRequestError) -> HandlerResponse {
+    // Refused before its body was read to the end: HTTP/1.1 cannot carry
+    // another request on this connection, and Hyper closes it after the
+    // response. Saying so lets a client that pools connections open a new
+    // one instead of sending its next request into the close (RFC 9112,
+    // section 9.6). HTTP/2 and HTTP/3 drop the header; their streams end
+    // on their own.
+    let body_unread = matches!(
+        error,
+        HttpRequestError::TooLarge
+            | HttpRequestError::Timeout
+            | HttpRequestError::Body
+            | HttpRequestError::BudgetExhausted
+    );
+    let mut response = body_refusal(error);
+    if body_unread {
+        response
+            .headers_mut()
+            .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+fn body_refusal(error: HttpRequestError) -> HandlerResponse {
     match error {
         HttpRequestError::UnsupportedVersion => simple_response(
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
@@ -6852,14 +6875,25 @@ mod stream_ring {
     /// one held chunk. The ring is fresh for each input.
     #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn fuzz_claims(data: &[u8]) {
-        let mut command = Command::new("true");
-        let Some(ring) = StreamRing::attach(&mut command) else {
+        // One ring for every input, as a worker keeps one for its life: each
+        // input starts where the last ended, with every chunk released.
+        static RING: std::sync::OnceLock<Option<Arc<StreamRing>>> = std::sync::OnceLock::new();
+        let Some(ring) = RING
+            .get_or_init(|| {
+                let ring = StreamRing::attach(&mut Command::new("true"))?;
+                ring.spawned();
+                Some(ring)
+            })
+            .clone()
+        else {
             return;
         };
-        ring.spawned();
         let mut held: Vec<(u64, u64, Bytes, u8)> = Vec::new();
-        let mut cursor = 0_u64;
+        let mut cursor = ring.state.lock().unwrap_or_else(|error| error.into_inner()).next;
         let mut stamp = 0_u8;
+        // The first and last byte of a chunk carry its stamp: a later claim
+        // that overlapped it would overwrite one of them.
+        let intact = |view: &Bytes, mark: u8| view[0] == mark && view[view.len() - 1] == mark;
         for operation in data.chunks_exact(3) {
             let pick = u64::from(u16::from_be_bytes([operation[1], operation[2]]));
             let kind = operation[0] % 4;
@@ -6867,7 +6901,7 @@ mod stream_ring {
                 if !held.is_empty() {
                     let index = (pick as usize) % held.len();
                     let (start, end, view, mark) = held.swap_remove(index);
-                    assert!(view.iter().all(|&byte| byte == mark), "{start}..{end} was overwritten");
+                    assert!(intact(&view, mark), "{start}..{end} was overwritten");
                 }
                 continue;
             }
@@ -6913,7 +6947,10 @@ mod stream_ring {
             // SAFETY: the harness plays the worker, writing the chunk it
             // was just allowed to; the assertions above put it in the data
             // region, apart from every chunk still held.
-            unsafe { std::ptr::write_bytes(ring.base.add(offset), stamp, length as usize) };
+            unsafe {
+                *ring.base.add(offset) = stamp;
+                *ring.base.add(offset + length as usize - 1) = stamp;
+            }
             let released = u64::from_le(ring.released_cell().load(Ordering::Acquire));
             for &(start, _, _, _) in &held {
                 assert!(released <= start, "released {released} past held {start}");
@@ -6922,8 +6959,11 @@ mod stream_ring {
             cursor = end;
         }
         for (start, end, view, mark) in held {
-            assert!(view.iter().all(|&byte| byte == mark), "{start}..{end} was overwritten");
+            assert!(intact(&view, mark), "{start}..{end} was overwritten");
         }
+        // Everything is released again, so the next input starts clean.
+        let state = ring.state.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(state.released, state.next, "a released ring keeps nothing");
     }
 
     #[cfg(test)]

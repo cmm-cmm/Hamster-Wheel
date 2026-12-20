@@ -20,12 +20,17 @@ Phases:
                queue full and get 503 at once.
   body_budget  max_body_memory = 4 MiB, 32 connections each posting 1 MiB to
                a PHP worker that echoes it: bodies past the budget get 503.
-  connections  max_connections = 64, 512 connections asking for a static
-               file: connections past the limit wait to be accepted, so every
-               request still gets 200, later.
+  connections  max_connections = 64, 512 clients each opening a new
+               connection per request for a static file: connections past
+               the limit wait in the kernel's backlog until a slot frees, so
+               every request still gets 200, later. (With keep-alive, the 64
+               admitted connections would keep their slots for the whole run
+               and the rest would wait it out: the limit's purpose.)
   slow_php     request_timeout = 1 s on a pool of 2 workers, every request
-               taking 3 s in PHP, at 8 connections: each request gets 504
-               when its time is up, and the timed-out workers are replaced.
+               taking 3 s in PHP, at 8 connections: a request gets 504 when
+               its time is up and its worker is killed and replaced; while
+               no worker is live, requests get 503 at once rather than wait.
+               At least one 504 is required.
 
 One JSON line per phase. Exit status 1 if any phase failed a check. Build
 release first; port 8080 must be free.
@@ -50,23 +55,26 @@ PHP = ('handler = "php_worker"\n[hosts.locations.php]\nexecutable = "{php}"\n'
 MIB = 1024 * 1024
 
 # name, server settings, location, overload (path, connections, method, body),
-# statuses the overload may get, recovery (path, expected status)
+# statuses the overload may get, recovery (path, expected status), statuses
+# it must get, extra oha options
 PHASES = {
     "php_queue": ("", PHP + "workers = 2\nqueue_capacity = 8\n",
-                  ("/delay?ms=50", 64, "GET", None), {200, 503}, ("/hello", 200)),
+                  ("/delay?ms=50", 64, "GET", None), {200, 503}, ("/hello", 200), {503}, ()),
     "body_budget": ("max_body_memory = 4194304\n", PHP + "workers = 4\nqueue_capacity = 64\n",
-                    ("/echo", 32, "POST", ("file", MIB)), {201, 503}, ("/hello", 200)),
+                    ("/echo", 32, "POST", ("file", MIB)), {201, 503}, ("/hello", 200), {503},
+                    ()),
     "connections": ("max_connections = 64\n",
                     f'handler = "static"\nroot = "{REPO}/public"\n',
-                    ("/", 512, "GET", None), {200}, ("/", 200)),
+                    ("/", 512, "GET", None), {200}, ("/", 200), {200}, ("--disable-keepalive",)),
     "slow_php": ("", PHP + "workers = 2\nqueue_capacity = 64\nrequest_timeout = 1\n",
-                 ("/delay?ms=3000", 8, "GET", None), {504}, ("/hello", 200)),
+                 ("/delay?ms=3000", 8, "GET", None), {503, 504}, ("/hello", 200), {504}, ()),
 }
 
 
-def oha(binary, path, connections, seconds=None, requests=None, method="GET", body=None):
+def oha(binary, path, connections, seconds=None, requests=None, method="GET", body=None,
+        options=()):
     command = [binary, "--no-tui", "--output-format", "json", "-c", str(connections),
-               "-m", method, "-t", "30s"]
+               "-m", method, "-t", "30s", *options]
     command += ["-z", f"{seconds}s"] if seconds else ["-n", str(requests)]
     if isinstance(body, tuple):
         command += ["-D", body[1]]
@@ -75,15 +83,19 @@ def oha(binary, path, connections, seconds=None, requests=None, method="GET", bo
 
 
 def sample(pid):
-    tree = lh.process_tree(pid) if hasattr(lh, "process_tree") else [pid]
+    """The server process's own RSS, descriptors and threads, and how many
+    processes it has (PHP workers)."""
     with open(f"/proc/{pid}/status") as handle:
         threads = next(int(line.split()[1]) for line in handle if line.startswith("Threads:"))
+    children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True,
+                              text=True).stdout.split()
     return {"rss_kib": lh.rss_kib(pid), "fds": len(os.listdir(f"/proc/{pid}/fd")),
-            "threads": threads, "processes": len(tree)}
+            "threads": threads, "workers": len(children)}
 
 
 def run_phase(args, directory, name):
-    server, location, (path, connections, method, body), allowed, (recovery, ok) = PHASES[name]
+    (server, location, (path, connections, method, body), allowed, (recovery, ok), required,
+     options) = PHASES[name]
     config = os.path.join(directory, f"{name}.toml")
     with open(config, "w") as handle:
         handle.write(HEAD.format(server=server) + location.format(php=args.php))
@@ -99,7 +111,8 @@ def run_phase(args, directory, name):
         oha(args.oha, recovery, 4, requests=200)  # warm up
         before = sample(process.pid)
         started = time.time()
-        loaded = oha(args.oha, path, connections, seconds=args.seconds, method=method, body=body)
+        loaded = oha(args.oha, path, connections, seconds=args.seconds, method=method, body=body,
+                     options=options)
         statuses = {int(k): v for k, v in loaded["statusCodeDistribution"].items()}
         errors = loaded.get("errorDistribution", {})
         recovered_at = time.time()
@@ -111,6 +124,8 @@ def run_phase(args, directory, name):
         failures = []
         if set(statuses) - allowed:
             failures.append(f"statuses {sorted(set(statuses) - allowed)} outside {sorted(allowed)}")
+        if not required <= set(statuses):
+            failures.append(f"no {sorted(required - set(statuses))} at all")
         # oha counts requests still open when -z ends as aborted; nothing else
         # is acceptable.
         other_errors = {k: v for k, v in errors.items() if "aborted due to deadline" not in k}

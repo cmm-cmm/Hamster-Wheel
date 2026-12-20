@@ -2504,6 +2504,15 @@ mod tests {
             "a budget refusal must name itself, got {:?}",
             String::from_utf8_lossy(&answer)
         );
+        // The body was never read, so the connection cannot carry another
+        // request; the refusal says so, and a pooling client opens a new one.
+        assert!(
+            String::from_utf8_lossy(&answer)
+                .to_ascii_lowercase()
+                .contains("\r\nconnection: close\r\n"),
+            "a refusal that leaves the body unread must close, got {:?}",
+            String::from_utf8_lossy(&answer)
+        );
         assert_eq!(
             budget.reserved(),
             BODY * ADMITTED,
