@@ -4932,3 +4932,47 @@ three runs each):
 - INFERENCE: the C32 cell sits at the 1.5x line on this host, inside its
   run-to-run spread; the rest of Hamster's time is mostly the kernel's TCP
   work and Tokio's wake-ups, not the file.
+
+## Hamster, FrankenPHP and RoadRunner, shared and pinned CPUs (Linux, 2026-12-20)
+
+`benchmarks/frankenphp_linux.py --pin` runs every server process on the first
+half of the CPUs and oha on the second, through `taskset`; without it they
+share all four vCPUs, as before. On this host oha takes about half of the
+machine for small responses, so in the shared mode the server that needs
+less CPU cannot turn all of it into requests. Build: `dev` (ae62ffe, with
+#63-#65) plus the stream change of #66; FrankenPHP 1.14.1; RoadRunner 3.5.0
+with ext-protobuf; classic cells on PHP-FPM over a Unix socket. Medians of
+three runs per server, alternated. Raw rows:
+`benchmarks/results/threeway_shared_20261220.jsonl` and
+`benchmarks/results/threeway_pinned_20261220.jsonl`.
+
+| Cell | Hamster / FrankenPHP shared | pinned | Hamster / RoadRunner shared | pinned |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 2.50x | 2.32x | 2.14x | 1.66x |
+| static 22 B C32 | 2.22x | 4.12x | 1.38x | 2.30x |
+| worker hello W1 C1 | 2.02x | 2.19x | 2.47x | 2.02x |
+| worker json W1 C1 | 2.62x | 2.41x | 1.86x | 1.92x |
+| worker echo 12 B W1 C1 | 1.98x | 1.99x | 1.94x | 1.60x |
+| worker hello W4 C4 | 1.74x | 2.46x | 1.96x | 1.77x |
+| worker hello W4 C32 | 2.36x | 2.75x | 2.06x | 1.84x |
+| stream sse 20 events W4 C16 | 1.88x | 2.49x |  |  |
+| stream sse 20 events W4 C64 | 2.07x | 2.33x |  |  |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 0.53x | 0.49x |  |  |
+| classic hello 4 C1 | 1.83x | 2.33x |  |  |
+| classic json 4 C16 | 1.79x | 2.29x |  |  |
+| compress html 32 KiB zstd C1 | 11.48x | 10.43x | 8.29x | 7.36x |
+| compress html 32 KiB zstd C32 | 10.86x | 16.52x | 7.69x | 11.40x |
+
+- FACT: shared, two cells are under 1.5x: static 22 B C32 against
+  RoadRunner (1.38x; 1.49-1.51x in two runs earlier the same day) and the
+  1 MiB stream (0.53x). Pinned, only the 1 MiB stream is (0.49x).
+- FACT, the ceiling of the 1 MiB cell, pinned the same way: nginx 1.24
+  serving a static 1 MiB file with `sendfile` ran 4,004-4,190 RPS at C16;
+  FrankenPHP's PHP-built 1 MiB stream ran 4,103 (median); Hamster's static
+  handler 3,132-3,237. Shared, nginx ran 6,329-6,682 against FrankenPHP's
+  3,990.
+- INFERENCE: pinned, FrankenPHP is already at the rate nginx reaches with
+  zero-copy `sendfile` on this host, so no server could be 1.5x faster on
+  this cell here; the limit is moving 1 MiB through loopback TCP on two
+  vCPUs. Hamster is at about half of it, which is where the remaining work
+  is.
