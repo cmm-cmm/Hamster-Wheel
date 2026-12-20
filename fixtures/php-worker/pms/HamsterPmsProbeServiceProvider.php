@@ -32,6 +32,8 @@ final class HamsterPmsProbeServiceProvider extends ServiceProvider
         // cookie and file-session middleware. This provider is scratch-only.
         Route::get('/__hamster/bare', [HamsterPmsProbeController::class, 'light']);
         Route::get('/__hamster/metadata', [HamsterPmsProbeController::class, 'metadata']);
+        Route::get('/__hamster/stream', [HamsterPmsProbeController::class, 'stream']);
+        Route::get('/__hamster/event-stream', [HamsterPmsProbeController::class, 'eventStream']);
 
         Route::middleware('web')->group(function (): void {
             Route::get('/__hamster/auth-seed', [HamsterPmsProbeController::class, 'seed']);
@@ -71,6 +73,45 @@ final class HamsterPmsProbeController
     public function authState(): array
     {
         return ['id' => Auth::id()];
+    }
+
+    /**
+     * response()->stream(): ?chunks=N lines, ?ms apart, each flushed the way
+     * Laravel's documentation shows.
+     */
+    public function stream(): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        $chunks = min(1000, max(1, (int) request()->query('chunks', '3')));
+        $pause = min(2000, max(0, (int) request()->query('ms', '0'))) * 1000;
+
+        return response()->stream(static function () use ($chunks, $pause): void {
+            for ($index = 0; $index < $chunks; $index++) {
+                if ($index > 0 && $pause > 0) {
+                    usleep($pause);
+                }
+                echo "line {$index}\n";
+                if (ob_get_level() > 0) {
+                    ob_flush();
+                }
+                flush();
+            }
+        }, 200, ['Content-Type' => 'text/plain; charset=utf-8', 'X-Accel-Buffering' => 'no']);
+    }
+
+    /** response()->eventStream(): ?events=N server-sent events, ?ms apart. */
+    public function eventStream(): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        $events = min(1000, max(1, (int) request()->query('events', '3')));
+        $pause = min(2000, max(0, (int) request()->query('ms', '0'))) * 1000;
+
+        return response()->eventStream(static function () use ($events, $pause): \Generator {
+            for ($index = 0; $index < $events; $index++) {
+                if ($index > 0 && $pause > 0) {
+                    usleep($pause);
+                }
+                yield "event {$index}";
+            }
+        });
     }
 
     /** @return array{pid:int,controller_calls:int} */

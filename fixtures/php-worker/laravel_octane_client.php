@@ -25,6 +25,12 @@ use Laravel\Octane\RequestContext;
  * holds for the next request; what changes is that the client no longer
  * waits for cleanup. An error after the early response stops the worker
  * without CLEANUP_DONE, which retires the generation.
+ *
+ * A StreamedResponse is sent as a stream from respond(): its head at once,
+ * each piece its callback prints as it prints it, and STREAM_END from
+ * flushResponse() once cleanup completed. An error after the stream started
+ * stops the worker without STREAM_END, which cuts the client's response and
+ * retires the generation. HAMSTER_STREAM_RESPONSES=0 collects it whole.
  */
 final class HamsterOctaneClient implements Client, StoppableClient
 {
@@ -33,6 +39,10 @@ final class HamsterOctaneClient implements Client, StoppableClient
     private bool $cleanupCompleted = false;
     /** Request ID whose response already went out before cleanup. */
     private ?int $sentBeforeCleanup = null;
+    /** Request ID whose streamed response still waits for STREAM_END. */
+    private ?int $streaming = null;
+    /** @var resource|null The worker's request stream, read for CANCEL. */
+    private $stdin = null;
 
     /** @param resource $stdout */
     public function __construct(private $stdout, private bool $respondBeforeCleanup = false) {}
@@ -48,6 +58,17 @@ final class HamsterOctaneClient implements Client, StoppableClient
         $this->stdout = $stdout;
     }
 
+    /**
+     * The worker's request stream, so a streamed response can stop once the
+     * server reports that its client has gone.
+     *
+     * @param resource $stdin
+     */
+    public function useInput($stdin): void
+    {
+        $this->stdin = $stdin;
+    }
+
     public function marshalRequest(RequestContext $context): array
     {
         return [$context->request, $context];
@@ -56,6 +77,11 @@ final class HamsterOctaneClient implements Client, StoppableClient
     public function respond(RequestContext $context, OctaneResponse $octaneResponse): void
     {
         $response = $octaneResponse->response;
+        if ($response instanceof Symfony\Component\HttpFoundation\StreamedResponse
+            && ! hamster_streaming_disabled()) {
+            $this->stream($context->id, $response);
+            return;
+        }
         $body = hamster_response_body($response);
         if ($octaneResponse->outputBuffer !== null
             && $octaneResponse->outputBuffer !== ''
@@ -81,7 +107,7 @@ final class HamsterOctaneClient implements Client, StoppableClient
         RequestContext $context
     ): void {
         $this->stopped = true;
-        if ($this->sentBeforeCleanup !== null) {
+        if ($this->sentBeforeCleanup !== null || $this->streaming !== null) {
             // The client already has its response; stopping without
             // CLEANUP_DONE is what retires this generation.
             return;
@@ -102,7 +128,7 @@ final class HamsterOctaneClient implements Client, StoppableClient
     /** Open the protocol commit gate after every request cleanup succeeded. */
     public function markCleanupCompleted(): void
     {
-        if ($this->pendingFrame === null && $this->sentBeforeCleanup === null) {
+        if ($this->pendingFrame === null && $this->sentBeforeCleanup === null && $this->streaming === null) {
             throw new RuntimeException('cannot complete cleanup without a staged response');
         }
         $this->cleanupCompleted = true;
@@ -110,6 +136,16 @@ final class HamsterOctaneClient implements Client, StoppableClient
 
     public function flushResponse(): void
     {
+        if ($this->streaming !== null) {
+            if (! $this->cleanupCompleted) {
+                throw new RuntimeException('refusing to end a stream before cleanup completed');
+            }
+            $id = $this->streaming;
+            $this->streaming = null;
+            $this->cleanupCompleted = false;
+            hamster_stream_end($this->stdout, $id);
+            return;
+        }
         if ($this->sentBeforeCleanup !== null) {
             if (! $this->cleanupCompleted) {
                 throw new RuntimeException('refusing to report cleanup before it completed');
@@ -132,10 +168,23 @@ final class HamsterOctaneClient implements Client, StoppableClient
         hamster_write_frame($this->stdout, $frame);
     }
 
+    private function stream(int $id, Symfony\Component\HttpFoundation\StreamedResponse $response): void
+    {
+        if ($this->pendingFrame !== null || $this->sentBeforeCleanup !== null || $this->streaming !== null) {
+            throw new RuntimeException('Octane attempted to produce more than one response');
+        }
+        $this->cleanupCompleted = false;
+        hamster_stream_start($this->stdout, $id, $response->getStatusCode(), hamster_response_headers($response));
+        $this->streaming = $id;
+        hamster_stream_output($this->stdin, $this->stdout, $id, static function () use ($response): void {
+            $response->sendContent();
+        });
+    }
+
     /** @param list<array{0:string,1:string}> $headers */
     private function stage(int $id, int $status, array $headers, string $body): void
     {
-        if ($this->pendingFrame !== null || $this->sentBeforeCleanup !== null) {
+        if ($this->pendingFrame !== null || $this->sentBeforeCleanup !== null || $this->streaming !== null) {
             throw new RuntimeException('Octane attempted to produce more than one response');
         }
         $this->cleanupCompleted = false;
