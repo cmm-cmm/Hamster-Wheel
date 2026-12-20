@@ -5060,3 +5060,74 @@ alternated.
   (1.24x); `--pin` 4,526 / 3,576 (1.27x) and 3,691 / 3,190 (1.16x). SSE in
   the same runs 2.04x shared, 2.52-3.12x pinned. Raw rows:
   `benchmarks/results/stream_ring_ffi_20261220.jsonl`.
+
+### 2026-12-20 — Apache with mod_php as a fourth arm (Linux)
+
+Asked for: the traditional PHP setup, Apache with PHP configured as a basic
+XAMPP install is, beside FrankenPHP and RoadRunner. `frankenphp_linux.py
+--apache /usr/sbin/apache2` (Apache 2.4.58, libapache2-mod-php8.3, PHP 8.3.6):
+prefork MPM, mod_php, StartServers 5, MinSpareServers 5, MaxSpareServers 10,
+MaxRequestWorkers 250, MaxConnectionsPerChild 0, KeepAlive On,
+MaxKeepAliveRequests 100, KeepAliveTimeout 5, no OPcache and no
+distribution conf.d, no access log, `output_buffering=0`. Its worker and
+stream cells run the FrankenPHP worker's routes as a per-request script, its
+classic cells `fixtures/php-cgi/bench.php`; Hamster's classic cells go
+through PHP-FPM (`--fpm`, four static workers, Unix socket). Release build of
+`dev` after #69, 4 vCPU host, each arm three times alternating. Raw rows:
+`benchmarks/results/apache_four_way_20261220.jsonl`.
+
+Shared CPUs, median RPS of three runs (Hamster's ratio to each):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | Apache + mod_php |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 20,011 | 7,801 (2.57x) | 11,369 (1.76x) | 14,264 (1.40x) |
+| static 22 B C32 | 100,420 | 53,282 (1.88x) | 88,192 (1.14x) | 55,148 (1.82x) |
+| worker hello W1 C1 | 9,083 | 4,835 (1.88x) | 5,150 (1.76x) | 7,545 (1.20x) |
+| worker json W1 C1 | 9,871 | 4,539 (2.17x) | 5,060 (1.95x) | 7,119 (1.39x) |
+| worker echo 12 B W1 C1 | 8,435 | 4,235 (1.99x) | 4,210 (2.00x) | 6,422 (1.31x) |
+| worker hello W4 C4 | 26,073 | 14,833 (1.76x) | 13,687 (1.90x) | 40,916 (0.64x) |
+| worker hello W4 C32 | 39,083 | 18,623 (2.10x) | 21,454 (1.82x) | 25,600 (1.53x) |
+| stream sse 20 events W4 C16 | 20,478 | 10,375 (1.97x) | — | 15,189 (1.35x) |
+| stream sse 20 events W4 C64 | 19,274 | 10,891 (1.77x) | — | 14,974 (1.29x) |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 5,330 | 4,087 (1.30x) | — | 3,714 (1.44x) |
+| classic hello 4 C1 | 9,030 | 4,776 (1.89x) | — | 11,203 (0.81x) |
+| classic json 4 C16 | 31,110 | 16,458 (1.89x) | — | 35,852 (0.87x) |
+| compress html 32 KiB zstd C1 | 17,961 | 1,606 (11.18x) | 2,164 (8.30x) | — |
+| compress html 32 KiB zstd C32 | 93,007 | 8,902 (10.45x) | 13,859 (6.71x) | — |
+
+Servers on vCPUs 0-1, oha on 2-3 (`--pin`):
+
+| Cell | Hamster | FrankenPHP | RoadRunner | Apache + mod_php |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 20,604 | 8,816 (2.34x) | 11,956 (1.72x) | 14,227 (1.45x) |
+| static 22 B C32 | 100,856 | 32,138 (3.14x) | 54,540 (1.85x) | 44,123 (2.29x) |
+| worker hello W1 C1 | 10,253 | 4,052 (2.53x) | 5,675 (1.81x) | 7,922 (1.29x) |
+| worker json W1 C1 | 11,346 | 4,858 (2.34x) | 5,263 (2.16x) | 6,508 (1.74x) |
+| worker echo 12 B W1 C1 | 9,281 | 3,823 (2.43x) | 5,547 (1.67x) | 7,946 (1.17x) |
+| worker hello W4 C4 | 30,121 | 11,854 (2.54x) | 16,476 (1.83x) | 19,013 (1.58x) |
+| worker hello W4 C32 | 34,098 | 12,118 (2.81x) | 19,344 (1.76x) | 20,625 (1.65x) |
+| stream sse 20 events W4 C16 | 16,792 | 7,256 (2.31x) | — | 10,230 (1.64x) |
+| stream sse 20 events W4 C64 | 18,101 | 7,479 (2.42x) | — | 8,799 (2.06x) |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 4,325 | 3,561 (1.21x) | — | 3,535 (1.22x) |
+| classic hello 4 C1 | 9,048 | 3,854 (2.35x) | — | 10,138 (0.89x) |
+| classic json 4 C16 | 28,367 | 11,242 (2.52x) | — | 33,668 (0.84x) |
+| compress html 32 KiB zstd C1 | 18,161 | 1,703 (10.66x) | 2,459 (7.39x) | — |
+| compress html 32 KiB zstd C32 | 98,676 | 5,644 (17.48x) | 8,193 (12.04x) | — |
+
+- FACT: CPU per request, shared run: classic hello Hamster with PHP-FPM
+  90 µs, Apache 48 µs; classic json 78 and 54 µs; worker hello W4 C4 70
+  and 71 µs; worker hello W1 C1 79 and 105 µs.
+- FACT: under 1.5x against Apache: worker hello W4 C4 shared (0.64x), both
+  classic cells in both modes (0.81-0.89x), SSE shared (1.29-1.35x), worker
+  W1 C1 cells (1.17-1.39x but json pinned), static C1 (1.40-1.45x) and the
+  1 MiB stream (1.22-1.44x).
+- FACT: static 22 B C32 against RoadRunner was 1.14x shared in this run
+  (Hamster 100,420), against 1.44-1.53x in the three runs earlier the same
+  day (Hamster 117,093-135,413); this cell moves with oha's share of the host.
+- INFERENCE: mod_php answers in the process that read the request, with no
+  hop to another process; for a script of a few lines that costs less than
+  Hamster's frame round trip to a worker or to PHP-FPM, even with PHP
+  compiling the script on every request. With four shared vCPUs Apache's
+  prefork children use all of them at C4, while Hamster's four workers wait on
+  the server between requests; with the servers on two vCPUs Hamster leads
+  1.58x.
