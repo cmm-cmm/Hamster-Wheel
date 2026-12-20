@@ -240,35 +240,50 @@ where
 }
 
 /// Writes `parts` back to back and flushes. `write_all` cannot say how far it
-/// got, so every part goes through one loop that counts its own progress.
+/// got, so the parts go through one loop that counts its own progress.
 ///
-/// Each `write` on a Tokio child pipe is a round trip through the blocking
-/// pool, which is why callers hand over as few parts as they can.
+/// The parts are handed over together as one vectored write. On a Linux
+/// pipe that is one `writev`: PHP, blocked reading the frame, wakes once to
+/// a whole frame instead of once for the head and again for a body or
+/// payload written after it. A writer without vectored writes takes the
+/// first part each time, as separate writes would. On Windows each `write`
+/// on a Tokio child pipe is a round trip through the blocking pool, which
+/// is why callers hand over as few parts as they can.
 async fn write_parts_tracked<W>(writer: &mut W, parts: &[&[u8]]) -> Result<(), FrameWriteError>
 where
     W: AsyncWrite + Unpin,
 {
+    let total: usize = parts.iter().map(|part| part.len()).sum();
     let mut transferred = 0_usize;
-    for &part in parts {
-        let mut chunk = part;
-        while !chunk.is_empty() {
-            match writer.write(chunk).await {
-                Ok(0) => {
-                    return Err(FrameWriteError {
-                        source: ProtocolError::Io(io::Error::from(io::ErrorKind::WriteZero)),
-                        transferred,
-                    });
-                }
-                Ok(written) => {
-                    transferred += written;
-                    chunk = &chunk[written..];
-                }
-                Err(error) => {
-                    return Err(FrameWriteError {
-                        source: ProtocolError::Io(error),
-                        transferred,
-                    });
-                }
+    while transferred < total {
+        let mut skip = transferred;
+        let mut slices = [io::IoSlice::new(&[]); MAX_WRITE_PARTS];
+        let mut count = 0;
+        for &part in parts {
+            if skip >= part.len() {
+                skip -= part.len();
+                continue;
+            }
+            if count == MAX_WRITE_PARTS {
+                break;
+            }
+            slices[count] = io::IoSlice::new(&part[skip..]);
+            skip = 0;
+            count += 1;
+        }
+        match writer.write_vectored(&slices[..count]).await {
+            Ok(0) => {
+                return Err(FrameWriteError {
+                    source: ProtocolError::Io(io::Error::from(io::ErrorKind::WriteZero)),
+                    transferred,
+                });
+            }
+            Ok(written) => transferred += written,
+            Err(error) => {
+                return Err(FrameWriteError {
+                    source: ProtocolError::Io(error),
+                    transferred,
+                });
             }
         }
     }
@@ -278,6 +293,10 @@ where
     })?;
     Ok(())
 }
+
+/// The most parts one vectored write in [`write_parts_tracked`] carries;
+/// every caller passes two.
+const MAX_WRITE_PARTS: usize = 4;
 
 pub(crate) async fn read_frame<R>(reader: &mut R) -> Result<Vec<u8>, ProtocolError>
 where
