@@ -468,6 +468,44 @@ function hamster_guard_output(callable $operation): string
 }
 
 /**
+ * Runs $send, which prints a response body (a StreamedResponse's
+ * sendContent()), and sends every piece it prints to the client as it is
+ * printed, as the STREAM_CHUNK frames of the stream that
+ * hamster_stream_start() opened for request $id. A SAPI that flushes each
+ * write behaves the same way, so an SSE callback that only calls flush()
+ * still reaches the client event by event. Once the client has gone, the
+ * rest is dropped; the caller still ends the stream after cleanup.
+ *
+ * @param resource|null $stdin the worker's request stream, for CANCEL
+ * @param resource $stdout
+ */
+function hamster_stream_output($stdin, $stdout, int $id, callable $send): void
+{
+    $level = ob_get_level();
+    // Chunk size 1: the handler sees each write as it happens.
+    ob_start(static function (string $buffer) use ($stdin, $stdout, $id): string {
+        if ($buffer !== '') {
+            hamster_stream_write($stdin, $stdout, $id, $buffer);
+        }
+        return '';
+    }, 1);
+    try {
+        $send();
+    } finally {
+        // Buffers the application opened and left are flushed into ours.
+        while (ob_get_level() > $level) {
+            ob_end_flush();
+        }
+    }
+}
+
+/** Whether HAMSTER_STREAM_RESPONSES=0 asked to collect streamed responses whole. */
+function hamster_streaming_disabled(): bool
+{
+    return getenv('HAMSTER_STREAM_RESPONSES') === '0';
+}
+
+/**
  * Encodes a RESPONSE frame the server will accept.
  *
  * Headers Hamster owns are dropped. A response whose frame would exceed the

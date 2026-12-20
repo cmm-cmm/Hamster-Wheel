@@ -599,7 +599,7 @@ async fn laravel_octane_adapter_stages_response_until_cleanup_commit() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("23 checks passed"),
+        String::from_utf8_lossy(&output.stdout).contains("30 checks passed"),
         "the check script must report every verified boundary"
     );
 }
@@ -5493,5 +5493,83 @@ async fn bodies_through_the_shared_body_file_arrive_exactly() {
     let after = pool.snapshot();
     assert_eq!(after.total_respawns, initial.total_respawns);
     assert_eq!(after.workers[0].pid, initial.workers[0].pid);
+    server.stop().await;
+}
+
+/// Laravel's response()->stream() and response()->eventStream() reach the
+/// client piece by piece through the Octane adapter's stream frames, and the
+/// same worker serves the next request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a freshly prepared Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
+async fn laravel_streamed_responses_reach_the_client_as_they_are_printed() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("fixtures/php-worker/laravel_worker.php");
+    let app = PathBuf::from(
+        std::env::var_os("HAMSTER_LARAVEL_TEST_PATH")
+            .expect("HAMSTER_LARAVEL_TEST_PATH must identify the Octane-enabled test app"),
+    );
+    let php_ini = std::env::var_os("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.join("php.ini"));
+    let app = app.to_string_lossy().replace('\\', "/");
+    let php_ini = php_ini.to_string_lossy().replace('\\', "/");
+    let runtime = Arc::new(php_runtime_with_env(
+        1,
+        &script,
+        &[
+            ("HAMSTER_LARAVEL_PATH", &app),
+            ("PHPRC", &php_ini),
+            ("HAMSTER_PMS_PROBE", "1"),
+        ],
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    let initial = server.runtime.php_worker().unwrap().snapshot().workers[0].clone();
+
+    for (path, first, last) in [
+        (
+            "/__hamster/stream?chunks=3&ms=400",
+            &b"line 0\n"[..],
+            &b"line 2\n"[..],
+        ),
+        (
+            "/__hamster/event-stream?events=3&ms=400",
+            // Laravel writes the data line and its newlines apart, so they
+            // arrive as separate chunks.
+            &b"data: event 0"[..],
+            &b"data: event 2"[..],
+        ),
+    ] {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        let started = Instant::now();
+        stream.write_all(&close_request(path)).await.unwrap();
+        let mut received = Vec::new();
+        read_until(&mut stream, &mut received, first).await;
+        let first_at = started.elapsed();
+        let head = String::from_utf8_lossy(split_response(&received).0).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 200 ok\r\n"), "{path}: {head}");
+        assert!(
+            head.contains("transfer-encoding: chunked\r\n"),
+            "{path}: {head}"
+        );
+        assert!(!head.contains("content-length"), "{path}: {head}");
+        read_until(&mut stream, &mut received, last).await;
+        let last_at = started.elapsed();
+        assert!(
+            last_at - first_at >= Duration::from_millis(700),
+            "{path}: the first piece must not wait for the rest ({first_at:?}, {last_at:?})"
+        );
+        read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
+    }
+
+    let response = server
+        .request(b"GET /up HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let after = server.runtime.php_worker().unwrap().snapshot().workers[0].clone();
+    assert_eq!(
+        (after.generation, after.pid),
+        (initial.generation, initial.pid)
+    );
     server.stop().await;
 }
