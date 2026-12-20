@@ -32,7 +32,23 @@ namespace Symfony\Component\HttpFoundation {
         public function getStatusCode(): int { return $this->status; }
     }
 
-    class StreamedResponse extends Response {}
+    class StreamedResponse extends Response
+    {
+        /** @var callable|null */
+        private $callback;
+
+        public function __construct(?callable $callback = null, int $status = 200)
+        {
+            parent::__construct('', $status);
+            $this->callback = $callback;
+        }
+
+        public function sendContent(): static
+        {
+            ($this->callback)();
+            return $this;
+        }
+    }
     class BinaryFileResponse extends Response {}
 }
 
@@ -237,6 +253,75 @@ namespace {
         );
     }
     putenv('HAMSTER_MAX_RESPONSE_SIZE');
+
+    // A StreamedResponse goes out from respond() as it prints, and its end
+    // waits for cleanup.
+    $streamed = fopen('php://memory', 'w+b');
+    $client = new HamsterOctaneClient($streamed, true);
+    $piecesSeen = [];
+    $client->respond($context, new \Laravel\Octane\OctaneResponse(
+        new \Symfony\Component\HttpFoundation\StreamedResponse(static function () use ($streamed, &$piecesSeen): void {
+            echo "data: one\n\n";
+            flush();
+            $piecesSeen[] = ftell($streamed);
+            echo "data: two\n\n";
+        }),
+        'echoed-before'
+    ));
+    $frames = static function ($stream): array {
+        rewind($stream);
+        $out = [];
+        while (($prefix = fread($stream, 4)) !== '') {
+            $length = unpack('Nlength', $prefix)['length'];
+            $frame = fread($stream, $length);
+            $out[] = [ord($frame[0]), substr($frame, 9)];
+        }
+        return $out;
+    };
+    $sent = $frames($streamed);
+    check('a streamed response starts with its head', $sent[0][0], HAMSTER_STREAM_HEAD);
+    check('each print is a chunk as it happens', $piecesSeen[0] > 0, true);
+    check(
+        'the printed pieces follow as chunks',
+        array_slice($sent, 1),
+        [[HAMSTER_STREAM_CHUNK, "data: one\n\n"], [HAMSTER_STREAM_CHUNK, "data: two\n\n"]]
+    );
+    $endRejected = null;
+    try {
+        $client->flushResponse();
+    } catch (RuntimeException $error) {
+        $endRejected = $error->getMessage();
+    }
+    check('a stream does not end before cleanup', $endRejected, 'refusing to end a stream before cleanup completed');
+    $client->markCleanupCompleted();
+    $client->flushResponse();
+    $sent = $frames($streamed);
+    check('the stream ends after cleanup', [count($sent), $sent[3][0]], [4, HAMSTER_STREAM_END]);
+
+    $streamFailed = fopen('php://memory', 'w+b');
+    $client = new HamsterOctaneClient($streamFailed);
+    $client->respond($context, new \Laravel\Octane\OctaneResponse(
+        new \Symfony\Component\HttpFoundation\StreamedResponse(static function (): void {
+            echo 'partial';
+        })
+    ));
+    $written = ftell($streamFailed);
+    $client->error(
+        new RuntimeException('listener failed'),
+        new \Illuminate\Foundation\Application(),
+        new \Illuminate\Http\Request(),
+        $context
+    );
+    check('an error inside a stream writes no end', [ftell($streamFailed), $client->shouldStop()], [$written, true]);
+
+    putenv('HAMSTER_STREAM_RESPONSES=0');
+    $collected = fopen('php://memory', 'w+b');
+    $client = new HamsterOctaneClient($collected);
+    $client->respond($context, new \Laravel\Octane\OctaneResponse(
+        new \Symfony\Component\HttpFoundation\StreamedResponse(static fn () => null)
+    ));
+    check('HAMSTER_STREAM_RESPONSES=0 stages the response whole', ftell($collected), 0);
+    putenv('HAMSTER_STREAM_RESPONSES');
 
     if ($failures > 0) {
         fwrite(STDERR, "{$failures} of {$checks} checks failed\n");

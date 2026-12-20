@@ -116,6 +116,7 @@ hamster_ready($stdin, $stdout, static function () use ($app): void {
     }
 });
 $client->useStream($stdout);
+$client->useInput($stdin);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

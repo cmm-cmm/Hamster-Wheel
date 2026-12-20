@@ -83,9 +83,33 @@ function hamster_response_headers(object $response): array
 }
 
 /**
- * The complete body. A streamed or file response is run into an output buffer:
- * the protocol carries one RESPONSE frame, so nothing can be sent before the
- * application has finished producing it.
+ * Sends a StreamedResponse (StreamedJsonResponse included) piece by piece:
+ * its status and headers at once, then whatever its callback prints, as it
+ * prints it, after $prefix. Returns false, having sent nothing, for any
+ * other response, or when HAMSTER_STREAM_RESPONSES=0; the caller then sends
+ * it whole. The caller ends the stream with hamster_stream_end() once the
+ * request is cleaned up.
+ *
+ * @param resource|null $stdin
+ * @param resource $stdout
+ */
+function hamster_stream_httpfoundation($stdin, $stdout, int $id, object $response, string $prefix = ''): bool
+{
+    if (! $response instanceof StreamedResponse || hamster_streaming_disabled()) {
+        return false;
+    }
+    hamster_stream_start($stdout, $id, $response->getStatusCode(), hamster_response_headers($response), $prefix);
+    hamster_stream_output($stdin, $stdout, $id, static function () use ($response): void {
+        $response->sendContent();
+    });
+
+    return true;
+}
+
+/**
+ * The complete body. A streamed or file response is run into an output
+ * buffer; a worker that can stream sends a StreamedResponse with
+ * hamster_stream_httpfoundation() instead.
  */
 function hamster_response_body(object $response): string
 {
