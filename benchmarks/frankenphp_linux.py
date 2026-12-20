@@ -12,11 +12,12 @@ fixtures/php-worker/worker.php does.
       [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
       [--compress] [--prefork] [--fpm PATH] [--pin]
       [--apache PATH [--apache-php-module PATH] [--apache-php-conf-d DIR]]
-      [--skip-frankenphp] [GROUP ...]
+      [--skip-frankenphp] [--symfony APP] [GROUP ...]
 
-GROUP is static, worker, stream, classic, compress, laravel, rows or all (the
-default; laravel and rows only with --laravel, and all leaves rows out because
-one run takes several minutes). The stream group sends responses of unknown
+GROUP is static, worker, stream, classic, compress, laravel, rows, app,
+symfony or all (the default; laravel, rows and app only with --laravel,
+symfony only with --symfony, and all leaves rows, app and symfony out because
+each run takes several minutes). The stream group sends responses of unknown
 length piece by piece: Hamster's worker with STREAM frames, FrankenPHP's with
 echo and flush(). The compress group serves a 32 KiB HTML page
 (the start of doc/CONFIGURATION.md) compressed at request time: Hamster with
@@ -85,6 +86,19 @@ nothing). Like the other arms it writes no access log, and PHP runs with
 output_buffering=0 so flush() sends each piece. Rows record "apache".
 --skip-frankenphp leaves FrankenPHP out, for example from the Laravel cells
 when its embedded PHP cannot boot the application.
+The app group runs laravel_app.py on the application first and measures
+pages that do what a real application does on each request: GET /bench/db
+reads 20 rows by primary key from SQLite and returns JSON, GET /bench/session
+reads and writes a file session per client connection, and POST /bench/upload
+takes a 256 KiB multipart file and hashes it. --symfony names a Symfony Demo
+application (`composer create-project symfony/symfony-demo`, prod
+environment, cache warmed, assets compiled); the symfony group measures its
+blog index (Doctrine query of the latest posts with tags, Twig) and one blog
+post with its comments, through fixtures/php-worker/symfony_worker.php for
+Hamster. Both groups run against Apache with and without OPcache; neither
+has a FrankenPHP or RoadRunner arm (FrankenPHP's embedded PHP 8.6 cannot boot
+the scratch Laravel application, and neither has a worker set up for these
+applications here).
 RoadRunner sends each request's context to PHP as protobuf. Without the C
 extension, `google/protobuf` decodes it in PHP (about 40 µs a request on the
 2026-12-19 host); --roadrunner-protobuf PATH loads a built `protobuf.so` into
@@ -100,6 +114,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import laravel_app  # noqa: E402
 import laravel_rows  # noqa: E402
 import linux_http as lh  # noqa: E402
 
@@ -322,7 +337,7 @@ def apache_scan_dir(directory, conf_d):
     return scan
 
 
-def apache_configs(directory, php_module, laravel=None):
+def apache_configs(directory, php_module, laravel=None, symfony=None):
     """Apache configs by name, readable by the user its children run as."""
     os.chmod(directory, 0o755)
     inis = {"apache_php": APACHE_PHP_INI,
@@ -349,6 +364,13 @@ def apache_configs(directory, php_module, laravel=None):
         roots["laravel"] = (f"{laravel}/public", front, "apache_php_laravel", LARAVEL_ENV)
         roots["laravel_opcache"] = (f"{laravel}/public", front, "apache_php_laravel_opcache",
                                     LARAVEL_ENV)
+    if symfony:
+        # Symfony Demo ships no .htaccess; its front controller takes every
+        # path that is not a file, as symfony/apache-pack's rules would.
+        front = "FallbackResource /index.php"
+        roots["symfony"] = (f"{symfony}/public", front, "apache_php_laravel", SYMFONY_ENV)
+        roots["symfony_opcache"] = (f"{symfony}/public", front, "apache_php_laravel_opcache",
+                                    SYMFONY_ENV)
     return {name: write(os.path.join(directory, f"apache_{name}.conf"),
                         APACHE_CONF.format(directory=directory, modules=APACHE_MODULES,
                                            php_module=php_module, user=user, root=root,
@@ -369,7 +391,27 @@ def arm_is_slow(arm):
 
 # Apache's config for each group it serves.
 APACHE_CELLS = {"static": ("static",), "worker": ("script",), "stream": ("script",),
-                "classic": ("classic",), "laravel": ("laravel", "laravel_opcache")}
+                "classic": ("classic",), "laravel": ("laravel", "laravel_opcache"),
+                "app": ("laravel", "laravel_opcache"), "symfony": ("symfony", "symfony_opcache")}
+
+# The groups that run a whole application; they share the Laravel cells' php.ini,
+# request cap for Apache without OPcache, and recorded settings.
+APP_GROUPS = ("laravel", "rows", "app", "symfony")
+# Groups with no FrankenPHP arm.
+NO_FRANKENPHP = ("app", "symfony")
+SYMFONY_ENV = {"APP_ENV": "prod", "APP_DEBUG": "0"}
+# A Symfony Demo post with comments; the fixtures give every post the same slugs.
+SYMFONY_POST = "/en/blog/posts/lorem-ipsum-dolor-sit-amet-consectetur-adipiscing-elit"
+
+
+def open_to_everyone(directory):
+    """Lets Apache's www-data children write where the application writes."""
+    for root, directories, files in os.walk(directory):
+        for name in directories:
+            os.chmod(os.path.join(root, name), 0o777)
+        for name in files:
+            os.chmod(os.path.join(root, name), 0o666)
+    os.chmod(directory, 0o777)
 
 
 ROADRUNNER_DIR = f"{REPO}/benchmarks/roadrunner"
@@ -426,6 +468,20 @@ def hamster_laravel_config(directory, laravel, php_ini, respond_before_cleanup, 
                  f'respond_before_cleanup = {early}\n'
                  + ('prefork = true\n' if prefork else '') +
                  f'[hosts.locations.php.env]\nHAMSTER_LARAVEL_PATH = "{laravel}"\n'
+                 f'PHPRC = "{php_ini}"\n{env}')
+
+
+def hamster_symfony_config(directory, symfony, php_ini, prefork=False,
+                           php=f"{REPO}/php/8.5/php"):
+    env = "".join(f'{k} = "{v}"\n' for k, v in SYMFONY_ENV.items())
+    return write(os.path.join(directory, "symfony.toml"),
+                 '[server]\nlisten = "127.0.0.1:8080"\n[[hosts]]\nname = "localhost"\n'
+                 'aliases = ["127.0.0.1"]\n[[hosts.locations]]\npath = "/"\nhandler = "php_worker"\n'
+                 f'[hosts.locations.php]\nexecutable = "{php}"\n'
+                 f'script = "{REPO}/fixtures/php-worker/symfony_worker.php"\nworkers = 4\n'
+                 'queue_capacity = 64\nrequest_timeout = 120\n'
+                 + ('prefork = true\n' if prefork else '') +
+                 f'[hosts.locations.php.env]\nHAMSTER_SYMFONY_PATH = "{symfony}"\n'
                  f'PHPRC = "{php_ini}"\n{env}')
 
 
@@ -541,18 +597,26 @@ def main():
     parser.add_argument("--apache-php-module", default=APACHE_PHP_MODULE)
     parser.add_argument("--apache-php-conf-d", default=APACHE_PHP_CONF_D)
     parser.add_argument("--skip-frankenphp", action="store_true")
+    parser.add_argument("--symfony")
     args = parser.parse_args()
     frankenphp = os.path.abspath(args.frankenphp)
     roadrunner = os.path.abspath(args.roadrunner) if args.roadrunner else None
     if roadrunner and not os.path.isdir(os.path.join(ROADRUNNER_DIR, "vendor")):
         parser.error(f"run `composer install` in {ROADRUNNER_DIR} first")
     laravel = os.path.abspath(args.laravel) if args.laravel else None
+    symfony = os.path.abspath(args.symfony) if args.symfony else None
     pin = cpu_halves() if args.pin else None
     groups = args.groups
     if "all" in groups:
         groups = ["static", "worker", "stream", "classic", "compress"] + (["laravel"] if laravel else [])
-    if ("laravel" in groups or "rows" in groups) and not laravel:
-        parser.error("the laravel and rows groups need --laravel")
+    if ("laravel" in groups or "rows" in groups or "app" in groups) and not laravel:
+        parser.error("the laravel, rows and app groups need --laravel")
+    if "symfony" in groups and not symfony:
+        parser.error("the symfony group needs --symfony")
+    if "app" in groups:
+        laravel_app.install(laravel)
+    if "symfony" in groups and args.apache:
+        open_to_everyone(os.path.join(symfony, "var"))
     if "rows" in groups:
         laravel_rows.install(laravel, laravel_rows.DEFAULT_ROWS)
 
@@ -572,7 +636,7 @@ def main():
         rr_configs = (roadrunner_configs(directory, os.path.abspath(args.php), rr_protobuf)
                       if roadrunner else {})
         apache = os.path.abspath(args.apache) if args.apache else None
-        apache_confs = (apache_configs(directory, args.apache_php_module, laravel)
+        apache_confs = (apache_configs(directory, args.apache_php_module, laravel, symfony)
                         if apache else {})
         # The distribution's extensions without OPcache; the opcache arm loads
         # it from its own php.ini.
@@ -580,6 +644,11 @@ def main():
             directory, args.apache_php_conf_d)) if apache else None)
         php_ini = write(os.path.join(directory, "php.ini"), PHP_INI + (JIT_INI if args.jit else ""))
         stub = None
+        upload = laravel_app.upload_body(directory)
+        if symfony:
+            hamster_configs["symfony"] = hamster_symfony_config(directory, symfony, php_ini,
+                                                               args.prefork,
+                                                               os.path.abspath(args.php))
         if laravel:
             hamster_configs["laravel"] = hamster_laravel_config(directory, laravel, php_ini,
                                                                args.respond_before_cleanup,
@@ -640,19 +709,32 @@ def main():
             ("laravel", "laravel welcome W4 C16", "laravel", "laravel", "/", 5000, 16, 200),
             ("rows", "laravel 1M rows W4 C1", "laravel", "laravel", "/rows", 5, 1, 200),
             ("rows", "laravel 1M rows W4 C4", "laravel", "laravel", "/rows", 8, 4, 200),
+            ("app", "laravel db 20 rows W4 C1", "laravel", None, "/bench/db", 3000, 1, 200),
+            ("app", "laravel db 20 rows W4 C16", "laravel", None, "/bench/db", 10000, 16, 200),
+            ("app", "laravel file session W4 C16", "laravel", None, "/bench/session", 10000,
+             16, 200),
+            ("app", "laravel upload 256 KiB W4 C4", "laravel", None, "/bench/upload", 3000, 4,
+             200, "POST", ("file", upload[0]), f"Content-Type: {upload[1]}"),
+            ("symfony", "symfony blog index W4 C1", "symfony", None, "/en/blog/", 2000, 1, 200),
+            ("symfony", "symfony blog index W4 C16", "symfony", None, "/en/blog/", 5000, 16,
+             200),
+            ("symfony", "symfony blog post W4 C16", "symfony", None, SYMFONY_POST, 5000, 16,
+             200),
         ]
         try:
             for group, cell, ham, fr, path, requests, concurrency, expected, *rest in plan:
                 if group not in groups:
                     continue
                 method, body = (rest[0], rest[1]) if rest else ("GET", None)
+                extra_headers = tuple(rest[2:])
                 warmup = {"classic": 200, "rows": concurrency}.get(group, 1000)
-                laravel_like = group in ("laravel", "rows")
+                laravel_like = group in APP_GROUPS
                 frankenphp_environment = laravel_environment if laravel_like else None
                 headers = ((ACCEPT,) if group == "compress"
-                           or (laravel_like and args.compress) else ())
-                arms = {"hamster": (hamster(ham), None, path),
-                        "frankenphp": (franken(fr), frankenphp_environment, path)}
+                           or (laravel_like and args.compress) else ()) + extra_headers
+                arms = {"hamster": (hamster(ham), None, path)}
+                if group not in NO_FRANKENPHP and not args.skip_frankenphp:
+                    arms["frankenphp"] = (franken(fr), frankenphp_environment, path)
                 order = ("hamster", "frankenphp", "frankenphp", "hamster", "hamster", "frankenphp")
                 if roadrunner and group in ROADRUNNER_CELLS:
                     rr_name, rr_paths = ROADRUNNER_CELLS[group]
@@ -665,9 +747,7 @@ def main():
                         arm = "apache_opcache" if conf.endswith("opcache") else "apache"
                         arms[arm] = (httpd(conf), apache_environment, path)
                         added.append(arm)
-                if args.skip_frankenphp:
-                    del arms["frankenphp"]
-                if added or args.skip_frankenphp:
+                if added or "frankenphp" not in arms:
                     # Each arm three times, alternating: forward, back, forward.
                     names = [arm for arm in dict.fromkeys(order) if arm in arms] + added
                     order = tuple(names + names[::-1] + names)
@@ -689,7 +769,7 @@ def main():
                     median = runs[len(runs) // 2]
                     extra = ({"respond_before_cleanup": args.respond_before_cleanup}
                              if laravel_like and arm == "hamster" else {})
-                    if arm == "hamster" and group in ("worker", "laravel", "rows"):
+                    if arm == "hamster" and group in ("worker",) + APP_GROUPS:
                         extra["prefork"] = args.prefork
                     if laravel_like:
                         extra["compress"] = args.compress
