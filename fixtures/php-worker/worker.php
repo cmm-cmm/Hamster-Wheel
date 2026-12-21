@@ -86,7 +86,11 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             };
             if (!hamster_stream_write($stdin, $stdout, $request['id'], $piece)) {
                 if (isset($query['cancel_marker'])) {
-                    file_put_contents((string) $query['cancel_marker'], "cancelled at {$index}", LOCK_EX);
+                    // Written aside and renamed, so a reader never sees the
+                    // file before its text.
+                    $marker = (string) $query['cancel_marker'];
+                    file_put_contents("{$marker}.tmp", "cancelled at {$index}");
+                    rename("{$marker}.tmp", $marker);
                 }
                 break;
             }
