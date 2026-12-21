@@ -43,7 +43,7 @@ jobs:
         with:
           subject-path: target/package/*.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x86_64
           path: |
@@ -81,7 +81,7 @@ jobs:
             target/package/*.tar.gz
             target/package/*.deb
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
           path: |
