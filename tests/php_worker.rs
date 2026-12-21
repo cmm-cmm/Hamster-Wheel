@@ -5288,6 +5288,11 @@ async fn a_streamed_piece_larger_than_a_frame_arrives_whole() {
 
 /// A client that leaves a stream is reported to the worker, which stops
 /// early; the worker is kept and serves the next request.
+///
+/// On Windows a pipe cannot be polled, so the worker never learns that its
+/// client left (doc/PHP_WORKER.md, "Cancellation"): there the stream is short
+/// enough to end by itself, Hamster drops the rest, and the test checks that
+/// the worker stayed in step and wrote no cancel marker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires repository php/8.5/php.exe"]
 async fn a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker() {
@@ -5303,11 +5308,14 @@ async fn a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker() {
             .as_nanos()
     ));
     let _ = std::fs::remove_file(&marker);
+    // About 0.5 s on Windows, where the worker streams to the end; elsewhere
+    // long enough that only a CANCEL can end it within the test.
+    let chunks = if cfg!(windows) { 50 } else { 100_000 };
 
     let mut stream = TcpStream::connect(server.address).await.unwrap();
     stream
         .write_all(&close_request(&format!(
-            "/stream?chunks=100000&ms=10&cancel_marker={}",
+            "/stream?chunks={chunks}&ms=10&cancel_marker={}",
             marker.display()
         )))
         .await
@@ -5316,27 +5324,37 @@ async fn a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker() {
     read_until(&mut stream, &mut received, b"chunk 2\n").await;
     drop(stream);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let note = loop {
-        if let Ok(note) = std::fs::read_to_string(&marker) {
-            break note;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the worker should learn that its client left"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    let _ = std::fs::remove_file(&marker);
     #[cfg(not(windows))]
     {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let note = loop {
+            if let Ok(note) = std::fs::read_to_string(&marker) {
+                break note;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker should learn that its client left"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let _ = std::fs::remove_file(&marker);
         let at: u64 = note.trim_start_matches("cancelled at ").parse().unwrap();
         assert!(at < 1000, "{note}");
     }
-    let _ = note;
 
+    // On Windows this waits behind the rest of the stream, which Hamster
+    // reads and drops; a worker out of step would fail it or be replaced.
     let state = server.request(&close_request("/state")).await;
     assert!(state.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    #[cfg(windows)]
+    {
+        let wrote_marker = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            !wrote_marker,
+            "a Windows worker cannot poll its pipe, so it should not learn the client left"
+        );
+    }
     let after = pool.snapshot();
     assert_eq!(after.total_respawns, initial.total_respawns);
     assert_eq!(after.workers[0].pid, initial.workers[0].pid);
