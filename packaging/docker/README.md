@@ -18,9 +18,9 @@ It serves static files with opened-handle root containment, terminates TLS 1.2 /
 
 | Tag | Architecture | Base Image | Notes |
 | --- | --- | --- | --- |
-| `0.10.0`, `latest` | `linux/amd64` | `debian:bookworm-slim` | Non-root user `hamster-wheel` (`uid 10001`, `gid 10001`) |
+| `1.0.0`, `latest` | `linux/amd64` | `debian:bookworm-slim` | Non-root user `hamster-wheel` (`uid 10001`, `gid 10001`) |
 
-Mirror on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:0.10.0`
+Mirror on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.0`
 
 ---
 
@@ -76,7 +76,7 @@ docker run -d --init \
   -v "$(pwd)/hamster.toml:/etc/hamster-wheel/hamster.toml:ro" \
   -v "$(pwd)/public:/srv/www/public:ro" \
   -v "$(pwd)/certs:/etc/hamster-wheel/certs:ro" \
-  cmmcmm/hamster-wheel:0.10.0
+  cmmcmm/hamster-wheel:1.0.0
 ```
 
 Make sure mounted config and certificate files are readable by `uid 10001` (or `gid 10001`, mode `0640`). In `hamster.toml`, bind container listeners to `0.0.0.0:<port>` (and keep `admin` restricted to `127.0.0.1:9090` on the host port publish).
@@ -117,7 +117,7 @@ compress = ["zstd", "br", "gzip"]
 ```yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:0.10.0
+    image: cmmcmm/hamster-wheel:1.0.0
     init: true
     restart: unless-stopped
     ports:
@@ -144,7 +144,7 @@ In `hamster.toml`, route PHP requests to `php-fpm:9000` with `handler = "fastcgi
 Combine `hamster-wheel` with `php:8.5-cli-bookworm` (use PHP **8.5.12 or later**) to run Laravel Octane / Symfony / PSR-15 persistent workers in one container:
 
 ```dockerfile
-FROM cmmcmm/hamster-wheel:0.10.0 AS hamster
+FROM cmmcmm/hamster-wheel:1.0.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
