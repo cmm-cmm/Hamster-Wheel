@@ -1,6 +1,51 @@
 # AI Handoff
 
-## Current: Windows 0.9 gate pass, fixes, hygiene, and CI (2026-12-14)
+## Current: Windows gate on 0.10.0 (2026-12-21)
+
+`dev-win` was fast-forwarded to `dev` at `cf78047` (Merge #77, release 0.10.0; `main` is at
+`0446325`, Merge #78) and pushed. The 0.10.0 work (HTTP/3, PHP worker streaming, Linux stream
+ring/shared body file, X-Sendfile for workers, memory/idle recycling) had been verified on Linux;
+this is its first native Windows gate.
+
+FACT (2026-12-21, Windows MSVC, rustc 1.100.1, PHP 8.5.13 NTS x64): `fmt`, both Clippy runs,
+all 9 profiling benches linked, MSVC release build (`--validate` ok, `--version` prints
+`hamster-wheel 0.10.0 (v0.9.1-128-gcf7804710e9c)`), `cargo test --locked` 488 passed / 0
+failed, `third-party-licenses.py --check`, `cargo audit --deny warnings` (161 crates, 1,667
+advisories, 0 findings). Ignored suites with `HAMSTER_LARAVEL_TEST_PATH=www/pms-scratch` and
+`--test-threads=4`: `--lib` 10, `multipool_probe` 9, `pool_visibility_probe` 1, `timeout_probe`
+10, `tls_reload_process` 3, `validate_cli` 1, `windows_containment` 4, `windows_control` 16,
+`windows_headless` 2, `php_worker` 92 (after the two fixes below), `php_cgi` 8 of 10. Not run:
+`php_applications` (11) and the `php_cgi` DokuWiki test need `HAMSTER_PHP_APPS`, the `php_cgi`
+FlatPress test needs `HAMSTER_FLATPRESS_TEST_PATH`; neither workspace is built on this host.
+
+Fixed in this pass:
+- `a_client_that_leaves_a_stream_cancels_it_and_keeps_the_worker` asserted that the worker learns
+  its client left, which `doc/PHP_WORKER.md` ("Cancellation") says cannot happen on Windows (a
+  pipe cannot be polled). It failed on every Windows run; CI runs ignored suites only on Linux.
+  On Windows the test now uses a short stream that ends by itself and checks that the worker stays
+  in step (next request 200, same PID, no respawn) and wrote no cancel marker. Unix is unchanged.
+- `laravel_streamed_responses_reach_the_client_as_they_are_printed` answered 404 because the local
+  `www/pms-scratch` held the 2026-09-18 `HamsterPmsProbeServiceProvider.php`, without the
+  `/__hamster/stream` routes added on 2026-12-20. Copying the fixture's file over it (what
+  `prepare_scratch_app.ps1` does) fixed it; an existing scratch app must be refreshed after the
+  provider changes.
+
+Observed, not fixed:
+- `a_response_sent_before_cleanup_reaches_the_client_before_the_worker_is_reused` failed once in
+  the full 4-thread `php_worker` run (`waited` 597.47 ms against a `>= 600 ms` bound equal to the
+  PHP `usleep(600 ms)` cleanup) and passed 10/10 alone. A Windows sleep can end a few
+  milliseconds early against Rust's `Instant`; the ordering proof is the `request == 1003`
+  assertion after it. Follow-up: the bound is now 570 ms on Windows (600 ms elsewhere).
+- `laravel_fresh_benchmark_baseline_serves_controller_requests` returned 504 (execution timeout)
+  on the first run straight after a reboot, then passed 3/3: a cold Laravel first request, as in
+  the 2026-11-01 "cold Laravel 504" section.
+- Host incident: the SSD holding `D:` logged 43k `disk` Event 51 errors and NTFS Event 140 between
+  13:17 and 13:21, refused all file creation until a reboot, and left corrupt PDBs in
+  `target/release` (`LNK1207`). The gate's release steps were built in a fresh
+  `target/gate-clean`; `target/release` was left in place and needs `cargo clean --release`
+  before the next ordinary release build.
+
+## Previous: Windows 0.9 gate pass, fixes, hygiene, and CI (2026-12-14)
 
 Native Windows verification (`x86_64-pc-windows-msvc`, Rust 1.98.1, local
 git-ignored PHP upgraded from 8.5.10 to verified official **PHP 8.5.13 NTS
