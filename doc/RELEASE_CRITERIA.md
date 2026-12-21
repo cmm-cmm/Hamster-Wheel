@@ -93,6 +93,15 @@ them:
 6. **Whether to publish at all**: a tag, a GitHub release, a `.deb`, an
    image in a registry. Each is a separate yes.
 
+## D. Status on 2026-12-21 (1.0 review)
+
+`dev` at `7528097`. Gates A on Linux met again, ignored suites met (see
+`doc/RELEASE_1_0_READINESS.md`, "Review on 2026-12-21"). The 0.10.0
+publication recorded below did not happen: `main` carries 0.10.0, but there is
+no `v0.10.0` tag, so the release workflow never ran for it. B. Benchmarks
+re-run on this commit (`doc/BENCHMARKS.md`, "1.0 review"); B. Security review:
+the 0.10 surfaces were reviewed in that pass, one finding fixed (#88).
+
 ## D. Status on 2026-12-20 (v0.10.0)
 
 On the release branch (`dev` at `4a947bd` plus the version bump and the fuzz

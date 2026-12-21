@@ -1,6 +1,27 @@
 # AI Handoff
 
-## Current: Windows gate on 0.10.0 (2026-12-21)
+## Current: 1.0 review (2026-12-21)
+
+The owner asked for a full check before releasing 1.0. Results are in
+`doc/RELEASE_1_0_READINESS.md`, "Review on 2026-12-21, before 1.0", and
+`doc/BENCHMARKS.md`, "1.0 review". In short:
+
+- FACT: all Linux gates and ignored suites pass on `dev` (`php_applications`,
+  DokuWiki and FlatPress not run: no PHP 8.4 / workspaces on the VM).
+- FACT: #88 fixed a server-wide `SIGBUS` a worker could cause by shrinking its
+  stream ring file; the memfd is now sealed (`F_SEAL_SHRINK|F_SEAL_GROW`).
+- FACT: the release workflow's dry run (`workflow_dispatch`) builds every
+  package; `v0.10.0` was never tagged, so no 0.10.0 release exists.
+- FACT: only the 1 MiB stream cell is under 1.5x FrankenPHP (1.33x shared,
+  1.11x pinned). FrankenPHP 1.14.1 embeds PHP 8.6, which breaks Laravel 12's
+  boot under Octane, so the Laravel cells need a FrankenPHP built on 8.3/8.4.
+- Benchmark setup that worked: `HAMSTER_PMS_PROBE=1` must be exported for
+  the Laravel group (the probe provider refuses to boot without it);
+  `ext-protobuf` built with `phpize` from protobuf `v37.1`
+  (`php/ext/google/protobuf`, copy `third_party/utf8_range` beside it), since
+  pecl.php.net was not reachable.
+
+## Previous: Windows gate on 0.10.0 (2026-12-21)
 
 `dev-win` was fast-forwarded to `dev` at `cf78047` (Merge #77, release 0.10.0; `main` is at
 `0446325`, Merge #78) and pushed. The 0.10.0 work (HTTP/3, PHP worker streaming, Linux stream
