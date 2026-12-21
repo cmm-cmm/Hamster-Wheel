@@ -14,6 +14,11 @@ approval.
 
 All of these pass on the commit that is merged, not on an earlier one:
 
+From 1.0 `cargo test` includes the stability gates of
+`doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Compatibility": no key of
+`doc/stable_1_0/config_keys.txt` and no metric of `doc/stable_1_0/metrics.txt`
+may disappear or change type within 1.x.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
@@ -71,7 +76,8 @@ them:
    `Homepage: https://konexforge.com`, matching OCI image labels in
    `packaging/docker/Dockerfile`, `Cargo.toml` metadata, and Windows
    `CompanyName = "KonexForge"` in `build.rs`.
-3. **The version `main` receives.** Decided on 2026-12-12 (0.9.0) and bumped on
+3. **The version `main` receives.** On 2026-12-21 the owner chose to prepare **1.0.0** on `dev`, with gate 8 accepted as proposed and HTTP/3 opt-in; 0.10.0 was never tagged, so its changes reach users in 1.0.0.
+   Earlier: Decided on 2026-12-12 (0.9.0) and bumped on
    2026-12-14 to **0.9.1** for the first public multi-platform release on `main`
    (including the performance, security, Windows soak, packaging and community
    documentation updates). `Cargo.toml` says `version = "0.9.1"`, so the binary,
@@ -92,6 +98,15 @@ them:
    `php.respond_before_cleanup`.)
 6. **Whether to publish at all**: a tag, a GitHub release, a `.deb`, an
    image in a registry. Each is a separate yes.
+
+## D. Status on 2026-12-21 (1.0 review)
+
+`dev` at `7528097`. Gates A on Linux met again, ignored suites met (see
+`doc/RELEASE_1_0_READINESS.md`, "Review on 2026-12-21"). The 0.10.0
+publication recorded below did not happen: `main` carries 0.10.0, but there is
+no `v0.10.0` tag, so the release workflow never ran for it. B. Benchmarks
+re-run on this commit (`doc/BENCHMARKS.md`, "1.0 review"); B. Security review:
+the 0.10 surfaces were reviewed in that pass, one finding fixed (#88).
 
 ## D. Status on 2026-12-20 (v0.10.0)
 

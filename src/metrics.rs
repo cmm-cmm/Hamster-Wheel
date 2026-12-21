@@ -693,6 +693,39 @@ mod tests {
         assert_eq!(metrics.connections_total.load(Ordering::Relaxed), 2);
     }
 
+    /// Metric names and label keys are a stable surface from 1.0
+    /// (doc/PACKAGING_UPGRADE_ROLLBACK.md, "Compatibility"): each one listed
+    /// in `doc/stable_1_0/metrics.txt` must still be rendered here. New
+    /// metrics may be added; renaming or removing one needs 2.0.
+    #[test]
+    fn the_metrics_kept_for_1_x_are_still_rendered() {
+        let source = include_str!("metrics.rs").replace("\r\n", "\n");
+        let rendering = &source[..source.find("#[cfg(test)]").expect("tests")];
+        let kept = include_str!("../doc/stable_1_0/metrics.txt").replace("\r\n", "\n");
+        let mut missing = Vec::new();
+        for line in kept
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let (what, value) = line.split_once(' ').expect("kind and value");
+            let present = match what {
+                "name" => {
+                    rendering.contains(&format!("\"{value}\""))
+                        || rendering.contains(&format!("# TYPE {value} "))
+                }
+                "label" => rendering.contains(&format!("{value}=\\\"")),
+                other => panic!("unknown line kind {other}"),
+            };
+            if !present {
+                missing.push(line.to_owned());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "1.x metrics no longer rendered: {missing:?}"
+        );
+    }
+
     #[test]
     fn a_configured_name_cannot_end_a_label_or_a_line() {
         assert_eq!(escape_label("pool\"name"), "pool\\\"name");

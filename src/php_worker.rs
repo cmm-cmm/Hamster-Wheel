@@ -6613,7 +6613,12 @@ mod stream_ring {
     const CHILD_FD: i32 = 5;
     const LOWEST_PARENT_FD: i32 = 10;
     const MFD_CLOEXEC: u32 = 1;
+    const MFD_ALLOW_SEALING: u32 = 2;
     const F_DUPFD_CLOEXEC: i32 = 1030;
+    const F_ADD_SEALS: i32 = 1033;
+    const F_SEAL_SEAL: i32 = 1;
+    const F_SEAL_SHRINK: i32 = 2;
+    const F_SEAL_GROW: i32 = 4;
     const PROT_READ: i32 = 1;
     const PROT_WRITE: i32 = 2;
     const MAP_SHARED: i32 = 1;
@@ -6664,7 +6669,8 @@ mod stream_ring {
         /// Best effort: without it streamed chunks use the bulk socket.
         pub(super) fn attach(command: &mut Command) -> Option<Arc<Self>> {
             // SAFETY: a NUL-terminated name and flags.
-            let fd = unsafe { memfd_create(c"hamster-ring".as_ptr(), MFD_CLOEXEC) };
+            let fd =
+                unsafe { memfd_create(c"hamster-ring".as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING) };
             if fd < 0 {
                 return None;
             }
@@ -6672,6 +6678,21 @@ mod stream_ring {
             let file = unsafe { File::from_raw_fd(fd) };
             let length = (HEADER_BYTES + RING_BYTES) as usize;
             file.set_len(length as u64).ok()?;
+            // The worker shares this file. Had it shrunk the file, reading a
+            // chunk past the new end would raise SIGBUS in the server and
+            // take down every pool. Sealed, its size can no longer change;
+            // without the seals the ring is not used.
+            // SAFETY: adds seals to a descriptor this process owns.
+            if unsafe {
+                fcntl(
+                    file.as_raw_fd(),
+                    F_ADD_SEALS,
+                    F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL,
+                )
+            } < 0
+            {
+                return None;
+            }
             // SAFETY: maps `length` bytes of a file this process owns, shared;
             // checked for MAP_FAILED below.
             let base = unsafe {
@@ -7041,6 +7062,27 @@ mod stream_ring {
                 u64::from_le(ring.released_cell().load(Ordering::Acquire)),
                 RING_BYTES + 6
             );
+        }
+
+        #[test]
+        fn the_worker_cannot_resize_the_ring_file() {
+            use std::os::unix::fs::FileExt;
+            let ring = ring();
+            let child = ring
+                .child
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .try_clone()
+                .unwrap();
+            // A shrunk file would turn a read of a held chunk into SIGBUS.
+            assert!(child.set_len(0).is_err(), "shrinking must be refused");
+            assert!(child.set_len(1 << 30).is_err(), "growing must be refused");
+            // Writing inside the file, as the worker does, still works.
+            child.write_all_at(b"sealed", HEADER_BYTES).unwrap();
+            let view = ring.take(0, 6).unwrap();
+            assert_eq!(view, "sealed");
         }
 
         #[test]

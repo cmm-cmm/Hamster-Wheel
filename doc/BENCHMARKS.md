@@ -5298,3 +5298,95 @@ none). Hamster against Apache, median RPS of three runs; raw rows:
 - FACT: within run-to-run noise of the run without extensions; the classic
   cells stay below 1 (0.81-0.91x) and worker hello W4 C4 with shared CPUs at
   0.74x.
+
+## 1.0 review: Hamster, FrankenPHP and RoadRunner again (Linux, 2026-12-21)
+
+Asked for: a check of every cell against the 1.5x goal before 1.0. Build:
+release of `dev` at `0133523` plus the stream ring seal of #88 (merged as
+`7528097`); FrankenPHP 1.14.1 (its own PHP 8.6.0); RoadRunner 3.5.0 with
+`ext-protobuf` 5.37.1 built from the `v37.1` tag; oha 1.16.0; Hamster's
+workers on PHP 8.3.6; classic cells on PHP-FPM 8.3 over a Unix socket.
+4 vCPU cloud VM, 15 GiB. `benchmarks/frankenphp_linux.py all`, three runs per
+server alternated, medians; once with every process on all four vCPUs, once
+with `--pin`. Raw rows: `benchmarks/results/review_1_0_shared_20261221.jsonl`
+and `benchmarks/results/review_1_0_pinned_20261221.jsonl`.
+
+| Cell | Hamster / FrankenPHP shared | pinned | Hamster / RoadRunner shared | pinned |
+|---|---:|---:|---:|---:|
+| static 22 B C1 | 2.26x | 1.92x | 1.69x | 1.48x |
+| static 22 B C32 | 1.95x | 3.64x | 1.20x | 2.22x |
+| worker hello W1 C1 | 1.92x | 2.02x | 1.76x | 1.81x |
+| worker json W1 C1 | 1.87x | 2.01x | 1.86x | 1.87x |
+| worker echo 12 B W1 C1 | 1.57x | 1.65x | 1.68x | 1.63x |
+| worker hello W4 C4 | 1.56x | 2.27x | 1.69x | 1.67x |
+| worker hello W4 C32 | 1.99x | 2.66x | 1.70x | 1.82x |
+| stream sse 20 events W4 C16 | 2.00x | 2.28x |  |  |
+| stream sse 20 events W4 C64 | 1.71x | 2.40x |  |  |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 1.33x | 1.11x |  |  |
+| classic hello 4 C1 | 1.53x | 1.70x |  |  |
+| classic json 4 C16 | 1.70x | 2.46x |  |  |
+| compress html 32 KiB zstd C1 | 10.32x | 12.07x | 6.93x | 6.80x |
+| compress html 32 KiB zstd C32 | 9.79x | 14.60x | 7.05x | 10.58x |
+
+- FACT: against FrankenPHP every cell is at 1.5x or more in both modes but
+  the 1 MiB stream: 1.33x shared (5,702 / 4,301 RPS), 1.11x pinned (4,266 /
+  3,831). The closest of the others are classic hello C1 1.53x, worker hello
+  W4 C4 1.56x and worker echo 1.57x shared.
+- FACT: against RoadRunner two cells are under 1.5x: static 22 B C32 shared
+  1.20x (122,204 / 101,910 RPS; Hamster spent 13.5 µs of CPU a request,
+  RoadRunner 24.4) and static 22 B C1 pinned 1.48x (23,456 / 15,832).
+- FACT, noise: the three runs of one server in one cell differ by up to 32%
+  (Hamster static C32 shared: 105,868-139,716 RPS); most cells within 10%.
+  The same cells moved by 5-20% against the run of 2026-12-20.
+- FACT: the Laravel cells could not run against this FrankenPHP: its PHP
+  8.6 turns a deprecation in Laravel 12's `DatabaseSessionHandler`
+  (`create_sid()`) into an exception while Octane's FrankenPHP worker boots,
+  so FrankenPHP never opens its port. Hamster's Laravel rows on PHP 8.3 ran
+  without error (`/login` W4 C16 3,385 RPS, welcome W4 C16 2,634 RPS). A
+  FrankenPHP built on PHP 8.3 or 8.4 would be needed for that comparison.
+- INFERENCE: the stream cell is the one the 1.5x goal still misses; the
+  entry "Hamster, FrankenPHP and RoadRunner, shared and pinned CPUs" above
+  places its ceiling at what nginx reaches with `sendfile` on this host.
+  The RoadRunner static C32 shared cell is bound by the client on a shared
+  host: Hamster used half of RoadRunner's CPU a request, and pinned the
+  ratio is 2.22x.
+
+### 2026-12-21 — FrankenPHP on PHP 8.5 (Linux)
+
+Asked for: FrankenPHP on PHP 8.5 instead of the 8.6 its 1.14.1 release binary
+embeds, so the Laravel cells can run. FrankenPHP 1.14.1 with PHP 8.5.13 (ZTS)
+from the official image `dunglas/frankenphp:1.14.1-php8.5-bookworm`, its
+binary run on the host with the image's own libraries. Hamster's workers on the
+system PHP 8.3.6 (NTS), as in the entry above; in the last column Hamster's
+Laravel workers run that image's PHP 8.5.13 CLI too, so both sides run the same
+PHP. Same host, `dev` at `6c0cd0d` (1.0.0), three runs per server alternated,
+medians. Static and compress cells do not run PHP and were not repeated. Raw
+rows: `benchmarks/results/review_1_0_fp_php85_*_20261221.jsonl` and
+`benchmarks/results/review_1_0_laravel_php85_both_20261221.jsonl`.
+
+| Cell | H/F shared | H/F pinned | H/F shared, both on PHP 8.5 |
+|---|---:|---:|---:|
+| worker hello W1 C1 | 2.01x | 2.22x |  |
+| worker json W1 C1 | 2.03x | 2.34x |  |
+| worker echo 12 B W1 C1 | 1.65x | 1.70x |  |
+| worker hello W4 C4 | 1.82x | 2.64x |  |
+| worker hello W4 C32 | 1.89x | 3.06x |  |
+| stream sse 20 events W4 C16 | 1.92x | 2.61x |  |
+| stream sse 20 events W4 C64 | 1.84x | 2.70x |  |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 1.33x | 1.15x |  |
+| classic hello 4 C1 | 1.76x | 2.07x |  |
+| classic json 4 C16 | 1.99x | 2.39x |  |
+| laravel /login W4 C1 | 1.18x | 1.20x | 1.31x |
+| laravel /login W4 C16 | 1.16x | 1.07x | 1.19x |
+| laravel welcome W4 C1 | 1.13x | 1.05x | 1.19x |
+| laravel welcome W4 C16 | 1.14x | 1.15x | 1.21x |
+
+- FACT: the worker, SSE and classic cells stay at 1.65x or more in both modes;
+  the 1 MiB stream is 1.33x shared and 1.15x pinned, as against FrankenPHP's PHP 8.6.
+- FACT: the four Laravel cells are 1.05x-1.20x with Hamster on PHP 8.3, and
+  1.19x-1.31x with both on PHP 8.5.13. With both on 8.5, Hamster spent 860-1,296
+  µs of CPU per request against FrankenPHP's 1,258-1,700 µs (22-37% less).
+- INFERENCE: a Laravel request spends about a millisecond in PHP itself, which
+  the server does not run faster; the server's own share is what Hamster cuts.
+  1.5x on these cells would need PHP to run the application faster, not a
+  faster server.

@@ -173,8 +173,40 @@ the old configuration with the old binary before starting it.
 
 ## Compatibility
 
-There is no release yet and **no backward compatibility is promised or
-implemented**. The rule that follows is short:
+From 1.0.0 (owner decision of 2026-12-21, gate 8 of
+`doc/RELEASE_1_0_READINESS.md`) each surface below is in one of two classes:
+
+- **Stable**: within 1.x, an existing valid use keeps working, with the same
+  meaning. New optional keys, fields, metrics or commands may be added.
+  Removing or changing something needs 2.0. A deprecation may only warn,
+  through `--validate` and the log, for at least one minor release.
+- **Unstable**: may change in any 1.x minor release. The release notes say
+  what changed.
+
+| Surface | Class | What exactly is covered | Why |
+|---|---|---|---|
+| Configuration file schema | **Stable** | Every key in `doc/hamster.reference.toml` and `doc/CONFIGURATION.md` (listed with its type in `doc/stable_1_0/config_keys.txt`): its name, type, default and meaning. Unknown keys stay an error. | Operators write it, and a 1.x upgrade must not need a config rewrite. `deny_unknown_fields` already turns any break into a startup or `--validate` error rather than a silent change. |
+| Command line | **Stable** | `--config`, `--validate`, `--control <command>`, `--version` and `--help`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
+| Control commands | **Stable** names and outcomes: `ping`, `status`, `stop`, `reload`, `reload-certificates`. The text of `status` is **Unstable**. | Automation acts on success or failure, not on the wording. |
+| Admin HTTP endpoints | **Stable**: `GET`/`HEAD` `/health`, `/ready` (200 or 503) and `/metrics` | Load balancers and Prometheus scrape them. |
+| Metric names and labels | **Stable** for the names and label keys listed in `doc/stable_1_0/metrics.txt`; new metrics may be added | Dashboards and alerts break silently when a name changes. |
+| Access-log and lifecycle-log records | **Stable** for `kind`, `event` and the fields present at 1.0. New fields and new events may be added; consumers must tolerate them, as this document says. | Log shippers parse them. |
+| Response headers Hamster adds | **Stable** for the request-id header (default `x-request-id`) and its trust rule when configured. `Server:` carries the version only; its exact text is **Unstable**. | Applications and proxies read the request id. |
+| Environment given to PHP workers (`HAMSTER_*`) | **Stable** for the variables an adapter reads, except the Linux descriptors `HAMSTER_BODY_FD`, `HAMSTER_BULK_FD`, `HAMSTER_RING_FD` and `HAMSTER_RING_BYTES`, which belong to the worker protocol below | Adapters outside this repository may read them. |
+| `X-Sendfile` from a PHP worker | **Stable**: header name, the root rule, `404` for a missing or denied file and `500` for a value outside the root (`doc/PHP_WORKER.md`, "X-Sendfile") | Applications emit it. |
+| PHP worker wire protocol (frames, `PROTOCOL_VERSION`, currently 3) | **Unstable**, with a strict version check | Only the PHP adapter code shipped in the same build speaks it, and the one-build rule covers it. Freezing it would block the performance work it keeps getting (two frame changes on 2026-12-14 alone). |
+| PHP adapter API (`fixtures/php-worker/*.php`, the Laravel adapter) | **Stable** at the application boundary: what an application or `bootstrap.php` calls and returns. **Unstable** inside it. | Applications are written against it. |
+| FastCGI parameters sent to PHP | **Stable** for the CGI/1.1 and FastCGI-defined parameters (`doc/FASTCGI_V1.md`) | They are a standard, and applications read them. |
+| Benchmark and profiling scripts, `profiling` feature, `*_profile.rs` | **Unstable**, not part of the product | Measurement code. |
+| Rust library API (`lib.rs`) | **Unstable**; the crate is a binary with a test-facing library | No external crate consumes it. |
+
+Two tests hold the line: `config::tests::the_keys_kept_for_1_x_are_still_accepted_with_their_types`
+checks every key of `doc/stable_1_0/config_keys.txt` against the reference
+file the server accepts, and `metrics::tests::the_metrics_kept_for_1_x_are_still_rendered`
+checks every name and label key of `doc/stable_1_0/metrics.txt`. The admin
+paths are covered by the tests in `src/admin.rs`.
+
+One rule still applies to every surface, stable or not:
 
 > The server, the control client and the PHP worker script must come from one
 > build. Deploy them together and upgrade them together.
@@ -188,8 +220,8 @@ and the oldest build that has a control endpoint:
 | Control protocol | An older client against this server times out after about 5 s on **every** command — and the command still ran. A `stop` issued that way stops the server while the client reports failure, so a script that retries on failure would act on a false negative |
 | Control commands | A command the server does not know is answered `ERR unknown_command` with the list it does know, so a newer client asking an older server to `reload` is refused cleanly rather than misunderstood |
 | Configuration schema | Unknown keys are rejected (`deny_unknown_fields`), so a configuration written for a newer build fails to compile on an older one, and a key an older build required and a newer one removed fails the other way. Both fail at startup or at `--validate`, never silently |
-| PHP worker protocol | Strict v2 with no fallback: a worker script from a mismatched build fails startup before the listener binds (`doc/APPLICATION_REQUEST_METADATA.md`) |
-| Access log and metrics | Record kinds, event names and metric names are the compatibility surface and carry no stability promise before 1.0. A consumer should key on `kind` and `event` and tolerate new fields |
+| PHP worker protocol | Strict version check (v3) with no fallback: a worker script from a mismatched build fails startup before the listener binds (`doc/APPLICATION_REQUEST_METADATA.md`) |
+| Access log and metrics | Record kinds, event names and metric names are stable from 1.0 (table above). A consumer should key on `kind` and `event` and tolerate new fields |
 
 The upgrade sequence above is built around that rule: the new binary is used
 for `--validate`, the **old** server is stopped with a client from its own

@@ -14,6 +14,24 @@ This document does not decide anything. It lists three things:
 The dev-to-main bar stays `doc/RELEASE_CRITERIA.md`. A 1.0 merge must meet
 that bar, plus the open items here.
 
+## Review on 2026-12-21, before 1.0
+
+Asked for: a full check before the owner releases 1.0. Done on `dev` at
+`0133523` and `7528097` (#88), 4 vCPU Linux VM, Rust 1.97 stable, PHP 8.3.6.
+
+| Area | Result |
+|---|---|
+| Gates (Linux) | met: fmt, both Clippy runs, `cargo bench --no-run --features profiling`, `cargo doc`, `cargo test` 388 + integration suites, `third-party-licenses.py --check`, `cargo audit` (161 crates; fuzz lock 133) no finding |
+| Ignored suites (Linux) | met: `--lib` 10, `php_worker` 96 (Laravel 12 + Octane, `HAMSTER_PMS_PROBE=1`), `php_cgi` 25 with php-cgi and PHP-FPM, `unix_signals`, probes. Not run: `php_applications` (Symfony Demo 3.1.0 needs PHP 8.4), DokuWiki and FlatPress (no workspace); CI skips them too |
+| Windows | the owner ran the gate natively on 0.10.0 (2026-12-21, 488 tests, ignored suites; `doc/AI_HANDOFF.md`); no Windows soak on the current tree (item 6 stays open) |
+| Security | one finding, fixed in #88: a PHP worker could `ftruncate` its stream ring and the server's next read of a chunk raised `SIGBUS`, ending the whole process. The ring is now sealed. Checked with no finding: the shared body file (read with `pread`, short file refused, length capped at 2 MiB), `STREAM_CHUNK_SHARED` positions (never past the ring, never wrapping, never over held data), stream frame sizes |
+| Release workflow | a `workflow_dispatch` dry run on #88 built the Windows ZIP, the tarball and `.deb` and the Docker image, with nothing published |
+| Benchmarks | `doc/BENCHMARKS.md`, "1.0 review" (2026-12-21): every cell at 1.5x FrankenPHP or more except the 1 MiB stream (1.33x shared, 1.11x pinned); against RoadRunner static C32 shared 1.20x and static C1 pinned 1.48x |
+| Version and tags | `Cargo.toml` says 0.10.0 and `main` carries it, but no `v0.10.0` tag or GitHub Release exists, so the 0.10.0 packages the guides name were never built for users; v0.9.1 is the latest release |
+| Dependencies | eight Dependabot PRs (tokio, bytes, toml, rcgen, hyper; three actions) target `main`, and the cargo ones fail CI because `THIRD_PARTY_LICENSES.md` is not regenerated. `.github/dependabot.yml` now targets `dev` |
+
+Still open for the owner, unchanged: items 6, 7 and 13-17 below.
+
 ## Status on 2026-12-20: the 1.0 checklist
 
 Written on `dev` after #72-#74, when the owner asked to finish quality and
@@ -35,11 +53,11 @@ only the owner has; nothing in this list bumps the version or releases.
 | 10 | License and third-party notices | met | MIT (`LICENSE`); `packaging/third-party-licenses.py --check` passes against `Cargo.lock`, including the HTTP/3 crates | — |
 | 11 | Maintainer identity | met | `KonexForge <contact@konexforge.com>` in `Cargo.toml`, the `.deb`, the Docker labels and the Windows resources since 2026-12-14; the owner confirmed name and address again on 2026-12-20 | — |
 | 12 | Security advisories in dependencies | met | The `Security Audit` CI job (`cargo audit`) is green on `dev` | — |
-| 13 | Gate 8: which surfaces 1.x keeps stable | **open** | The proposal below. Since it was written, 0.9.x gained `server.tls.http3`, `compress_cache`, streamed worker responses and the Linux descriptors `HAMSTER_BODY_FD`, `HAMSTER_BULK_FD` and `HAMSTER_RING_FD`; the proposal would put the two keys under the stable configuration schema, and the streaming frames and descriptors under the unstable worker protocol, whose one-build rule covers them | **Owner** |
-| 14 | HTTP/3 default | **open** | Opt-in (`server.tls.http3 = false`). Fuzzed 2026-12-19 and 2026-12-20 and soaked 20 minutes on 2026-12-19; the roadmap does not require HTTP/3 for 1.0. Keeping it opt-in for 1.0 is the conservative choice | **Owner** |
+| 13 | Gate 8: which surfaces 1.x keeps stable | **met (2026-12-21)**: the owner accepted the proposal below; the table is now `doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Compatibility", with tests over `doc/stable_1_0/` | The proposal below. Since it was written, 0.9.x gained `server.tls.http3`, `compress_cache`, streamed worker responses and the Linux descriptors `HAMSTER_BODY_FD`, `HAMSTER_BULK_FD` and `HAMSTER_RING_FD`; the proposal would put the two keys under the stable configuration schema, and the streaming frames and descriptors under the unstable worker protocol, whose one-build rule covers them | **Owner** |
+| 14 | HTTP/3 default | **met (2026-12-21)**: 1.0 keeps it opt-in, as the owner chose | Opt-in (`server.tls.http3 = false`). Fuzzed 2026-12-19 and 2026-12-20 and soaked 20 minutes on 2026-12-19; the roadmap does not require HTTP/3 for 1.0. Keeping it opt-in for 1.0 is the conservative choice | **Owner** |
 | 15 | Installer and code signing | **open** | Item 5 below | **Owner** |
 | 16 | Third-party security review | **open** | Item 6 below | **Owner** |
-| 17 | Version 1.0.0 and the release | not started | The owner chose on 2026-12-20 to release 0.10.0 first, with this list as it stands; 1.0.0 only on the owner's word, after the items the owner wants closed | **Owner** |
+| 17 | Version 1.0.0 and the release | **prepared (2026-12-21)**: `dev` says 1.0.0; merge to `main`, the `v1.0.0` tag and the release wait for the owner. Earlier note: | The owner chose on 2026-12-20 to release 0.10.0 first, with this list as it stands; 1.0.0 only on the owner's word, after the items the owner wants closed | **Owner** |
 
 ## The 1.0 contract, item by item
 
