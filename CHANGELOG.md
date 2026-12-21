@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
+First stable release. It carries every change listed under 0.10.0 below, which was prepared but never tagged, and from now on keeps the configuration schema, command line, control commands, admin endpoints, metric names and log records stable within 1.x (doc/PACKAGING_UPGRADE_ROLLBACK.md, "Compatibility"). HTTP/3 stays opt-in.
+
+### Added
+- **The 1.x compatibility promise**: each operator- and application-facing surface is now Stable or Unstable (doc/PACKAGING_UPGRADE_ROLLBACK.md, "Compatibility"). Stable means an existing valid use keeps working with the same meaning until 2.0; new keys, fields, metrics or commands may be added. The PHP worker wire protocol and the Linux worker descriptors stay Unstable under the one-build rule. `cargo test` now fails when a configuration key listed in `doc/stable_1_0/config_keys.txt` disappears or changes type, or a metric name or label key listed in `doc/stable_1_0/metrics.txt` is no longer rendered.
+
 ### Fixed
-- **A PHP worker could stop the whole server through its stream ring (Linux)**: the ring file a worker shares with Hamster (`HAMSTER_RING_FD`) could be shrunk with `ftruncate` by the worker, and Hamster's next read of a chunk in it then raised `SIGBUS` and ended the process, every pool and connection with it. The file is now sealed against shrinking and growing before the worker starts (doc/PHP_WORKER.md, "Stream ring"). Found in the 1.0 review; present since 0.10.0.
+- **A PHP worker could stop the whole server through its stream ring (Linux)**: the ring file a worker shares with Hamster (`HAMSTER_RING_FD`) could be shrunk with `ftruncate` by the worker, and Hamster's next read of a chunk in it then raised `SIGBUS` and ended the process, every pool and connection with it. The file is now sealed against shrinking and growing before the worker starts (doc/PHP_WORKER.md, "Stream ring"). Found in the 1.0 review; came with the stream ring in 0.10.0, which was never tagged.
 
 ## [0.10.0] - 2026-12-20
+
+Prepared on `main` but never tagged or published; these changes reach users in 1.0.0.
 
 Streamed PHP responses, HTTP/3 (opt-in), compressed static copies, the stream ring and shared body file for PHP workers on Linux, fewer system calls per PHP request, `--version` and `--help`, and the 1.0 readiness checklist.
 
@@ -89,6 +98,6 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
-[0.10.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v0.10.0
+[1.0.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v1.0.0
 [0.9.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.3.1...v0.9.1
 [0.9.0]: https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1

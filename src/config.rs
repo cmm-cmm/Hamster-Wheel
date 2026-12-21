@@ -3471,6 +3471,81 @@ mod tests {
     /// the reference, when a `Raw*` struct is added without a table here, and
     /// (through `deny_unknown_fields`) when the reference lists a key the
     /// server no longer accepts.
+    /// The configuration schema is a stable surface from 1.0
+    /// (doc/PACKAGING_UPGRADE_ROLLBACK.md, "Compatibility"): every key listed
+    /// in `doc/stable_1_0/config_keys.txt` must stay in the reference, which
+    /// the test above proves the server accepts, with the same TOML type.
+    /// Adding a key is fine; removing one or changing its type needs 2.0.
+    #[test]
+    fn the_keys_kept_for_1_x_are_still_accepted_with_their_types() {
+        fn kind(value: &toml::Value) -> &'static str {
+            match value {
+                toml::Value::String(_) => "string",
+                toml::Value::Integer(_) => "integer",
+                toml::Value::Float(_) => "float",
+                toml::Value::Boolean(_) => "boolean",
+                toml::Value::Datetime(_) => "datetime",
+                toml::Value::Array(_) => "array",
+                toml::Value::Table(_) => "table",
+            }
+        }
+        fn collect(
+            value: &toml::Value,
+            path: &str,
+            kinds: &mut std::collections::BTreeMap<
+                String,
+                std::collections::BTreeSet<&'static str>,
+            >,
+        ) {
+            let toml::Value::Table(table) = value else {
+                return;
+            };
+            for (key, child) in table {
+                let child_path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                match child {
+                    toml::Value::Array(items)
+                        if !items.is_empty() && items.iter().all(toml::Value::is_table) =>
+                    {
+                        kinds.entry(child_path.clone()).or_default().insert("table");
+                        for item in items {
+                            collect(item, &child_path, kinds);
+                        }
+                    }
+                    _ => {
+                        kinds
+                            .entry(child_path.clone())
+                            .or_default()
+                            .insert(kind(child));
+                        collect(child, &child_path, kinds);
+                    }
+                }
+            }
+        }
+
+        let reference: toml::Value = toml::from_str(include_str!("../doc/hamster.reference.toml"))
+            .expect("reference is TOML");
+        let mut kinds = std::collections::BTreeMap::new();
+        collect(&reference, "", &mut kinds);
+        let mut broken = Vec::new();
+        let kept = include_str!("../doc/stable_1_0/config_keys.txt").replace("\r\n", "\n");
+        for line in kept
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let (path, types) = line.split_once(' ').expect("path and type");
+            for wanted in types.split('|') {
+                if !kinds.get(path).is_some_and(|found| found.contains(wanted)) {
+                    broken.push(format!("{path} ({wanted}), now {:?}", kinds.get(path)));
+                }
+            }
+        }
+        assert!(broken.is_empty(), "1.x keys removed or retyped: {broken:?}");
+    }
+
     #[test]
     fn the_reference_lists_every_key() {
         const TABLES: &[(&str, &str)] = &[

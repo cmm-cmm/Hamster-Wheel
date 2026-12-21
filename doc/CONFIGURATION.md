@@ -5,6 +5,12 @@ Every key, with its default and range, is listed in
 walk-through from install to a monitored, reloadable server, see
 `doc/DEPLOYMENT.md`.
 
+**Stability.** From 1.0.0 the schema is a stable surface: within 1.x every
+key keeps its name, type, default and meaning, and new keys are optional.
+Removing or retyping a key needs 2.0, and unknown keys stay an error. The keys
+are listed in `doc/stable_1_0/config_keys.txt` and a test checks them on every
+build (`doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Compatibility").
+
 For startup, backend ownership, readiness and signal procedures on Windows,
 see `doc/WINDOWS_OPERATIONS.md`.
 
