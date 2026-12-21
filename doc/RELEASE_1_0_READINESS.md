@@ -14,6 +14,24 @@ This document does not decide anything. It lists three things:
 The dev-to-main bar stays `doc/RELEASE_CRITERIA.md`. A 1.0 merge must meet
 that bar, plus the open items here.
 
+## Review on 2026-12-21, before 1.0
+
+Asked for: a full check before the owner releases 1.0. Done on `dev` at
+`0133523` and `7528097` (#88), 4 vCPU Linux VM, Rust 1.97 stable, PHP 8.3.6.
+
+| Area | Result |
+|---|---|
+| Gates (Linux) | met: fmt, both Clippy runs, `cargo bench --no-run --features profiling`, `cargo doc`, `cargo test` 388 + integration suites, `third-party-licenses.py --check`, `cargo audit` (161 crates; fuzz lock 133) no finding |
+| Ignored suites (Linux) | met: `--lib` 10, `php_worker` 96 (Laravel 12 + Octane, `HAMSTER_PMS_PROBE=1`), `php_cgi` 25 with php-cgi and PHP-FPM, `unix_signals`, probes. Not run: `php_applications` (Symfony Demo 3.1.0 needs PHP 8.4), DokuWiki and FlatPress (no workspace); CI skips them too |
+| Windows | the owner ran the gate natively on 0.10.0 (2026-12-21, 488 tests, ignored suites; `doc/AI_HANDOFF.md`); no Windows soak on the current tree (item 6 stays open) |
+| Security | one finding, fixed in #88: a PHP worker could `ftruncate` its stream ring and the server's next read of a chunk raised `SIGBUS`, ending the whole process. The ring is now sealed. Checked with no finding: the shared body file (read with `pread`, short file refused, length capped at 2 MiB), `STREAM_CHUNK_SHARED` positions (never past the ring, never wrapping, never over held data), stream frame sizes |
+| Release workflow | a `workflow_dispatch` dry run on #88 built the Windows ZIP, the tarball and `.deb` and the Docker image, with nothing published |
+| Benchmarks | `doc/BENCHMARKS.md`, "1.0 review" (2026-12-21): every cell at 1.5x FrankenPHP or more except the 1 MiB stream (1.33x shared, 1.11x pinned); against RoadRunner static C32 shared 1.20x and static C1 pinned 1.48x |
+| Version and tags | `Cargo.toml` says 0.10.0 and `main` carries it, but no `v0.10.0` tag or GitHub Release exists, so the 0.10.0 packages the guides name were never built for users; v0.9.1 is the latest release |
+| Dependencies | eight Dependabot PRs (tokio, bytes, toml, rcgen, hyper; three actions) target `main`, and the cargo ones fail CI because `THIRD_PARTY_LICENSES.md` is not regenerated. `.github/dependabot.yml` now targets `dev` |
+
+Still open for the owner, unchanged: items 6, 7 and 13-17 below.
+
 ## Status on 2026-12-20: the 1.0 checklist
 
 Written on `dev` after #72-#74, when the owner asked to finish quality and
