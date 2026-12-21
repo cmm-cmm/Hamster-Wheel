@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A PHP worker could stop the whole server through its stream ring (Linux)**: the ring file a worker shares with Hamster (`HAMSTER_RING_FD`) could be shrunk with `ftruncate` by the worker, and Hamster's next read of a chunk in it then raised `SIGBUS` and ended the process, every pool and connection with it. The file is now sealed against shrinking and growing before the worker starts (doc/PHP_WORKER.md, "Stream ring"). Found in the 1.0 review; present since 0.10.0.
+
 ## [0.10.0] - 2026-12-20
 
 Streamed PHP responses, HTTP/3 (opt-in), compressed static copies, the stream ring and shared body file for PHP workers on Linux, fewer system calls per PHP request, `--version` and `--help`, and the 1.0 readiness checklist.

@@ -666,6 +666,10 @@ the ring for anyone else. Hamster refuses, and retires the generation for,
 a chunk announced anywhere but where the ring continues or over data it has
 not finished with. Chunks whose announcements Hamster has already read in
 and that continue one another go to the client as one view, up to 1 MiB.
+The file is sealed against shrinking and growing (`F_SEAL_SHRINK`,
+`F_SEAL_GROW`) before the worker gets it: a worker that could shrink it would
+turn Hamster's next read of a chunk into `SIGBUS` and stop the whole server.
+A kernel without sealing leaves the ring unused.
 
 `hamster_stream_write()` does this by itself. On the benchmark host a 1 MiB
 stream in 16 pieces of 64 KiB went from 2,245 to 4,838 RPS against the bulk
