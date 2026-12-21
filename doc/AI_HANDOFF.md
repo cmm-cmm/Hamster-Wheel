@@ -35,7 +35,7 @@ Observed, not fixed:
   the full 4-thread `php_worker` run (`waited` 597.47 ms against a `>= 600 ms` bound equal to the
   PHP `usleep(600 ms)` cleanup) and passed 10/10 alone. A Windows sleep can end a few
   milliseconds early against Rust's `Instant`; the ordering proof is the `request == 1003`
-  assertion after it. Candidate fix: a small tolerance on the timing bound.
+  assertion after it. Follow-up: the bound is now 570 ms on Windows (600 ms elsewhere).
 - `laravel_fresh_benchmark_baseline_serves_controller_requests` returned 504 (execution timeout)
   on the first run straight after a reboot, then passed 3/3: a cold Laravel first request, as in
   the 2026-11-01 "cold Laravel 504" section.

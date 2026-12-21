@@ -1028,8 +1028,12 @@ async fn a_response_sent_before_cleanup_reaches_the_client_before_the_worker_is_
     // reads it only after CLEANUP_DONE.
     let state = server.request(&close_request("/state")).await;
     let waited = started.elapsed();
+    // A Windows sleep can end a few milliseconds before Rust's `Instant`
+    // says 600 ms have passed (597 ms was seen); the ordering itself is
+    // proved by `request == 1003` below.
+    let bound = if cfg!(windows) { 570 } else { 600 };
     assert!(
-        waited >= std::time::Duration::from_millis(600),
+        waited >= std::time::Duration::from_millis(bound),
         "a request reached the worker before its cleanup finished: {waited:?}"
     );
     // /early-mode 1, /early 1 + 1000 for its finished cleanup, /state 1.
