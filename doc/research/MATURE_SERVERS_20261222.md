@@ -137,6 +137,8 @@ còn system call nào của Hamster để cắt.
 2. **Đo ô stream 1 MiB với client ở máy khác** (hoặc ít nhất ở CPU riêng và
    network namespace riêng). Trên loopback, phần việc nhận của client bị tính
    vào server, nên ô này đo giới hạn của host hơn là của server.
+   Min không có máy thứ hai (22/12/2026): các đợt sau dùng chế độ chia CPU
+   `--pin` của `benchmarks/frankenphp_linux.py` làm cách đo gần nhất.
 3. **Laravel:** phần còn lại nằm trong kernel của Laravel (khoảng 465 µs cho
    `/login`) và `terminate` (khoảng 114 µs), như nhau trên mọi server. Một hướng
    có thể làm là tài liệu hướng dẫn người dùng bật `route:cache`, `config:cache`,
