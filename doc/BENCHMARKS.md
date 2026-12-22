@@ -5675,3 +5675,20 @@ in the 2026-12-15 ETW profile above).
   conditional or ranged GET, a file over 64 KiB, a location with
   precompressed sidecars and an explicit `static_io = "blocking_pool"` still
   take the old path and its old cost.
+
+## Note: Laravel memory against FrankenPHP (2026-12-22 rows)
+
+Checked against the raw rows of "Lessons from mature servers" above
+(`benchmarks/results/mature_after_laravel_20261222.jsonl`): in every Laravel
+cell Hamster's process tree takes more PSS than FrankenPHP's, so the smaller
+memory of the hello and static cells does not carry over to Laravel.
+
+| Cell | Hamster PSS MiB | FrankenPHP PSS MiB |
+|---|---:|---:|
+| /login W4 C1 | 163.8 | 135.1 |
+| /login W4 C16 | 172.3 | 143.2 |
+| welcome W4 C1 | 173.0 | 153.8 |
+| welcome W4 C16 | 188.8 | 178.8 |
+
+Hamster runs four separate PHP processes, each with its own Laravel
+application, where FrankenPHP's four threads share one process.
