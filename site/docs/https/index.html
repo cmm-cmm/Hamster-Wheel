@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTTPS, HTTP/2 and HTTP/3 | Hamster Wheel</title>
+<meta name="description" content="Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/https/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/https/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/https/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/https/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="HTTPS, HTTP/2 and HTTP/3 | Hamster Wheel">
+<meta property="og:description" content="Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/https/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HTTPS, HTTP/2 and HTTP/3">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "HTTPS, HTTP/2 and HTTP/3",
+   "description": "Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.",
+   "url": "https://hamsterwheel.konexforge.com/docs/https/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "HTTPS, HTTP/2 and HTTP/3",
+     "item": "https://hamsterwheel.konexforge.com/docs/https/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/https/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/https/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/" aria-current="page">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: HTTPS and HTTP/3</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/" aria-current="page">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>HTTPS, HTTP/2 and HTTP/3</h1>
+<p class="lead">Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.</p>
+<h2 id="enable">Turn on HTTPS<a class="anchor" href="#enable" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>You need a certificate file with the full chain and its private key, both in PEM format.</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:80"</span>
+
+<span class="s">[server.tls]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:443"</span>
+<span class="k">redirect_cleartext</span> = <span class="n">true</span>
+
+<span class="s">[[server.tls.certificates]]</span>
+<span class="k">cert</span> = <span class="v">"/etc/hamster-wheel/tls/fullchain.pem"</span>
+<span class="k">key</span> = <span class="v">"/etc/hamster-wheel/tls/privkey.pem"</span>
+<span class="k">names</span> = [<span class="v">"example.com"</span>, <span class="v">"www.example.com"</span>]
+<span class="k">default</span> = <span class="n">true</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"example.com"</span>
+<span class="k">aliases</span> = [<span class="v">"www.example.com"</span>]
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/www/public"</span></pre></div>
+<p>The names in <code>names</code> must be in the certificate, and each one you serve must also be a host <code>name</code> or alias. A certificate for <code>*.example.com</code> may be listed as <code>"*.example.com"</code>, but hosts are still written out one by one.</p>
+<p>The server refuses to start with an expired certificate or with a key that does not match, and says which file is wrong.</p>
+<h2 id="redirect">Send HTTP visitors to HTTPS<a class="anchor" href="#redirect" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>redirect_cleartext = true</code> answers every HTTP request with a permanent redirect to the same address over HTTPS. It uses the port in <code>[server.tls]</code>. Behind Docker or a router, keep that port the same outside.</p>
+<p>If a load balancer in front of the server handles HTTPS and forwards plain HTTP, leave this setting off and let the load balancer redirect. Otherwise every request is redirected forever.</p>
+<h2 id="lets-encrypt">Free certificates with Let's Encrypt<a class="anchor" href="#lets-encrypt" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Hamster Wheel does not request certificates itself. <a href="https://certbot.eff.org" target="_blank" rel="noopener">Certbot</a> does it well next to it. On Linux:</p>
+<p><strong>1. Start with HTTP only</strong>, serving your site on port 80. The domain must already point to this server.</p>
+<p><strong>2. Request the certificate.</strong> <code>-w</code> is your site's <code>root</code> folder:</p>
+<div class="cmd"><pre tabindex="0">sudo certbot certonly --webroot -w /srv/www/public -d example.com -d www.example.com</pre></div>
+<p><strong>3. Copy it for the service.</strong> Certbot's own folder is readable by root only. Save this as <code>/etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh</code>:</p>
+<div class="cmd"><div class="cmd-head">/etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh</div><pre tabindex="0"><span class="c">#!/bin/sh</span>
+set -e
+install -d -m 0750 -g hamster-wheel /etc/hamster-wheel/tls
+install -m 0640 -g hamster-wheel /etc/letsencrypt/live/example.com/fullchain.pem /etc/hamster-wheel/tls/fullchain.pem
+install -m 0640 -g hamster-wheel /etc/letsencrypt/live/example.com/privkey.pem /etc/hamster-wheel/tls/privkey.pem
+systemctl kill -s HUP --kill-whom=main hamster-wheel || true</pre></div>
+<div class="cmd"><pre tabindex="0">sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh
+sudo /etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh</pre></div>
+<p><strong>4. Add the HTTPS part</strong> shown above to <code>hamster.toml</code>, then restart: <code>sudo systemctl restart hamster-wheel</code>.</p>
+<p>Certbot renews by itself, and the script then copies the new files and loads them without closing connections. Renewal keeps working with <code>redirect_cleartext</code> on, because Let's Encrypt follows the redirect.</p>
+<h2 id="renew">Load a renewed certificate<a class="anchor" href="#renew" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Replace the files at the same paths, then:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">System</th><th scope="col">Command</th></tr></thead><tbody><tr><td>Linux service</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>Docker</td><td><code>docker kill -s HUP hamster-wheel</code></td></tr><tr><td>Windows</td><td><code>.\hamster-wheel.exe --config hamster.toml --control reload-certificates</code></td></tr></tbody></table></div>
+<p>If a new file is damaged, the old certificate stays in use and the log says why.</p>
+<h2 id="several">Several certificates<a class="anchor" href="#several" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Repeat the block for each one. The server picks by the name the browser asks for:</p>
+<div class="cmd"><pre tabindex="0"><span class="s">[[server.tls.certificates]]</span>
+<span class="k">cert</span> = <span class="v">"/etc/hamster-wheel/tls/shop.pem"</span>
+<span class="k">key</span> = <span class="v">"/etc/hamster-wheel/tls/shop.key"</span>
+<span class="k">names</span> = [<span class="v">"shop.example.com"</span>]
+
+<span class="s">[[server.tls.certificates]]</span>
+<span class="k">cert</span> = <span class="v">"/etc/hamster-wheel/tls/blog.pem"</span>
+<span class="k">key</span> = <span class="v">"/etc/hamster-wheel/tls/blog.key"</span>
+<span class="k">names</span> = [<span class="v">"blog.example.com"</span>]</pre></div>
+<h2 id="http3">HTTP/2 and HTTP/3<a class="anchor" href="#http3" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>HTTP/2 is on by default with HTTPS. HTTP/3 is off by default, because one of the libraries it depends on is still young. To turn it on:</p>
+<div class="cmd"><pre tabindex="0"><span class="s">[server.tls]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:443"</span>
+<span class="k">http3</span> = <span class="n">true</span></pre></div>
+<p>HTTP/3 uses UDP, so open <strong>UDP port 443</strong> in the firewall as well as TCP. Browsers learn about it from the first response and switch by themselves; if UDP is blocked, they stay on HTTP/2.</p>
+<h2 id="strict">Stricter settings<a class="anchor" href="#strict" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>min_version = "1.3"</code> refuses TLS 1.2, which cuts off some old devices. To accept only clients that hold a certificate from you, as for an internal API, use <code>[server.tls.client_auth]</code>. Both are described in <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/TLS_OPTIONS.md" target="_blank" rel="noopener">TLS options</a>.</p>
+<h2 id="test">Test it<a class="anchor" href="#test" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">curl -I https://example.com
+curl -I http://example.com</pre></div>
+<p>The first should answer <code>200</code>, the second <code>308</code> with a <code>Location</code> that starts with <code>https://</code>. A <code>421 Misdirected Request</code> means the name you asked for is not in the certificate's <code>names</code>.</p>
+<div class="pager"><a class="prev" href="/docs/static-files/"><small>Previous</small>Static files</a><a class="next" href="/docs/laravel-symfony/"><small>Next</small>Laravel and Symfony</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/https.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#enable">Turn on HTTPS</a></li><li><a href="#redirect">Send HTTP visitors to HTTPS</a></li><li><a href="#lets-encrypt">Free certificates with Let's Encrypt</a></li><li><a href="#renew">Load a renewed certificate</a></li><li><a href="#several">Several certificates</a></li><li><a href="#http3">HTTP/2 and HTTP/3</a></li><li><a href="#strict">Stricter settings</a></li><li><a href="#test">Test it</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

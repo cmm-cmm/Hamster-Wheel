@@ -139,7 +139,7 @@ X-Content-Type-Options = "nosniff"
 [[hosts.locations]]
 path = "/build"
 handler = "static"
-root = "C:/apps/my-laravel/public/build"
+root = "C:/apps/my-laravel/public"
 precompressed = ["br", "gzip"]
 
 [[hosts.locations]]

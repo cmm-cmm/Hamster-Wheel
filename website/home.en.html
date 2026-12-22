@@ -1,0 +1,295 @@
+title: Hamster Wheel: a web and PHP application server in one program
+description: A free, open-source web server for Windows, Linux and Docker. Runs Laravel, Symfony and classic PHP, serves files, handles HTTPS with HTTP/2 and HTTP/3, and works as a reverse proxy.
+---
+<main id="main">
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v{{VERSION}}" target="_blank" rel="noopener">Version {{VERSION}} is available</a>
+      <h1>One server for your website and your <em>PHP app</em></h1>
+      <p class="lead">Hamster Wheel keeps Laravel and Symfony loaded and ready, runs classic PHP, serves your files, handles HTTPS and passes requests to other services. One program, one configuration file.</p>
+      <div class="cta">
+        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb" data-linux-title="Download for Linux" data-linux-note="Version {{VERSION}} · Debian and Ubuntu · {{DEB_SIZE}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Download for Windows</b><small>Version {{VERSION}} · ZIP · {{ZIP_SIZE}}</small></span></a>
+        <a class="btn btn-ghost" href="docs:quick-start">Read the quick start</a>
+      </div>
+      <ul class="checks"><li>Free and open source (MIT)</li><li>Windows, Linux, Docker</li><li>No other software required</li></ul>
+    </div>
+    <figure class="term">
+      <figcaption class="term-bar"><span>Example: check the configuration, then ask the running server</span><img class="wheel-spin" src="/assets/logo-icon.svg" width="22" height="22" alt=""></figcaption>
+      <pre class="term-body" tabindex="0"><span class="p">&gt; </span>hamster-wheel --config hamster.toml --validate
+<span class="ok">configuration=ok</span>
+listener=http://0.0.0.0:80
+listener=https://0.0.0.0:443
+admin=http://127.0.0.1:9090
+
+<span class="p">&gt; </span>curl -I https://example.com
+<span class="ok">HTTP/2 200</span>
+content-type: text/html; charset=utf-8
+server: HamsterWheel/{{VERSION}}
+
+<span class="p">&gt; </span>curl http://127.0.0.1:9090/ready
+<span class="ok">ready</span></pre>
+    </figure>
+  </div>
+</section>
+
+<section class="sec" id="features">
+  <div class="wrap">
+    <div class="sec-head"><h2>What it does</h2><p>Each part works on its own, or together under one domain.</p></div>
+    <div class="grid-3">
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 3v4h-4"/></svg></div><h3>Keeps PHP applications loaded</h3><p>Laravel, Symfony and PSR-15 applications start once and then answer request after request. If one process crashes, only that one is replaced.</p><a href="docs:laravel-symfony">Laravel and Symfony →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6 3 12l5 6M16 6l5 6-5 6"/></svg></div><h3>Runs classic PHP</h3><p>WordPress, wikis and older applications run through PHP-FPM or <code>php-cgi</code>, without changes to their code.</p><a href="docs:php-fpm">Classic PHP →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Handles HTTPS</h3><p>HTTP/2 is on by default and HTTP/3 is one setting away. Renewed certificates load without closing connections.</p><a href="docs:https">HTTPS and HTTP/3 →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/></svg></div><h3>Serves files</h3><p>Compression, browser caching and partial downloads are built in. Links that lead out of your folder are refused.</p><a href="docs:static-files">Static files →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h10M10 6l6 6-6 6M20 4v16"/></svg></div><h3>Passes requests on</h3><p>Put it in front of Node, Go or Python services, with WebSocket, several servers and health checks.</p><a href="docs:reverse-proxy">Reverse proxy →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div><h3>Is easy to look after</h3><p>Check a configuration before using it, apply it without downtime, and see logs, health checks and metrics.</p><a href="docs:operations">Operations →</a></article>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="benchmarks">
+  <div class="wrap">
+    <div class="sec-head"><h2>How fast it is</h2><p>Requests per second against FrankenPHP 1.14.1, on the same Linux machine with 4 virtual CPUs. Longer bars are better.</p></div>
+    <div class="bench-grid">
+      <bench title="Small static file, 32 connections" hamster="122204" frankenphp="62747">
+      <bench title="PHP worker, minimal script, 32 connections" hamster="45677" frankenphp="24128">
+      <bench title="Classic PHP, JSON answer, 16 connections" hamster="36680" frankenphp="18433">
+      <bench title="Live events (SSE), 16 connections" hamster="22233" frankenphp="11554">
+      <bench title="Streamed 1 MB answer, 16 connections" hamster="5932" frankenphp="4464">
+      <bench title="Laravel 12 login page, 16 connections" hamster="3493" frankenphp="2946">
+    </div>
+    <div class="note-box"><span>Each number is the median of three runs on December 21, 2026. A real application spends most of its time in PHP and the database, so expect a gain closer to the Laravel result.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">All results and methods →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="download">
+  <div class="wrap" id="install">
+    <div class="sec-head"><h2>Download version {{VERSION}}</h2><p>Released {{RELEASE_DATE_EN}}. For 64-bit Intel and AMD processors.</p></div>
+    <div class="dl">
+      <div class="dl-card">
+        <div class="dl-actions">
+          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Windows</span><span class="dl-btn-sub">ZIP, nothing to install</span></span></span>
+            <span class="dl-size">{{ZIP_SIZE}}</span></a>
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Debian and Ubuntu</span><span class="dl-btn-sub">.deb package with a systemd service</span></span></span>
+            <span class="dl-size">{{DEB_SIZE}}</span></a>
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Other Linux</span><span class="dl-btn-sub">.tar.gz, runs from any folder</span></span></span>
+            <span class="dl-size">{{TGZ_SIZE}}</span></a>
+        </div>
+        <div class="dl-meta">
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/SHA256SUMS">SHA-256 checksums</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v{{VERSION}}" target="_blank" rel="noopener">Release notes</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">All releases</a>
+          <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+        </div>
+      </div>
+      <div class="dl-steps">
+        <div><h3>Then</h3><ol><li>Unpack or install it.</li><li>Start it and open <code>http://localhost:8080</code>.</li><li>Point <code>hamster.toml</code> at your own site.</li></ol></div>
+        <p class="dl-req">For PHP applications you also need PHP. Version 8.5.12 or later is recommended.</p>
+      </div>
+    </div>
+    <div class="tabs" role="tablist" data-tabs="install" aria-label="Download version {{VERSION}}">
+      <button role="tab" id="t-docker" aria-controls="install-docker" aria-selected="true" data-hash="install-docker" type="button">Docker</button>
+      <button role="tab" id="t-windows" aria-controls="install-windows" aria-selected="false" data-hash="install-windows" type="button">Windows</button>
+      <button role="tab" id="t-deb" aria-controls="install-deb" aria-selected="false" data-hash="install-deb" type="button">Debian, Ubuntu</button>
+      <button role="tab" id="t-tarball" aria-controls="install-tarball" aria-selected="false" data-hash="install-tarball" type="button">Other Linux</button>
+      <button role="tab" id="t-source" aria-controls="install-source" aria-selected="false" data-hash="install-source" type="button">Source code</button>
+    </div>
+    <div class="panel" role="tabpanel" id="install-docker" aria-labelledby="t-docker">
+      <h3 class="panel-title">Docker</h3>
+<code-block info="sh Docker">
+docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:{{VERSION}}
+</code-block>
+      <div class="panel-foot"><span>The image runs as a normal user, not root.</span><a href="docs:docker">Full guide →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-windows" aria-labelledby="t-windows">
+      <h3 class="panel-title">Windows</h3>
+<code-block info="powershell Windows">
+Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip -OutFile hamster-wheel.zip
+Expand-Archive hamster-wheel.zip -DestinationPath C:\
+cd C:\hamster-wheel-{{VERSION}}-windows-x86_64
+.\hamster-wheel.exe --config hamster.toml
+</code-block>
+      <div class="panel-foot"><span>Works on Windows 10, 11 and Server 2019 or later.</span><a href="docs:windows">Full guide →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-deb" aria-labelledby="t-deb">
+      <h3 class="panel-title">Debian, Ubuntu</h3>
+<code-block info="sh Debian, Ubuntu">
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb
+sudo dpkg -i hamster-wheel_{{VERSION}}-1_amd64.deb
+sudo systemctl enable --now hamster-wheel
+</code-block>
+      <div class="panel-foot"><span>Needs Debian 12, Ubuntu 22.04 or later.</span><a href="docs:linux">Full guide →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-tarball" aria-labelledby="t-tarball">
+      <h3 class="panel-title">Other Linux</h3>
+<code-block info="sh Other Linux">
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz
+tar xzf hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz
+cd hamster-wheel-{{VERSION}}-linux-x86_64
+./bin/hamster-wheel --config hamster.toml
+</code-block>
+      <div class="panel-foot"><span>Needs glibc 2.34 or later.</span><a href="docs:linux#tarball">Full guide →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-source" aria-labelledby="t-source">
+      <h3 class="panel-title">Source code</h3>
+<code-block info="sh Source code">
+git clone https://github.com/cmm-cmm/Hamster-Wheel.git
+cd Hamster-Wheel
+cargo build --release --locked
+./target/release/hamster-wheel
+</code-block>
+      <div class="panel-foot"><span>Needs a current stable Rust toolchain.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BUILDING.md" target="_blank" rel="noopener">BUILDING.md →</a></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="config">
+  <div class="wrap">
+    <div class="sec-head"><h2>One readable file</h2><p>Complete examples to start from. <code>--validate</code> finds mistakes before they reach your visitors.</p></div>
+    <div class="tabs" role="tablist" data-tabs="config" aria-label="One readable file">
+      <button role="tab" id="t-cfg-tls" aria-controls="p-cfg-tls" aria-selected="true" data-hash="cfg-tls" type="button">Website with HTTPS</button>
+      <button role="tab" id="t-cfg-laravel" aria-controls="p-cfg-laravel" aria-selected="false" data-hash="cfg-laravel" type="button">Laravel</button>
+      <button role="tab" id="t-cfg-fpm" aria-controls="p-cfg-fpm" aria-selected="false" data-hash="cfg-fpm" type="button">PHP-FPM</button>
+      <button role="tab" id="t-cfg-proxy" aria-controls="p-cfg-proxy" aria-selected="false" data-hash="cfg-proxy" type="button">Reverse proxy</button>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-tls" aria-labelledby="t-cfg-tls">
+      <h3 class="panel-title">Website with HTTPS</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:80"
+
+[server.tls]
+listen = "0.0.0.0:443"
+redirect_cleartext = true
+
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/tls/fullchain.pem"
+key = "/etc/hamster-wheel/tls/privkey.pem"
+names = ["example.com"]
+default = true
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+compress = ["zstd", "br", "gzip"]
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-laravel" aria-labelledby="t-cfg-laravel">
+      <h3 class="panel-title">Laravel</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/build"
+handler = "static"
+root = "/var/www/app/public"
+
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+
+[hosts.locations.php]
+executable = "/usr/bin/php"
+script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
+workers = 4
+request_timeout = 30
+startup_timeout = 30
+
+[hosts.locations.php.env]
+HAMSTER_LARAVEL_PATH = "/var/www/app"
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-fpm" aria-labelledby="t-cfg-fpm">
+      <h3 class="panel-title">PHP-FPM</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "/var/www/site"
+
+[hosts.locations.fastcgi]
+servers = ["unix:/run/php/php8.3-fpm.sock"]
+index = "index.php"
+concurrency = 5
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-proxy" aria-labelledby="t-cfg-proxy">
+      <h3 class="panel-title">Reverse proxy</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstreams = ["http://127.0.0.1:3001", "http://127.0.0.1:3002"]
+websocket = true
+</code-block>
+    </div>
+    <div class="panel-foot"><a href="docs:configuration">How the file is organized →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="qualification">
+  <div class="wrap">
+    <div class="sec-head"><h2>Ready for real use</h2></div>
+    <div class="grid-3">
+      <article class="card"><h3>Your setup keeps working</h3><p>Configuration, commands, metrics and log format stay compatible in every 1.x release.</p></article>
+      <article class="card"><h3>Tested under load</h3><p>Runs of 60 minutes and more, with reloads and failures in between. One of them served 207 million requests without a single failed one.</p></article>
+      <article class="card"><h3>Releases you can check</h3><p>Every download has a SHA-256 checksum and a GitHub attestation that shows which source code it was built from.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="docs">
+  <div class="wrap">
+    <div class="sec-head"><h2>Documentation</h2><p>Step-by-step guides, from the first page to a server in production.</p></div>
+    <div class="grid-3">
+      <a class="doc-card" href="docs:quick-start"><h3>Quick start</h3><p>A page on screen in a few minutes.</p></a>
+      <a class="doc-card" href="docs:windows"><h3>Windows</h3><p>Install, add PHP, run as a service.</p></a>
+      <a class="doc-card" href="docs:linux"><h3>Linux</h3><p>Packages, permissions and systemd.</p></a>
+      <a class="doc-card" href="docs:docker"><h3>Docker</h3><p>Compose, PHP-FPM and your own image.</p></a>
+      <a class="doc-card" href="docs:configuration"><h3>Configuration</h3><p>How the file works, with examples.</p></a>
+      <a class="doc-card" href="docs:troubleshooting"><h3>Troubleshooting</h3><p>Messages and status codes, and what to do.</p></a>
+    </div>
+    <div class="panel-foot"><a href="docs:index">All documentation →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="faq">
+  <div class="wrap">
+    <div class="sec-head"><h2>Questions</h2></div>
+    <div class="faq">
+      <details open><summary>Do I still need nginx or Apache?</summary><p>No. Hamster Wheel can face the internet directly: it handles HTTPS, static files and redirects itself. It also works behind a load balancer.</p></details>
+      <details><summary>Can it run WordPress?</summary><p>WordPress is a classic PHP application, so it belongs on the PHP-FPM setup. The project tests DokuWiki and FlatPress this way, but has not tested WordPress itself.</p></details>
+      <details><summary>Does it include PHP?</summary><p>No. You install PHP yourself, and only if you need it. It is tested with PHP 8.3 and 8.5. With PHP 8.5, use 8.5.12 or later because of security fixes in PHP.</p></details>
+      <details><summary>Does it get HTTPS certificates for me?</summary><p>Not by itself. Use Certbot with Let’s Encrypt, or a certificate you already have. The HTTPS guide shows a setup that renews automatically.</p></details>
+      <details><summary>Does it read .htaccess files?</summary><p>No. Pretty addresses work without them, but folders that .htaccess kept private must be listed in the configuration. The classic PHP guide shows how.</p></details>
+      <details><summary>How is it different from FrankenPHP?</summary><p>FrankenPHP builds PHP into the server. Hamster Wheel starts ordinary PHP processes, so you use the PHP from your system, and a crash in PHP does not take the server down.</p></details>
+      <details><summary>What is Hamster Server, then?</summary><p>A different product by KonexForge: a Windows desktop program with Apache and PHP for local development. Hamster Wheel is made for running sites and applications.</p></details>
+    </div>
+  </div>
+</section>
+</main>

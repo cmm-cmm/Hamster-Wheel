@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install on Linux | Hamster Wheel</title>
+<meta name="description" content="Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/linux/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/linux/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/linux/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/linux/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Install on Linux | Hamster Wheel">
+<meta property="og:description" content="Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/linux/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Install on Linux">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Install on Linux",
+   "description": "Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.",
+   "url": "https://hamsterwheel.konexforge.com/docs/linux/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Install on Linux",
+     "item": "https://hamsterwheel.konexforge.com/docs/linux/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/linux/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/linux/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/" aria-current="page">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Linux</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/" aria-current="page">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Install on Linux</h1>
+<p class="lead">Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.</p>
+<p>You need a 64-bit (x86-64) system with glibc 2.34 or later: Debian 12, Ubuntu 22.04, or anything newer. Alpine Linux uses musl and is not supported.</p>
+<h2 id="deb">Debian and Ubuntu<a class="anchor" href="#deb" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_1.0.0-1_amd64.deb.sha256
+sudo dpkg -i hamster-wheel_1.0.0-1_amd64.deb</pre></div>
+<p>The package does not start the server, so you can edit the configuration first. When you are ready:</p>
+<div class="cmd"><pre tabindex="0">sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+sudo systemctl enable --now hamster-wheel
+curl -i http://127.0.0.1:8080/</pre></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Path</th><th scope="col">What it is</th></tr></thead><tbody><tr><td><code>/etc/hamster-wheel/hamster.toml</code></td><td>Your configuration. Upgrades keep your changes</td></tr><tr><td><code>/usr/share/hamster-wheel/public/</code></td><td>The welcome page</td></tr><tr><td><code>/usr/share/hamster-wheel/php-worker/</code></td><td>Scripts that run Laravel, Symfony and PSR-15 applications</td></tr><tr><td><code>/var/log/hamster-wheel/</code></td><td>The place for log files</td></tr></tbody></table></div>
+<h2 id="tarball">Other distributions<a class="anchor" href="#tarball" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-1.0.0-linux-x86_64.tar.gz.sha256
+tar xzf hamster-wheel-1.0.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.0.0-linux-x86_64
+./bin/hamster-wheel --config hamster.toml</pre></div>
+<p>It runs from any folder, without root. To install it as a service, from that folder:</p>
+<div class="cmd"><pre tabindex="0">sudo useradd --system --no-create-home --shell /usr/sbin/nologin hamster-wheel
+sudo install -m 0755 bin/hamster-wheel /usr/bin/hamster-wheel
+sudo install -d /etc/hamster-wheel /usr/share/hamster-wheel
+sudo install -m 0640 -g hamster-wheel hamster.toml /etc/hamster-wheel/hamster.toml
+sudo cp -r php-worker public /usr/share/hamster-wheel/
+sudo cp systemd/hamster-wheel.service /etc/systemd/system/
+sudo systemctl daemon-reload</pre></div>
+<p>Edit <code>/etc/hamster-wheel/hamster.toml</code> before you start the service: set <code>root</code> to <code>/usr/share/hamster-wheel/public</code> or to your own site.</p>
+<h2 id="commands">Everyday commands<a class="anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">To</th><th scope="col">Run</th></tr></thead><tbody><tr><td>Start, stop, restart</td><td><code>sudo systemctl start hamster-wheel</code> (or <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Apply a changed configuration</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Load renewed certificates</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>See messages</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
+<p>A reload keeps connections open. If the new configuration has a mistake, the old one stays in use. <a href="/docs/operations/#reload">Operations</a> lists the changes that need a restart.</p>
+<h2 id="permissions">Give the service access to your site<a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The service runs as the user <code>hamster-wheel</code>, with most of the system read-only to it. This limits the damage if an application is broken into, and it affects your setup in three ways.</p>
+<p><strong>Your files must be readable</strong> by <code>hamster-wheel</code>. Put sites under <code>/var/www</code> or <code>/srv</code>. The service cannot see <code>/home</code> at all.</p>
+<p><strong>Folders your application writes to must be allowed.</strong> A Laravel application run by the worker pool writes to <code>storage</code> and <code>bootstrap/cache</code>. Make them writable by the user:</p>
+<div class="cmd"><pre tabindex="0">sudo chown -R hamster-wheel /var/www/app/storage /var/www/app/bootstrap/cache
+sudo systemctl edit hamster-wheel</pre></div>
+<p>In the editor that opens, add these lines, then save and restart the service:</p>
+<div class="cmd"><pre tabindex="0">[Service]
+ReadWritePaths=/var/www/app/storage /var/www/app/bootstrap/cache</pre></div>
+<p><strong>Log files</strong> go under <code>/var/log/hamster-wheel</code>, which is already writable.</p>
+<h2 id="upgrade">Upgrade or remove<a class="anchor" href="#upgrade" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>To upgrade, download the new <code>.deb</code> and install it with <code>dpkg -i</code> in the same way. It keeps your configuration and restarts the service if it was running. If the new version cannot read your configuration, the service does not start, and <code>journalctl -u hamster-wheel</code> says why.</p>
+<div class="cmd"><pre tabindex="0">sudo apt-get remove hamster-wheel   # keeps the configuration and logs
+sudo apt-get purge hamster-wheel    # removes them too</pre></div>
+<div class="pager"><a class="prev" href="/docs/windows/"><small>Previous</small>Windows</a><a class="next" href="/docs/docker/"><small>Next</small>Docker</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/linux.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#deb">Debian and Ubuntu</a></li><li><a href="#tarball">Other distributions</a></li><li><a href="#commands">Everyday commands</a></li><li><a href="#permissions">Give the service access to your site</a></li><li><a href="#upgrade">Upgrade or remove</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run with Docker | Hamster Wheel</title>
+<meta name="description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/docker/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/docker/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/docker/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/docker/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Run with Docker | Hamster Wheel">
+<meta property="og:description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/docker/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Run with Docker">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Run with Docker",
+   "description": "Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.",
+   "url": "https://hamsterwheel.konexforge.com/docs/docker/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Run with Docker",
+     "item": "https://hamsterwheel.konexforge.com/docs/docker/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/docker/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/docker/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Docker</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Run with Docker</h1>
+<p class="lead">Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.</p>
+<p>The image is <code>cmmcmm/hamster-wheel</code> on <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>, with a copy at <code>ghcr.io/cmm-cmm/hamster-wheel</code>. It is for <code>linux/amd64</code> and runs as a normal user (uid 10001), not root.</p>
+<h2 id="run">First run<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.0.0
+curl -i http://127.0.0.1:8080/</pre></div>
+<p>Always pass <code>--init</code>, or <code>init: true</code> in Compose, so stop and reload signals arrive and finished processes are cleaned up.</p>
+<h2 id="site">Your own site<a class="anchor" href="#site" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
+  hamster:
+    image: cmmcmm/hamster-wheel:1.0.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./public:/srv/www/public:ro</pre></div>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:8080"</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"localhost"</span>
+<span class="k">aliases</span> = [<span class="v">"127.0.0.1"</span>]
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/www/public"</span></pre></div>
+<p>Two things differ from running without Docker:</p>
+<ul><li>Listen on <code>0.0.0.0</code>. With <code>127.0.0.1</code>, the server is reachable only from inside its own container.</li><li>The files you mount must be readable by uid 10001.</li></ul>
+<h2 id="https">HTTPS<a class="anchor" href="#https" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Use the <strong>same port number inside and outside</strong> the container. The redirect to HTTPS and the HTTP/3 announcement name the port the server listens on, so <code>443:8443</code> would send browsers to port 8443, which is closed.</p>
+<div class="cmd"><pre tabindex="0">    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./public:/srv/www/public:ro
+      - ./certs:/etc/hamster-wheel/certs:ro</pre></div>
+<p>Then set <code>listen = "0.0.0.0:80"</code> and add the <code>[server.tls]</code> part from <a href="/docs/https/">HTTPS</a>. Docker Engine 20.10 and later lets a normal user listen on ports 80 and 443 inside a container. The <code>udp</code> line is needed only for HTTP/3.</p>
+<h2 id="php-fpm">Classic PHP with PHP-FPM<a class="anchor" href="#php-fpm" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>For WordPress and other traditional applications, run PHP-FPM in a second container:</p>
+<div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
+  hamster:
+    image: cmmcmm/hamster-wheel:1.0.0
+    init: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./app:/var/www/html:ro
+    depends_on:
+      - php-fpm
+    networks:
+      - backend
+
+  php-fpm:
+    image: php:8.5-fpm-bookworm
+    volumes:
+      - ./app:/var/www/html
+    networks:
+      backend:
+        ipv4_address: 172.28.0.10
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24</pre></div>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:8080"</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"localhost"</span>
+<span class="k">aliases</span> = [<span class="v">"127.0.0.1"</span>]
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"fastcgi"</span>
+<span class="k">root</span> = <span class="v">"/var/www/html"</span>
+
+<span class="s">[hosts.locations.fastcgi]</span>
+<span class="k">servers</span> = [<span class="v">"172.28.0.10:9000"</span>]
+<span class="k">concurrency</span> = <span class="n">5</span></pre></div>
+<ul><li><code>servers</code> takes a numeric address, not a service name such as <code>php-fpm</code>. That is why the PHP container has a fixed address.</li><li>Both containers must see the application at the same path, here <code>/var/www/html</code>.</li><li><code>concurrency</code> is how many requests PHP-FPM works on at once. The official PHP image allows 5 unless you change <code>pm.max_children</code>.</li></ul>
+<h2 id="laravel">Laravel in one image<a class="anchor" href="#laravel" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The Hamster Wheel image has no PHP, so copy the server into the official PHP image. The application needs <a href="/docs/laravel-symfony/#laravel">Laravel Octane</a>.</p>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">FROM cmmcmm/hamster-wheel:1.0.0 AS hamster
+
+FROM php:8.5-cli-bookworm
+COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
+COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
+RUN docker-php-ext-install pdo_mysql \
+ &amp;&amp; useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
+
+WORKDIR /var/www/app
+COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
+COPY hamster.toml /etc/hamster-wheel/hamster.toml
+
+USER hamster-wheel
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/hamster-wheel"]
+CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
+<p>Use the <code>hamster.toml</code> from <a href="/docs/laravel-symfony/#laravel">Laravel and Symfony</a>, with <code>executable = "/usr/local/bin/php"</code>. Copy the program and the <code>php-worker</code> folder from the same image version.</p>
+<h2 id="operate">Logs, reload and stop<a class="anchor" href="#operate" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">docker logs -f hamster-wheel
+
+<span class="c"># Check the edited configuration, then apply it</span>
+docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+docker kill -s USR1 hamster-wheel
+
+<span class="c"># Load renewed certificates</span>
+docker kill -s HUP hamster-wheel
+
+<span class="c"># Let requests finish, then stop</span>
+docker stop -t 30 hamster-wheel</pre></div>
+<div class="note"><p><strong>If a reload does not pick up your edit:</strong> some editors save by replacing the file, and a container keeps the old copy of a single mounted file. Restart the container, or mount the folder that holds <code>hamster.toml</code> instead of the file.</p></div>
+<div class="pager"><a class="prev" href="/docs/linux/"><small>Previous</small>Linux</a><a class="next" href="/docs/configuration/"><small>Next</small>Configuration</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/docker.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#run">First run</a></li><li><a href="#site">Your own site</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">Classic PHP with PHP-FPM</a></li><li><a href="#laravel">Laravel in one image</a></li><li><a href="#operate">Logs, reload and stop</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

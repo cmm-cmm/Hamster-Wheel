@@ -90,15 +90,17 @@ docker stop -t 30 hamster && docker rm hamster
 
 ### 4.1. Cấu hình `hamster.toml` cho container
 
+Listener TLS phải dùng **cùng một số cổng** bên trong và bên ngoài container: chuyển hướng HTTPS (308) và header `Alt-Svc` của HTTP/3 ghi đúng cổng server đang lắng nghe, nên `-p 443:8443` sẽ đưa trình duyệt tới cổng `8443` không được mở. Docker Engine 20.10 trở lên cho phép user không phải root bind cổng 80/443.
+
 Trong container, nên để `[server.log]` và `[server.access_log]` **không khai báo `path`** để log chảy trực tiếp ra `stdout`/`stderr` cho Docker logging driver / Kubernetes / Loki thu thập (nếu ghi ra file, mount volume thuộc quyền sở hữu `10001:10001`).
 
 ```toml
 [server]
-listen = "0.0.0.0:8080"
+listen = "0.0.0.0:80"
 max_connections = 2048
 
 [server.tls]
-listen = "0.0.0.0:8443"
+listen = "0.0.0.0:443"
 redirect_cleartext = true     # HTTP -> HTTPS (308); HTTP/2 bật mặc định
 min_version = "1.2"
 
@@ -150,14 +152,15 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      - "80:8080"
-      - "443:8443"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"      # chỉ cần khi bật server.tls.http3
     volumes:
       - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
       - ./public:/srv/public:ro
       - ./certs:/etc/hamster-wheel/tls:ro
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -180,8 +183,8 @@ FROM hamster-wheel:1.0.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 
-# Cài extension PHP ứng dụng cần (pcntl cho prefork = true)
-RUN docker-php-ext-install pcntl opcache pdo_mysql
+# Cài extension PHP ứng dụng cần (pcntl cho prefork = true; OPcache đã có sẵn trong PHP 8.5)
+RUN docker-php-ext-install pcntl pdo_mysql
 
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
@@ -216,7 +219,7 @@ aliases = ["localhost", "127.0.0.1"]
 [[hosts.locations]]
 path = "/build"
 handler = "static"
-root = "/var/www/app/public/build"
+root = "/var/www/app/public"
 
 [[hosts.locations]]
 path = "/"
@@ -252,11 +255,22 @@ services:
       - ./site:/var/www/site:ro
     depends_on:
       - php-fpm
+    networks:
+      - backend
 
   php-fpm:
     image: php:8.5-fpm-bookworm
     volumes:
       - ./site:/var/www/site:ro
+    networks:
+      backend:
+        ipv4_address: 172.28.0.10
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 ```
 
 Trong `hamster-fpm.toml`:
@@ -267,7 +281,7 @@ handler = "fastcgi"
 root = "/var/www/site"
 
 [hosts.locations.fastcgi]
-servers = ["php-fpm:9000"]    # Hoặc dùng chung volume Unix socket: ["unix:/run/php/fpm.sock"]
+servers = ["172.28.0.10:9000"]  # Chỉ nhận IP:port dạng số, không nhận tên service. Hoặc dùng chung volume Unix socket: ["unix:/run/php/fpm.sock"]
 concurrency = 8
 index = "index.php"
 ```

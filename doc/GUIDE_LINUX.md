@@ -134,7 +134,7 @@ Cài đặt PHP 8.5.12+ CLI (hoặc bản được distro hỗ trợ có `pcntl`
 [[hosts.locations]]
 path = "/build"
 handler = "static"
-root = "/var/www/app/public/build"
+root = "/var/www/app/public"
 precompressed = ["br", "gzip"]
 
 [[hosts.locations]]

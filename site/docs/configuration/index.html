@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuration | Hamster Wheel</title>
+<meta name="description" content="How hamster.toml is organized, how a request finds its handler, and the settings most sites need.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/configuration/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/configuration/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/configuration/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/configuration/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Configuration | Hamster Wheel">
+<meta property="og:description" content="How hamster.toml is organized, how a request finds its handler, and the settings most sites need.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/configuration/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Configuration">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Configuration",
+   "description": "How hamster.toml is organized, how a request finds its handler, and the settings most sites need.",
+   "url": "https://hamsterwheel.konexforge.com/docs/configuration/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Configuration",
+     "item": "https://hamsterwheel.konexforge.com/docs/configuration/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/configuration/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/configuration/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Configuration</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Configuration</h1>
+<p class="lead">How hamster.toml is organized, how a request finds its handler, and the settings most sites need.</p>
+<p>Everything is in one file, usually <code>hamster.toml</code>, in the <a href="https://toml.io" target="_blank" rel="noopener">TOML</a> format. Every setting has a default, so you write only what you need. This page explains the structure; <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml" target="_blank" rel="noopener">hamster.reference.toml</a> lists every setting with its default and limits.</p>
+<h2 id="structure">The three parts<a class="anchor" href="#structure" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="c"># 1. The server: where it listens</span>
+<span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:8080"</span>
+
+<span class="c"># 2. A host: which domain this is for</span>
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"example.com"</span>
+<span class="k">aliases</span> = [<span class="v">"www.example.com"</span>]
+
+<span class="c"># 3. Locations: what to do with each path of that domain</span>
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/api"</span>
+<span class="k">handler</span> = <span class="v">"proxy"</span>
+
+<span class="s">[hosts.locations.proxy]</span>
+<span class="k">upstream</span> = <span class="v">"http://127.0.0.1:3000"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/www/public"</span></pre></div>
+<ul><li>Double brackets, <code>[[hosts]]</code>, add an item to a list. Repeat them for more domains.</li><li>A <code>[[hosts.locations]]</code> belongs to the <code>[[hosts]]</code> above it, and <code>[hosts.locations.proxy]</code> to the location above it. The order matters.</li><li>Relative paths are looked up next to the configuration file.</li><li>An unknown or misspelled setting is an error, not ignored.</li></ul>
+<h2 id="hosts">Which host answers<a class="anchor" href="#hosts" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The domain in the browser's address bar must equal a <code>name</code> or an <code>alias</code>. Upper and lower case and the port do not matter. A request for any other name gets <code>404 Not Found</code>.</p>
+<p>There are no wildcards: write out each subdomain. To test by IP address, add that address to <code>aliases</code>.</p>
+<h2 id="locations">Which location answers<a class="anchor" href="#locations" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The longest matching <code>path</code> wins, whatever the order in the file. Matching goes by whole path parts: <code>/api</code> matches <code>/api</code> and <code>/api/users</code>, but not <code>/apix</code>. Regular expressions are not supported.</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col"><code>handler</code></th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>static</code></td><td>Serves files. See <a href="/docs/static-files/">static files</a></td></tr><tr><td><code>php_worker</code></td><td>Keeps a PHP application running. See <a href="/docs/laravel-symfony/">Laravel and Symfony</a></td></tr><tr><td><code>fastcgi</code></td><td>Runs PHP through PHP-FPM or <code>php-cgi</code>. See <a href="/docs/php-fpm/">classic PHP</a></td></tr><tr><td><code>proxy</code></td><td>Passes requests to another HTTP service. See <a href="/docs/reverse-proxy/">reverse proxy</a></td></tr><tr><td><code>redirect</code></td><td>Sends the browser to another address</td></tr><tr><td><code>not_found</code></td><td>Always answers <code>404</code>, to close off a path</td></tr></tbody></table></div>
+<h2 id="several-sites">Several sites on one server<a class="anchor" href="#several-sites" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"shop.example.com"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/shop/public"</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"blog.example.com"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/blog/public"</span></pre></div>
+<h2 id="redirects">Redirect an old address<a class="anchor" href="#redirects" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"old-example.com"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"redirect"</span>
+
+<span class="s">[hosts.locations.redirect]</span>
+<span class="k">to</span> = <span class="v">"https://example.com"</span>
+<span class="k">status</span> = <span class="n">301</span></pre></div>
+<p>The rest of the address is kept: <code>old-example.com/about?x=1</code> goes to <code>https://example.com/about?x=1</code>. Set <code>keep_path = false</code> to send everyone to the same page. To move visitors from HTTP to HTTPS, use <a href="/docs/https/#redirect"><code>redirect_cleartext</code></a> instead.</p>
+<h2 id="deny">Keep private files private<a class="anchor" href="#deny" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"example.com"</span>
+<span class="k">deny_paths</span> = [<span class="v">"/vendor"</span>, <span class="v">"/storage"</span>]
+<span class="k">deny_names</span> = [<span class="v">"composer.json"</span>, <span class="v">"composer.lock"</span>]</pre></div>
+<p><code>deny_paths</code> closes a path and everything below it, and <code>deny_names</code> closes a file name in any folder. Both answer <code>404</code> and apply before any location.</p>
+<p>Files and folders that start with a dot, such as <code>.env</code> and <code>.git</code>, are never served, except <code>/.well-known</code>. The source of a <code>.php</code> file is never sent.</p>
+<p>The best protection is to point <code>root</code> at a <code>public</code> folder that holds only public files.</p>
+<h2 id="headers">Add response headers<a class="anchor" href="#headers" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/srv/www/public"</span>
+
+<span class="s">[hosts.locations.headers]</span>
+<span class="k">Strict-Transport-Security</span> = <span class="v">"max-age=31536000"</span>
+<span class="k">X-Content-Type-Options</span> = <span class="v">"nosniff"</span>
+<span class="k">Cache-Control</span> = <span class="v">"public, max-age=3600"</span></pre></div>
+<p>They are set on every response from that location and replace the application's own value of the same header. Add <code>Strict-Transport-Security</code> only when HTTPS works for good: browsers remember it.</p>
+<h2 id="limits">Limits worth knowing<a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting in <code>[server]</code></th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td><code>max_connections</code></td><td>1024</td><td>Connections open at the same time</td></tr><tr><td><code>header_read_timeout</code></td><td>30 seconds</td><td>Time to receive the start of a request</td></tr><tr><td><code>body_read_timeout</code></td><td>30 seconds</td><td>Longest silence during an upload</td></tr><tr><td><code>write_progress_timeout</code></td><td>30 seconds</td><td>Longest time a client may accept no data</td></tr><tr><td><code>max_body_memory</code></td><td>64 MiB</td><td>Memory for request bodies on their way to PHP workers</td></tr></tbody></table></div>
+<h2 id="validate">Check and apply<a class="anchor" href="#validate" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">hamster-wheel --config hamster.toml --validate</pre></div>
+<p>This checks paths, certificates and every setting, and starts nothing. It cannot check that a port is free, that PHP starts, or that other services answer. Then <a href="/docs/operations/#reload">reload or restart</a> the server.</p>
+<div class="pager"><a class="prev" href="/docs/docker/"><small>Previous</small>Docker</a><a class="next" href="/docs/static-files/"><small>Next</small>Static files</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/configuration.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#structure">The three parts</a></li><li><a href="#hosts">Which host answers</a></li><li><a href="#locations">Which location answers</a></li><li><a href="#several-sites">Several sites on one server</a></li><li><a href="#redirects">Redirect an old address</a></li><li><a href="#deny">Keep private files private</a></li><li><a href="#headers">Add response headers</a></li><li><a href="#limits">Limits worth knowing</a></li><li><a href="#validate">Check and apply</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

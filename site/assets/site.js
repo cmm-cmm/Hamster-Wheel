@@ -1,5 +1,5 @@
 // Hamster Wheel website — progressive enhancement:
-// OS-aware install tabs, config tabs, architecture inspector, copy buttons,
+// OS-aware install tabs, config tabs, copy buttons,
 // hash-preserving EN/VI switching, and optional light/dark theme override.
 (function () {
   "use strict";
@@ -27,7 +27,7 @@
     });
   }
 
-  // Generic accessible tab controller (used for Install, Config, and Architecture)
+  // Generic accessible tab controller (used for Install and Config)
   function initTabs(container, defaultHash, syncUrlHash) {
     if (!container) return null;
     var tabs = Array.prototype.slice.call(container.querySelectorAll("[role=tab]"));
@@ -81,18 +81,13 @@
 
   var heroDl = document.getElementById("heroDownloadBtn");
   if (heroDl && isLinux) {
-    var isVi = document.documentElement.lang === "vi";
-    heroDl.href = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb";
-    var span = heroDl.querySelector("span");
-    if (span) {
-      span.innerHTML = (isVi ? "Tải cho Linux (.deb)" : "Download for Linux (.deb)") +
-        "<small>v0.9.1 · Debian/Ubuntu x64 · 3.4 MB</small>";
-    }
+    heroDl.href = heroDl.dataset.linuxHref;
+    heroDl.querySelector("b").textContent = heroDl.dataset.linuxTitle;
+    heroDl.querySelector("small").textContent = heroDl.dataset.linuxNote;
   }
 
   var installCtrl = initTabs(document.querySelector("[data-tabs='install']"), defaultInstall, true);
   initTabs(document.querySelector("[data-tabs='config']"), "cfg-tls", false);
-  initTabs(document.querySelector("[data-tabs='arch']"), "arch-edge", false);
 
   // Links pointing directly to an install tab (#install-windows, #install-docker, ...)
   if (installCtrl) {
@@ -100,6 +95,13 @@
       var link = event.target.closest && event.target.closest("a[href^='#install-']");
       var tab = link && installCtrl.byHash(link.getAttribute("href").slice(1));
       if (tab) installCtrl.select(tab, false);
+    });
+    // Same page, new address (typed, or Back and Forward): show that tab, then go to it
+    window.addEventListener("hashchange", function () {
+      var tab = installCtrl.byHash(location.hash.slice(1));
+      if (!tab) return;
+      installCtrl.select(tab, false);
+      document.getElementById(location.hash.slice(1)).scrollIntoView();
     });
   }
 
@@ -116,9 +118,9 @@
     });
   });
 
-  // One-click Copy buttons on every .cmd block (strips prompt .p and comment .c spans)
+  // One-click Copy buttons on every .cmd block that is not sample output
   var labels = document.documentElement.lang === "vi" ? ["Chép", "Đã chép"] : ["Copy", "Copied"];
-  Array.prototype.forEach.call(document.querySelectorAll(".cmd"), function (box) {
+  Array.prototype.forEach.call(document.querySelectorAll(".cmd:not(.cmd-out)"), function (box) {
     var pre = box.querySelector("pre");
     if (!pre || !navigator.clipboard) return;
     var button = document.createElement("button");
@@ -127,14 +129,7 @@
     button.textContent = labels[0];
     button.setAttribute("aria-label", labels[0]);
     button.addEventListener("click", function () {
-      var clone = pre.cloneNode(true);
-      Array.prototype.forEach.call(clone.querySelectorAll(".p, .c"), function (node) { node.remove(); });
-      var text = clone.textContent
-        .split("\n")
-        .map(function (line) { return line.replace(/\s+$/, ""); })
-        .filter(function (line) { return line.length; })
-        .join("\n");
-      navigator.clipboard.writeText(text).then(function () {
+      navigator.clipboard.writeText(pre.textContent).then(function () {
         button.textContent = labels[1];
         button.setAttribute("data-done", "");
         setTimeout(function () {

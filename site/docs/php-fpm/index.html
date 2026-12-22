@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHP-FPM and classic PHP | Hamster Wheel</title>
+<meta name="description" content="Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/php-fpm/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/php-fpm/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/php-fpm/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/php-fpm/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="PHP-FPM and classic PHP | Hamster Wheel">
+<meta property="og:description" content="Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/php-fpm/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PHP-FPM and classic PHP">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "PHP-FPM and classic PHP",
+   "description": "Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.",
+   "url": "https://hamsterwheel.konexforge.com/docs/php-fpm/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "PHP-FPM and classic PHP",
+     "item": "https://hamsterwheel.konexforge.com/docs/php-fpm/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/php-fpm/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/php-fpm/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Classic PHP (PHP-FPM)</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>PHP-FPM and classic PHP</h1>
+<p class="lead">Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.</p>
+<p>Use the <code>fastcgi</code> handler for applications written for Apache or nginx with PHP-FPM. PHP runs exactly as they expect, with <code>$_POST</code>, <code>header()</code>, sessions and file uploads. You start PHP yourself, and Hamster Wheel passes requests to it.</p>
+<p>DokuWiki and FlatPress are part of the project's tests. WordPress uses PHP in the same way but has not been tested by the project.</p>
+<h2 id="linux">Linux with PHP-FPM<a class="anchor" href="#linux" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">sudo apt-get install php-fpm php-mysql
+ls /run/php/</pre></div>
+<p>The second command shows the socket's name, such as <code>php8.3-fpm.sock</code>. Use it here:</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:8080"</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"example.com"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"fastcgi"</span>
+<span class="k">root</span> = <span class="v">"/var/www/site"</span>
+
+<span class="s">[hosts.locations.fastcgi]</span>
+<span class="k">servers</span> = [<span class="v">"unix:/run/php/php8.3-fpm.sock"</span>]
+<span class="k">index</span> = <span class="v">"index.php"</span>
+<span class="k">concurrency</span> = <span class="n">5</span></pre></div>
+<p>Allow the server to use the socket by adding it to the group that owns it, then restart:</p>
+<div class="cmd"><pre tabindex="0">sudo usermod -aG www-data hamster-wheel
+sudo systemctl restart hamster-wheel</pre></div>
+<p>Set <code>concurrency</code> to the same number as <code>pm.max_children</code> in PHP-FPM's pool file, which is 5 on a new Debian or Ubuntu installation. Its default here is 1, which handles one request at a time.</p>
+<h2 id="windows">Windows with php-cgi<a class="anchor" href="#windows" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>php-cgi.exe</code> answers one request at a time, so start several, each on its own port:</p>
+<div class="cmd"><pre tabindex="0">$env:PHP_FCGI_MAX_REQUESTS = '0'
+Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9001'
+Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9002'</pre></div>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"fastcgi"</span>
+<span class="k">root</span> = <span class="v">"C:/sites/wiki"</span>
+
+<span class="s">[hosts.locations.fastcgi]</span>
+<span class="k">servers</span> = [<span class="v">"127.0.0.1:9001"</span>, <span class="v">"127.0.0.1:9002"</span>]
+<span class="k">concurrency</span> = <span class="n">1</span></pre></div>
+<p>Hamster Wheel does not start these processes or restart them if they stop. For a real site, run them as a service too.</p>
+<h2 id="routing">Which file runs<a class="anchor" href="#routing" aria-hidden="true" tabindex="-1">#</a></h2>
+<ol><li>A path that names a <code>.php</code> file runs that file.</li><li>Another existing file, such as an image, is sent as it is.</li><li>A folder runs its <code>index.php</code>, or sends its <code>index.html</code>.</li><li>Everything else runs the main <code>index.php</code>, so "pretty" addresses work without extra rules.</li></ol>
+<h2 id="htaccess">Moving from Apache: .htaccess<a class="anchor" href="#htaccess" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>.htaccess</code> files are not read. Most applications use them for two things:</p>
+<ul><li><strong>Pretty addresses.</strong> Already covered by rule 4 above.</li><li><strong>Hiding private folders.</strong> You must write these yourself, or the files in them can be downloaded.</li></ul>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"wiki.example.com"</span>
+<span class="k">deny_paths</span> = [<span class="v">"/data"</span>, <span class="v">"/conf"</span>, <span class="v">"/inc"</span>, <span class="v">"/bin"</span>, <span class="v">"/vendor"</span>]</pre></div>
+<p>This is the list for DokuWiki. For another application, look for <code>.htaccess</code> files with <code>Deny from all</code> or <code>Require all denied</code>, and list their folders. Afterwards, open one of those files in a browser: it should answer <code>404</code>.</p>
+<p>Folders that visitors upload to should never run PHP. A <code>static</code> location never runs or sends <code>.php</code> files, so give such a folder one. For WordPress:</p>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/wp-content/uploads"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/var/www/site"</span></pre></div>
+<h2 id="limits">Uploads and slow pages<a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li>Upload size is limited by PHP: raise <code>upload_max_filesize</code> and <code>post_max_size</code> in <code>php.ini</code>.</li><li><code>response_timeout</code> in <code>[hosts.locations.fastcgi]</code> is how long PHP may stay silent. The default is 60 seconds.</li><li>For PHP on another machine, use its numeric address, such as <code>10.0.0.5:9000</code>. Names are not accepted. Both machines must have the application at the same path.</li></ul>
+<div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/reverse-proxy/"><small>Next</small>Reverse proxy</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-fpm.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#linux">Linux with PHP-FPM</a></li><li><a href="#windows">Windows with php-cgi</a></li><li><a href="#routing">Which file runs</a></li><li><a href="#htaccess">Moving from Apache: .htaccess</a></li><li><a href="#limits">Uploads and slow pages</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

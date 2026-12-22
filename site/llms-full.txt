@@ -1,89 +1,1476 @@
-# Hamster Wheel — Complete Reference for AI Assistants
+# Hamster Wheel
 
-> Single-binary Rust HTTP/1.1 & HTTP/2 web and PHP application server by KonexForge.
-> Website: https://hamsterwheel.konexforge.com/ (Vietnamese: https://hamsterwheel.konexforge.com/vi/)
-> Repository: https://github.com/cmm-cmm/Hamster-Wheel
-> Docker Hub: https://hub.docker.com/r/cmmcmm/hamster-wheel
-> Version: 0.9.1 (2026-12-14) · License: MIT
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.0.0 (2026-12-21), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
 
-## 1. Overview & Philosophy
+Key facts:
 
-Hamster Wheel (`hamster-wheel`) follows five engineering principles: **Fast. Simple. Adaptive. Observable. Measured.**
-Configuration is parsed, validated, and compiled once into an immutable `RuntimeConfig` shared across worker tasks—zero runtime config parsing and zero global locks on the request hot path.
+- Configuration is one TOML file. `hamster-wheel --config hamster.toml --validate` checks it without starting anything.
+- Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
+- TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
+- A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
+- Hosts are matched exactly, without wildcards; an unknown Host gets 404. Locations are longest-prefix, without regular expressions.
+- Laravel needs `composer require laravel/octane:^2` and `HAMSTER_LARAVEL_PATH`. Worker request bodies are at most 6 MiB (default 1 MiB).
+- FastCGI `servers` takes a numeric `IP:port` or `unix:/path`, not a host name. `.htaccess` is not read.
+- PHP is not bundled. Tested with PHP 8.3 and 8.5; with PHP 8.5 use 8.5.12 or later, Non Thread Safe on Windows.
+- Separate admin listener with `/health`, `/ready` and `/metrics` (Prometheus); JSON access log; request IDs.
+- Compatibility: configuration schema, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
+- Measured against FrankenPHP 1.14.1 on one 4-vCPU Linux host, 2026-12-21, medians of three runs, requests per second: 22-byte static file at 32 connections 122,204 to 62,747 (1.95x); PHP worker hello, 4 workers, 32 connections 45,677 to 24,128 (1.89x); Server-Sent Events 22,233 to 11,554 (1.92x); 1 MiB stream 5,932 to 4,464 (1.33x); Laravel 12 `/login`, PHP 8.5 on both sides, 3,493 to 2,946 (1.19x).
 
-## 2. Installation (v0.9.1)
+## Documentation
 
-### Docker Hub (linux/amd64, non-root uid 10001)
-```sh
-docker pull cmmcmm/hamster-wheel:0.9.1
-docker run --rm cmmcmm/hamster-wheel:0.9.1 --config /etc/hamster-wheel/hamster.toml --validate
-docker run -d --init --name hamster-wheel -p 8080:8080 -p 127.0.0.1:9090:9090 cmmcmm/hamster-wheel:0.9.1
-```
-Mirror: `ghcr.io/cmm-cmm/hamster-wheel:0.9.1` (and `:latest`).
+- [Hamster Wheel documentation](https://hamsterwheel.konexforge.com/docs/): How to install Hamster Wheel, put a website or PHP application on it, and keep it running.
+- [Quick start](https://hamsterwheel.konexforge.com/docs/quick-start/): Get a page on screen in a few minutes, then replace it with your own site.
+- [Install on Windows](https://hamsterwheel.konexforge.com/docs/windows/): Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.
+- [Install on Linux](https://hamsterwheel.konexforge.com/docs/linux/): Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.
+- [Run with Docker](https://hamsterwheel.konexforge.com/docs/docker/): Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+- [Configuration](https://hamsterwheel.konexforge.com/docs/configuration/): How hamster.toml is organized, how a request finds its handler, and the settings most sites need.
+- [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
+- [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
+- [Laravel, Symfony and PSR-15](https://hamsterwheel.konexforge.com/docs/laravel-symfony/): Keep your PHP application loaded between requests, so each one skips the startup work.
+- [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/): Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
+- [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/): Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
+- [Operations](https://hamsterwheel.konexforge.com/docs/operations/): Reload, stop, logs, health checks and metrics for a server in use.
+- [Troubleshooting](https://hamsterwheel.konexforge.com/docs/troubleshooting/): Find the message or status code you see, and what to do about it.
+- [Vietnamese documentation](https://hamsterwheel.konexforge.com/vi/docs/): the same pages in Vietnamese
+- [Every configuration key](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml): defaults and limits
+- [Everything above in one file](https://hamsterwheel.konexforge.com/llms-full.txt)
 
-### Windows x86_64 (self-contained `+crt-static` ZIP)
-No Visual C++ Redistributable required:
+## Download
+
+- [Release 1.0.0](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0)
+- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-windows-x86_64.zip)
+- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb)
+- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz)
+- [Docker Hub: cmmcmm/hamster-wheel:1.0.0](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+
+## Source
+
+- [GitHub repository](https://github.com/cmm-cmm/Hamster-Wheel)
+- [Changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md)
+- [Benchmarks](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md)
+
+---
+
+# Hamster Wheel documentation
+
+How to install Hamster Wheel, put a website or PHP application on it, and keep it running.
+
+Hamster Wheel is a web server for Windows and Linux. One program serves your files, runs your PHP application, handles HTTPS and passes requests to other services. You describe your site in one text file, `hamster.toml`.
+
+New to it? Start with the [quick start](https://hamsterwheel.konexforge.com/docs/quick-start/): it takes a few minutes and needs no configuration.
+
+## What do you want to run?
+
+| You have | Use | Guide |
+| --- | --- | --- |
+| HTML, CSS, images, a built front end | `static` | [Static files](https://hamsterwheel.konexforge.com/docs/static-files/) |
+| A Laravel, Symfony or PSR-15 application | `php_worker` | [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/) |
+| WordPress, a wiki or other traditional PHP | `fastcgi` | [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/) |
+| A Node, Go, Python or other HTTP service | `proxy` | [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/) |
+
+One server can do all of these at once, each under its own domain or path. [Configuration](https://hamsterwheel.konexforge.com/docs/configuration/) explains how they fit together.
+
+## Where do you want to run it?
+
+- [Windows](https://hamsterwheel.konexforge.com/docs/windows/): a ZIP file, with nothing else to install.
+- [Linux](https://hamsterwheel.konexforge.com/docs/linux/): a `.deb` package for Debian and Ubuntu, or a `.tar.gz` for other distributions.
+- [Docker](https://hamsterwheel.konexforge.com/docs/docker/): a ready-made image on Docker Hub.
+
+All builds are for 64-bit Intel and AMD processors (x86-64).
+
+## Good to know before you start
+
+- **PHP is not included.** You need it only for PHP applications. Hamster Wheel is tested with PHP 8.3 and 8.5. If you use PHP 8.5, install 8.5.12 or later, which fixes security problems in PHP itself.
+- **Certificates are not issued automatically.** Bring your own, or get free ones from Let's Encrypt with Certbot. See [HTTPS](https://hamsterwheel.konexforge.com/docs/https/#lets-encrypt).
+- **`.htaccess` files are not read.** Rules from Apache have to be written in `hamster.toml`. See [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/#htaccess).
+
+## Get help
+
+- Something is not working: look in [troubleshooting](https://hamsterwheel.konexforge.com/docs/troubleshooting/) first.
+- Every setting, with its default and limits: [hamster.reference.toml](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml).
+- You found a bug or need a feature: [open an issue on GitHub](https://github.com/cmm-cmm/Hamster-Wheel/issues).
+- You found a security problem: report it privately, as described in [SECURITY.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md).
+
+---
+
+# Quick start
+
+Get a page on screen in a few minutes, then replace it with your own site.
+
+## 1. Start the server
+
+Pick one. Each serves a welcome page on port 8080.
+
+### Windows
+
+In PowerShell:
+
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip" -OutFile "hamster-wheel.zip"
-Expand-Archive .\hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-0.9.1-windows-x86_64
-.\hamster-wheel.exe --config .\hamster.toml --validate
-.\hamster-wheel.exe --config .\hamster.toml
+Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-windows-x86_64.zip -OutFile hamster-wheel.zip
+Expand-Archive hamster-wheel.zip -DestinationPath C:\
+cd C:\hamster-wheel-1.0.0-windows-x86_64
+.\hamster-wheel.exe --config hamster.toml
 ```
 
-### Debian 12+ / Ubuntu 22.04+ (`.deb`, `libc6 >= 2.34`)
-```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb
-sudo dpkg -i hamster-wheel_0.9.1-1_amd64.deb
-sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
-sudo systemctl enable --now hamster-wheel
-```
+### Linux
 
-### Generic Linux x86_64 (`.tar.gz`, `libc6 >= 2.34`)
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz
-tar -xzf hamster-wheel-0.9.1-linux-x86_64.tar.gz
-cd hamster-wheel-0.9.1-linux-x86_64
-./bin/hamster-wheel --config hamster.toml --validate
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.0.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.0.0-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml
 ```
 
-### Build from Source (Rust Edition 2024)
+### Docker
+
 ```sh
-git clone https://github.com/cmm-cmm/Hamster-Wheel.git
-cd Hamster-Wheel
-cargo build --release --locked
+docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.0.0
 ```
 
-## 3. Core Capabilities
+Now open <http://localhost:8080>. To stop the server, press `Ctrl+C`.
 
-1. **TLS 1.2/1.3 & HTTP/2**: `tokio-rustls` + `aws-lc-rs`, HTTP/2 enabled by default (`server.tls.http2 = true`), SNI, mTLS client certs, OCSP stapling, cleartext-to-HTTPS redirect, transactional certificate reload.
-2. **Static Files & Compression**: opened-handle filesystem containment on Windows and Linux, `ETag`/`Last-Modified`/`304`, single-range `206`, precompressed `.br`/`.zst`/`.gz` sidecars, runtime `zstd`/`br`/`gzip`.
-3. **Persistent PHP Worker Pools**: framed binary stdio protocol, direct spawning of trusted PHP 8.5.12+ NTS executables (never via shell or `PATH`), slot isolation, automatic crash/request-limit/TTL replacement, streamed responses, optional Linux `prefork`, Laravel Octane / Symfony / PSR-15 adapters.
-4. **FastCGI v1**: TCP (`php-cgi`) and Unix domain sockets (PHP-FPM) with `FCGI_KEEP_CONN` reuse and root-contained script resolution.
-5. **Reverse Proxy & WebSockets**: streaming bodies, upstream keep-alive pooling, multi-upstream connect failover, active health checks, bounded `proxy.websocket_max_connections` (default `256` per location, returns `503` when full).
-6. **Operations & Observability**: `--validate`, zero-downtime transactional reloads (`SIGUSR1`/`SIGHUP` on Unix, `--control` named pipe on Windows), JSON access/lifecycle log + leveled server log with built-in rotation, `X-Request-Id`, separate admin listener (`/health`, `/ready`, `/metrics`).
+## 2. Serve your own files
 
-## 4. Measured Benchmarks (Release Builds, Linux 4 vCPU, Same Host)
+Make a folder with an `index.html` in it, for example `my-site/public/index.html`. Next to `public`, create `my-site/hamster.toml`:
 
-Compared interleaved against FrankenPHP 1.14.1 with shared TLS certificate (see `doc/BENCHMARKS.md` and `doc/FRANKENPHP_LINUX_COMPARISON.md`):
-- HTTPS Static (22 B), HTTP/2 (`4 conn × 8 streams`): Hamster Wheel **77,453 RPS** (`p99 0.92 ms`) vs FrankenPHP 24,944 RPS (`p99 4.59 ms`) — **3.1× faster**.
-- HTTPS Static (22 B), HTTP/1.1 (`C32`): Hamster Wheel **91,936 RPS** vs FrankenPHP 62,086 RPS — **1.48× faster**.
-- Persistent PHP Worker (`hello`, 4 workers, HTTP/2 `4 × 8`): Hamster Wheel **38,392 RPS** vs FrankenPHP 19,889 RPS — **1.93× faster**.
-- HTTP Static with `ETag` + `Accept-Ranges` (`C32`): Hamster Wheel **120,019 RPS** (`p99 0.90 ms`) vs FrankenPHP 63,586 RPS (`p99 4.72 ms`) — **1.89× faster**.
-- Real Laravel 12 app: throughput within ±10% parity while Hamster Wheel uses 9–18% less CPU per request and isolates each PHP worker in its own OS process.
+```toml my-site/hamster.toml
+[server]
+listen = "127.0.0.1:8080"
 
-## 5. Security & Soak Verification
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
 
-- **Soak testing**: Three 60-minute Linux soaks (207M, 61M, 59.6M requests, 0 failed) and a 43-minute Windows full-stack soak (45.08M requests, 14 upstream kills, 8 live reloads, 0 non-proxy errors, flat Private Bytes and handle counts).
-- **Fuzzing**: Six `cargo-fuzz` targets (HTTP/1, FastCGI, redirects, path containment, worker protocol) run 20 minutes each with zero open server findings.
-- **Supply chain**: `cargo audit --deny warnings` clean (138 crates), `THIRD_PARTY_LICENSES.md` verified against `Cargo.lock` (86 crates), `SHA256SUMS` + GitHub Build Provenance Attestations on releases.
-- **PHP runtime note**: Hamster Wheel does not bundle PHP. Operators supplying PHP 8.5 should run **PHP 8.5.12 or later** (`8.5.12-1+` on Windows) to address upstream PHP Core advisories.
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "public"
+```
 
-## 6. Frequently Asked Questions
+This says: listen on port 8080 of this computer, answer requests for `localhost`, and serve everything from the `public` folder. A relative folder such as `public` is looked up next to `hamster.toml`.
 
-- **Does Hamster Wheel require Nginx, Apache, or Caddy in front of it?** No. As of v0.9.1, Hamster Wheel is edge-capable with TLS 1.2/1.3, default HTTP/2, SNI, mTLS, OCSP stapling, and live certificate reload.
-- **Does it require Visual C++ Redistributable on Windows?** No. The official Windows x86_64 release ZIP is statically linked with `+crt-static`.
-- **How do I reload configuration without dropping requests?** Validate first with `hamster-wheel --config <path> --validate`, then send `SIGUSR1` on Linux/Docker (`SIGHUP` for TLS certs) or use `--control <pipe> reload` on Windows.
-- **Can it run classic PHP apps without Laravel Octane?** Yes, via FastCGI v1 (`handler = "fastcgi"`) talking to PHP-FPM (Unix socket or TCP) or `php-cgi`.
-- **What license is Hamster Wheel under?** MIT License, maintained by KonexForge (`contact@konexforge.com`).
+## 3. Check the file, then run
+
+```sh
+hamster-wheel --config my-site/hamster.toml --validate
+hamster-wheel --config my-site/hamster.toml
+```
+
+Write the path to the program if it is not installed system-wide: `.\hamster-wheel.exe` on Windows, `./bin/hamster-wheel` from the Linux archive.
+
+`--validate` reads the file and starts nothing. When all is well, the first line is:
+
+```text
+configuration=ok
+```
+
+When something is wrong, it names the exact place. Here the `root` folder does not exist:
+
+```text
+hamster-wheel: failed to compile configuration: hosts[0] ("localhost").locations[0].root /srv/my-site/nope cannot be canonicalized: No such file or directory (os error 2)
+```
+
+`hosts[0]` is the first host and `locations[0]` its first location; counting starts at zero.
+
+> **Tip:** run `--validate` after every change. It is safe while the server is running.
+
+## 4. Let others reach it
+
+`127.0.0.1` accepts connections from this computer only. To accept them from the network, listen on every address and add the name people will type:
+
+```toml
+[server]
+listen = "0.0.0.0:80"
+
+[[hosts]]
+name = "example.com"
+aliases = ["www.example.com"]
+```
+
+A request for a name that is not listed gets `404 Not Found`. This is the most common surprise in a first setup.
+
+## Next steps
+
+- Install it properly, so it starts with the machine: [Windows](https://hamsterwheel.konexforge.com/docs/windows/), [Linux](https://hamsterwheel.konexforge.com/docs/linux/) or [Docker](https://hamsterwheel.konexforge.com/docs/docker/).
+- Turn on [HTTPS](https://hamsterwheel.konexforge.com/docs/https/).
+- Run a [Laravel or Symfony application](https://hamsterwheel.konexforge.com/docs/laravel-symfony/) or [classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/).
+
+---
+
+# Install on Windows
+
+Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.
+
+## Download and unpack
+
+You need 64-bit Windows. There is no installer, and no Visual C++ runtime to add.
+
+```powershell
+$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0"
+Invoke-WebRequest "$url/hamster-wheel-1.0.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.0.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+
+# Should print True
+(Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
+
+Expand-Archive hamster-wheel.zip -DestinationPath C:\
+Rename-Item C:\hamster-wheel-1.0.0-windows-x86_64 C:\hamster
+```
+
+The rest of this page assumes `C:\hamster`. It holds:
+
+| Item | What it is |
+| --- | --- |
+| `hamster-wheel.exe` | The server |
+| `hamster.toml` | A starter configuration |
+| `public\` | The welcome page |
+| `php-worker\` | Scripts that run Laravel, Symfony and PSR-15 applications |
+| `winsw\` | Files for running as a Windows service |
+
+## Run it
+
+```powershell
+cd C:\hamster
+.\hamster-wheel.exe --config hamster.toml --validate
+.\hamster-wheel.exe --config hamster.toml
+```
+
+Open <http://localhost:8080>. Press `Ctrl+C` to stop: requests in progress finish first.
+
+In `hamster.toml`, write Windows paths with forward slashes: `root = "C:/sites/shop/public"`. A single backslash has a special meaning in this format.
+
+## Add PHP
+
+You need this only for PHP applications.
+
+1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.12 or later. Do not use the Thread Safe build.
+2. Unpack it, for example to `C:\php\8.5`.
+3. Copy `php.ini-production` to `php.ini` and turn on the extensions your application needs.
+4. Check it: `C:\php\8.5\php.exe -v` should print the version and `NTS`.
+
+Then follow [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/), or [classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/#windows) for WordPress and similar applications.
+
+## Control a running server
+
+Give the server a control name, and you can manage it from another window:
+
+```toml hamster.toml
+[server.control]
+name = "main"
+```
+
+```powershell
+.\hamster-wheel.exe --config hamster.toml --control status
+.\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-certificates
+.\hamster-wheel.exe --config hamster.toml --control stop
+```
+
+Run these from the same Windows account as the server. Another account, even an administrator, gets `Access is denied`. [Operations](https://hamsterwheel.konexforge.com/docs/operations/) explains what a reload can change.
+
+## Start with Windows
+
+The `winsw` folder has a template for running Hamster Wheel as a Windows service with [WinSW](https://github.com/winsw/winsw) 2.11.0. The template takes care of stopping cleanly, so PHP requests are not cut off.
+
+It needs a small helper built on your machine, a separate low-privilege account and a few permissions. Follow the steps in the [Windows operations guide](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/WINDOWS_OPERATIONS.md), section "WinSW deployment". Keep `[server.control]` in your configuration: the service uses it to stop the server.
+
+## Protect your files and ports
+
+- Open only ports 80 and 443 in Windows Firewall. Keep the admin port, 9090, closed to the network.
+- Let only the service account and administrators read `hamster.toml` and your private key:
+
+```powershell
+icacls C:\hamster\hamster.toml /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "NT AUTHORITY\LocalService:(R)"
+icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "NT AUTHORITY\LocalService:(R)"
+```
+
+Replace `NT AUTHORITY\LocalService` with the account that runs the server.
+
+## Upgrade
+
+1. Unpack the new version into another folder, such as `C:\hamster-new`.
+2. Check your configuration with the new program: `C:\hamster-new\hamster-wheel.exe --config C:\hamster\hamster.toml --validate`.
+3. Stop the server.
+4. Keep copies of the old `hamster-wheel.exe` and `php-worker`, then replace both with the new ones. They must come from the same version.
+5. Start the server.
+
+To go back, stop the server and restore the two copies.
+
+---
+
+# Install on Linux
+
+Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.
+
+You need a 64-bit (x86-64) system with glibc 2.34 or later: Debian 12, Ubuntu 22.04, or anything newer. Alpine Linux uses musl and is not supported.
+
+## Debian and Ubuntu
+
+```sh
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_1.0.0-1_amd64.deb.sha256
+sudo dpkg -i hamster-wheel_1.0.0-1_amd64.deb
+```
+
+The package does not start the server, so you can edit the configuration first. When you are ready:
+
+```sh
+sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+sudo systemctl enable --now hamster-wheel
+curl -i http://127.0.0.1:8080/
+```
+
+| Path | What it is |
+| --- | --- |
+| `/etc/hamster-wheel/hamster.toml` | Your configuration. Upgrades keep your changes |
+| `/usr/share/hamster-wheel/public/` | The welcome page |
+| `/usr/share/hamster-wheel/php-worker/` | Scripts that run Laravel, Symfony and PSR-15 applications |
+| `/var/log/hamster-wheel/` | The place for log files |
+
+## Other distributions
+
+```sh
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-1.0.0-linux-x86_64.tar.gz.sha256
+tar xzf hamster-wheel-1.0.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.0.0-linux-x86_64
+./bin/hamster-wheel --config hamster.toml
+```
+
+It runs from any folder, without root. To install it as a service, from that folder:
+
+```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin hamster-wheel
+sudo install -m 0755 bin/hamster-wheel /usr/bin/hamster-wheel
+sudo install -d /etc/hamster-wheel /usr/share/hamster-wheel
+sudo install -m 0640 -g hamster-wheel hamster.toml /etc/hamster-wheel/hamster.toml
+sudo cp -r php-worker public /usr/share/hamster-wheel/
+sudo cp systemd/hamster-wheel.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Edit `/etc/hamster-wheel/hamster.toml` before you start the service: set `root` to `/usr/share/hamster-wheel/public` or to your own site.
+
+## Everyday commands
+
+| To | Run |
+| --- | --- |
+| Start, stop, restart | `sudo systemctl start hamster-wheel` (or `stop`, `restart`) |
+| Apply a changed configuration | `sudo systemctl reload hamster-wheel` |
+| Load renewed certificates | `sudo systemctl kill -s HUP --kill-whom=main hamster-wheel` |
+| See messages | `journalctl -u hamster-wheel -f` |
+
+A reload keeps connections open. If the new configuration has a mistake, the old one stays in use. [Operations](https://hamsterwheel.konexforge.com/docs/operations/#reload) lists the changes that need a restart.
+
+## Give the service access to your site
+
+The service runs as the user `hamster-wheel`, with most of the system read-only to it. This limits the damage if an application is broken into, and it affects your setup in three ways.
+
+**Your files must be readable** by `hamster-wheel`. Put sites under `/var/www` or `/srv`. The service cannot see `/home` at all.
+
+**Folders your application writes to must be allowed.** A Laravel application run by the worker pool writes to `storage` and `bootstrap/cache`. Make them writable by the user:
+
+```sh
+sudo chown -R hamster-wheel /var/www/app/storage /var/www/app/bootstrap/cache
+sudo systemctl edit hamster-wheel
+```
+
+In the editor that opens, add these lines, then save and restart the service:
+
+```ini
+[Service]
+ReadWritePaths=/var/www/app/storage /var/www/app/bootstrap/cache
+```
+
+**Log files** go under `/var/log/hamster-wheel`, which is already writable.
+
+## Upgrade or remove
+
+To upgrade, download the new `.deb` and install it with `dpkg -i` in the same way. It keeps your configuration and restarts the service if it was running. If the new version cannot read your configuration, the service does not start, and `journalctl -u hamster-wheel` says why.
+
+```sh
+sudo apt-get remove hamster-wheel   # keeps the configuration and logs
+sudo apt-get purge hamster-wheel    # removes them too
+```
+
+---
+
+# Run with Docker
+
+Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+
+The image is `cmmcmm/hamster-wheel` on [Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel), with a copy at `ghcr.io/cmm-cmm/hamster-wheel`. It is for `linux/amd64` and runs as a normal user (uid 10001), not root.
+
+## First run
+
+```sh
+docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.0.0
+curl -i http://127.0.0.1:8080/
+```
+
+Always pass `--init`, or `init: true` in Compose, so stop and reload signals arrive and finished processes are cleaned up.
+
+## Your own site
+
+```yaml compose.yaml
+services:
+  hamster:
+    image: cmmcmm/hamster-wheel:1.0.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./public:/srv/www/public:ro
+```
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+```
+
+Two things differ from running without Docker:
+
+- Listen on `0.0.0.0`. With `127.0.0.1`, the server is reachable only from inside its own container.
+- The files you mount must be readable by uid 10001.
+
+## HTTPS
+
+Use the **same port number inside and outside** the container. The redirect to HTTPS and the HTTP/3 announcement name the port the server listens on, so `443:8443` would send browsers to port 8443, which is closed.
+
+```yaml
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./public:/srv/www/public:ro
+      - ./certs:/etc/hamster-wheel/certs:ro
+```
+
+Then set `listen = "0.0.0.0:80"` and add the `[server.tls]` part from [HTTPS](https://hamsterwheel.konexforge.com/docs/https/). Docker Engine 20.10 and later lets a normal user listen on ports 80 and 443 inside a container. The `udp` line is needed only for HTTP/3.
+
+## Classic PHP with PHP-FPM
+
+For WordPress and other traditional applications, run PHP-FPM in a second container:
+
+```yaml compose.yaml
+services:
+  hamster:
+    image: cmmcmm/hamster-wheel:1.0.0
+    init: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
+      - ./app:/var/www/html:ro
+    depends_on:
+      - php-fpm
+    networks:
+      - backend
+
+  php-fpm:
+    image: php:8.5-fpm-bookworm
+    volumes:
+      - ./app:/var/www/html
+    networks:
+      backend:
+        ipv4_address: 172.28.0.10
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+```
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "/var/www/html"
+
+[hosts.locations.fastcgi]
+servers = ["172.28.0.10:9000"]
+concurrency = 5
+```
+
+- `servers` takes a numeric address, not a service name such as `php-fpm`. That is why the PHP container has a fixed address.
+- Both containers must see the application at the same path, here `/var/www/html`.
+- `concurrency` is how many requests PHP-FPM works on at once. The official PHP image allows 5 unless you change `pm.max_children`.
+
+## Laravel in one image
+
+The Hamster Wheel image has no PHP, so copy the server into the official PHP image. The application needs [Laravel Octane](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel).
+
+```dockerfile Dockerfile
+FROM cmmcmm/hamster-wheel:1.0.0 AS hamster
+
+FROM php:8.5-cli-bookworm
+COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
+COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
+RUN docker-php-ext-install pdo_mysql \
+ && useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
+
+WORKDIR /var/www/app
+COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
+COPY hamster.toml /etc/hamster-wheel/hamster.toml
+
+USER hamster-wheel
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/hamster-wheel"]
+CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
+```
+
+Use the `hamster.toml` from [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version.
+
+## Logs, reload and stop
+
+```sh
+docker logs -f hamster-wheel
+
+# Check the edited configuration, then apply it
+docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+docker kill -s USR1 hamster-wheel
+
+# Load renewed certificates
+docker kill -s HUP hamster-wheel
+
+# Let requests finish, then stop
+docker stop -t 30 hamster-wheel
+```
+
+> **If a reload does not pick up your edit:** some editors save by replacing the file, and a container keeps the old copy of a single mounted file. Restart the container, or mount the folder that holds `hamster.toml` instead of the file.
+
+---
+
+# Configuration
+
+How hamster.toml is organized, how a request finds its handler, and the settings most sites need.
+
+Everything is in one file, usually `hamster.toml`, in the [TOML](https://toml.io) format. Every setting has a default, so you write only what you need. This page explains the structure; [hamster.reference.toml](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml) lists every setting with its default and limits.
+
+## The three parts
+
+```toml hamster.toml
+# 1. The server: where it listens
+[server]
+listen = "0.0.0.0:8080"
+
+# 2. A host: which domain this is for
+[[hosts]]
+name = "example.com"
+aliases = ["www.example.com"]
+
+# 3. Locations: what to do with each path of that domain
+[[hosts.locations]]
+path = "/api"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3000"
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+```
+
+- Double brackets, `[[hosts]]`, add an item to a list. Repeat them for more domains.
+- A `[[hosts.locations]]` belongs to the `[[hosts]]` above it, and `[hosts.locations.proxy]` to the location above it. The order matters.
+- Relative paths are looked up next to the configuration file.
+- An unknown or misspelled setting is an error, not ignored.
+
+## Which host answers
+
+The domain in the browser's address bar must equal a `name` or an `alias`. Upper and lower case and the port do not matter. A request for any other name gets `404 Not Found`.
+
+There are no wildcards: write out each subdomain. To test by IP address, add that address to `aliases`.
+
+## Which location answers
+
+The longest matching `path` wins, whatever the order in the file. Matching goes by whole path parts: `/api` matches `/api` and `/api/users`, but not `/apix`. Regular expressions are not supported.
+
+| `handler` | What it does |
+| --- | --- |
+| `static` | Serves files. See [static files](https://hamsterwheel.konexforge.com/docs/static-files/) |
+| `php_worker` | Keeps a PHP application running. See [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/) |
+| `fastcgi` | Runs PHP through PHP-FPM or `php-cgi`. See [classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/) |
+| `proxy` | Passes requests to another HTTP service. See [reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/) |
+| `redirect` | Sends the browser to another address |
+| `not_found` | Always answers `404`, to close off a path |
+
+## Several sites on one server
+
+```toml
+[[hosts]]
+name = "shop.example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/shop/public"
+
+[[hosts]]
+name = "blog.example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/blog/public"
+```
+
+## Redirect an old address
+
+```toml
+[[hosts]]
+name = "old-example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "redirect"
+
+[hosts.locations.redirect]
+to = "https://example.com"
+status = 301
+```
+
+The rest of the address is kept: `old-example.com/about?x=1` goes to `https://example.com/about?x=1`. Set `keep_path = false` to send everyone to the same page. To move visitors from HTTP to HTTPS, use [`redirect_cleartext`](https://hamsterwheel.konexforge.com/docs/https/#redirect) instead.
+
+## Keep private files private
+
+```toml
+[[hosts]]
+name = "example.com"
+deny_paths = ["/vendor", "/storage"]
+deny_names = ["composer.json", "composer.lock"]
+```
+
+`deny_paths` closes a path and everything below it, and `deny_names` closes a file name in any folder. Both answer `404` and apply before any location.
+
+Files and folders that start with a dot, such as `.env` and `.git`, are never served, except `/.well-known`. The source of a `.php` file is never sent.
+
+The best protection is to point `root` at a `public` folder that holds only public files.
+
+## Add response headers
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+
+[hosts.locations.headers]
+Strict-Transport-Security = "max-age=31536000"
+X-Content-Type-Options = "nosniff"
+Cache-Control = "public, max-age=3600"
+```
+
+They are set on every response from that location and replace the application's own value of the same header. Add `Strict-Transport-Security` only when HTTPS works for good: browsers remember it.
+
+## Limits worth knowing
+
+| Setting in `[server]` | Default | Meaning |
+| --- | --- | --- |
+| `max_connections` | 1024 | Connections open at the same time |
+| `header_read_timeout` | 30 seconds | Time to receive the start of a request |
+| `body_read_timeout` | 30 seconds | Longest silence during an upload |
+| `write_progress_timeout` | 30 seconds | Longest time a client may accept no data |
+| `max_body_memory` | 64 MiB | Memory for request bodies on their way to PHP workers |
+
+## Check and apply
+
+```sh
+hamster-wheel --config hamster.toml --validate
+```
+
+This checks paths, certificates and every setting, and starts nothing. It cannot check that a port is free, that PHP starts, or that other services answer. Then [reload or restart](https://hamsterwheel.konexforge.com/docs/operations/#reload) the server.
+
+---
+
+# Static files
+
+Serve a website or a built front end, with compression and caching.
+
+## A basic site
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+```
+
+A folder is answered with its `index.html`. There are no folder listings. Browser caching (`ETag`, `304`) and partial downloads work without any setting.
+
+## How a URL becomes a file
+
+The **whole** URL path is added to `root`, including the location's own `path`:
+
+| `path` | `root` | Request | File |
+| --- | --- | --- | --- |
+| `/` | `/srv/www/public` | `/img/a.png` | `/srv/www/public/img/a.png` |
+| `/build` | `/srv/app/public` | `/build/app.js` | `/srv/app/public/build/app.js` |
+| `/favicon.ico` | `/srv/app/public` | `/favicon.ico` | `/srv/app/public/favicon.ico` |
+
+> **Common mistake:** `path = "/build"` with `root = "/srv/app/public/build"` looks for `public/build/build/app.js` and answers `404`. Leave the last part out of `root`.
+
+`root` must be a folder. A link inside it that leads outside is refused, so nobody can reach other files through it.
+
+## Compression
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+precompressed = ["br", "zstd", "gzip"]
+compress = ["zstd", "br", "gzip"]
+```
+
+- `compress` compresses text such as HTML, CSS, JavaScript, JSON and SVG while sending it. It also works for PHP and proxy locations.
+- `precompressed` uses files you compressed beforehand: `app.js.br`, `app.js.zst` or `app.js.gz` next to `app.js`. This costs no processor time per request.
+
+The browser says which formats it accepts, and the first match in your list is used. Images, video and archives are already compressed and are left alone.
+
+## Caching in the browser
+
+Build tools such as Vite put a fingerprint in file names, so those files can be cached for a year. Give them their own location:
+
+```toml
+[[hosts.locations]]
+path = "/assets"
+handler = "static"
+root = "/srv/www/public"
+
+[hosts.locations.headers]
+Cache-Control = "public, max-age=31536000, immutable"
+```
+
+Do not do this for `index.html`: visitors would keep the old page after an update.
+
+## Single-page applications
+
+React, Vue and similar applications often handle addresses such as `/profile/42` in the browser. Hamster Wheel has no setting that answers unknown paths with `index.html`: opening such an address directly gives `404`. You can:
+
+- use hash routing, with addresses such as `/#/profile/42`;
+- generate a page for each address, as static site generators do;
+- serve the front end from your application, for example a Laravel route that returns the page.
+
+---
+
+# HTTPS, HTTP/2 and HTTP/3
+
+Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
+
+## Turn on HTTPS
+
+You need a certificate file with the full chain and its private key, both in PEM format.
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:80"
+
+[server.tls]
+listen = "0.0.0.0:443"
+redirect_cleartext = true
+
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/tls/fullchain.pem"
+key = "/etc/hamster-wheel/tls/privkey.pem"
+names = ["example.com", "www.example.com"]
+default = true
+
+[[hosts]]
+name = "example.com"
+aliases = ["www.example.com"]
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+```
+
+The names in `names` must be in the certificate, and each one you serve must also be a host `name` or alias. A certificate for `*.example.com` may be listed as `"*.example.com"`, but hosts are still written out one by one.
+
+The server refuses to start with an expired certificate or with a key that does not match, and says which file is wrong.
+
+## Send HTTP visitors to HTTPS
+
+`redirect_cleartext = true` answers every HTTP request with a permanent redirect to the same address over HTTPS. It uses the port in `[server.tls]`. Behind Docker or a router, keep that port the same outside.
+
+If a load balancer in front of the server handles HTTPS and forwards plain HTTP, leave this setting off and let the load balancer redirect. Otherwise every request is redirected forever.
+
+## Free certificates with Let's Encrypt
+
+Hamster Wheel does not request certificates itself. [Certbot](https://certbot.eff.org) does it well next to it. On Linux:
+
+**1. Start with HTTP only**, serving your site on port 80. The domain must already point to this server.
+
+**2. Request the certificate.** `-w` is your site's `root` folder:
+
+```sh
+sudo certbot certonly --webroot -w /srv/www/public -d example.com -d www.example.com
+```
+
+**3. Copy it for the service.** Certbot's own folder is readable by root only. Save this as `/etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh`:
+
+```sh /etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh
+#!/bin/sh
+set -e
+install -d -m 0750 -g hamster-wheel /etc/hamster-wheel/tls
+install -m 0640 -g hamster-wheel /etc/letsencrypt/live/example.com/fullchain.pem /etc/hamster-wheel/tls/fullchain.pem
+install -m 0640 -g hamster-wheel /etc/letsencrypt/live/example.com/privkey.pem /etc/hamster-wheel/tls/privkey.pem
+systemctl kill -s HUP --kill-whom=main hamster-wheel || true
+```
+
+```sh
+sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh
+sudo /etc/letsencrypt/renewal-hooks/deploy/hamster-wheel.sh
+```
+
+**4. Add the HTTPS part** shown above to `hamster.toml`, then restart: `sudo systemctl restart hamster-wheel`.
+
+Certbot renews by itself, and the script then copies the new files and loads them without closing connections. Renewal keeps working with `redirect_cleartext` on, because Let's Encrypt follows the redirect.
+
+## Load a renewed certificate
+
+Replace the files at the same paths, then:
+
+| System | Command |
+| --- | --- |
+| Linux service | `sudo systemctl kill -s HUP --kill-whom=main hamster-wheel` |
+| Docker | `docker kill -s HUP hamster-wheel` |
+| Windows | `.\hamster-wheel.exe --config hamster.toml --control reload-certificates` |
+
+If a new file is damaged, the old certificate stays in use and the log says why.
+
+## Several certificates
+
+Repeat the block for each one. The server picks by the name the browser asks for:
+
+```toml
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/tls/shop.pem"
+key = "/etc/hamster-wheel/tls/shop.key"
+names = ["shop.example.com"]
+
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/tls/blog.pem"
+key = "/etc/hamster-wheel/tls/blog.key"
+names = ["blog.example.com"]
+```
+
+## HTTP/2 and HTTP/3
+
+HTTP/2 is on by default with HTTPS. HTTP/3 is off by default, because one of the libraries it depends on is still young. To turn it on:
+
+```toml
+[server.tls]
+listen = "0.0.0.0:443"
+http3 = true
+```
+
+HTTP/3 uses UDP, so open **UDP port 443** in the firewall as well as TCP. Browsers learn about it from the first response and switch by themselves; if UDP is blocked, they stay on HTTP/2.
+
+## Stricter settings
+
+`min_version = "1.3"` refuses TLS 1.2, which cuts off some old devices. To accept only clients that hold a certificate from you, as for an internal API, use `[server.tls.client_auth]`. Both are described in [TLS options](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/TLS_OPTIONS.md).
+
+## Test it
+
+```sh
+curl -I https://example.com
+curl -I http://example.com
+```
+
+The first should answer `200`, the second `308` with a `Location` that starts with `https://`. A `421 Misdirected Request` means the name you asked for is not in the certificate's `names`.
+
+---
+
+# Laravel, Symfony and PSR-15
+
+Keep your PHP application loaded between requests, so each one skips the startup work.
+
+## How it works
+
+Traditional PHP loads the whole framework again for every request. With `php_worker`, Hamster Wheel starts a few PHP processes, called workers. Each loads your application once, then answers one request after another.
+
+Because the application stays loaded, code must not keep data from one visitor in static variables or singletons. For applications that call `header()` or read `$_POST` directly, such as WordPress, use [PHP-FPM](https://hamsterwheel.konexforge.com/docs/php-fpm/) instead.
+
+## Laravel
+
+Install [Laravel Octane](https://laravel.com/docs/octane) 2 in your application. Hamster Wheel uses its code for keeping requests apart; you do not need to choose or start an Octane server.
+
+```sh
+cd /var/www/app
+composer require laravel/octane:^2
+php artisan optimize
+```
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+# Built CSS and JavaScript, served without PHP
+[[hosts.locations]]
+path = "/build"
+handler = "static"
+root = "/var/www/app/public"
+
+[[hosts.locations]]
+path = "/favicon.ico"
+handler = "static"
+root = "/var/www/app/public"
+
+# Everything else goes to Laravel
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+compress = ["zstd", "br", "gzip"]
+
+[hosts.locations.php]
+executable = "/usr/bin/php"
+script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
+workers = 4
+request_timeout = 30
+startup_timeout = 30
+max_requests = 10000
+
+[hosts.locations.php.env]
+HAMSTER_LARAVEL_PATH = "/var/www/app"
+```
+
+On Windows, use `executable = "C:/php/8.5/php.exe"`, `script = "C:/hamster/php-worker/laravel_worker.php"` and your own application paths.
+
+**Files in `public`.** Requests under `/` go to Laravel, which does not send files. Give each public folder or file its own `static` location, as for `/build` above. Note that `root` is `public`, not `public/build`.
+
+**Uploaded files.** `php artisan storage:link` makes a link that leads out of `public`, and the server refuses to follow it. Store public files in a real folder instead: in `config/filesystems.php`, set the `public` disk's `root` to `public_path('storage')`, then add a `static` location for `/storage`.
+
+**Writing files.** The user that runs the server must be able to write to `storage` and `bootstrap/cache`. On Linux see [permissions](https://hamsterwheel.konexforge.com/docs/linux/#permissions).
+
+## Symfony
+
+Prepare the application for production first. The cache must be ready before the workers start.
+
+```sh
+composer install --no-dev --optimize-autoloader
+APP_ENV=prod php bin/console cache:warmup
+```
+
+```toml
+[[hosts.locations]]
+path = "/assets"
+handler = "static"
+root = "/var/www/app/public"
+
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+
+[hosts.locations.php]
+executable = "/usr/bin/php"
+script = "/usr/share/hamster-wheel/php-worker/symfony_worker.php"
+workers = 4
+request_timeout = 30
+startup_timeout = 30
+
+[hosts.locations.php.env]
+HAMSTER_SYMFONY_PATH = "/var/www/app"
+APP_ENV = "prod"
+```
+
+If your kernel class is not `App\Kernel`, name it in `HAMSTER_SYMFONY_KERNEL`.
+
+## Slim and other PSR-15 applications
+
+Use `psr15_worker.php` and set `HAMSTER_PSR15_ENTRY` to a small PHP file that builds your application and returns it without running it:
+
+```php worker-entry.php
+<?php
+require __DIR__ . '/vendor/autoload.php';
+
+$app = Slim\Factory\AppFactory::create();
+(require __DIR__ . '/app/routes.php')($app);
+
+return [
+    'handler' => $app,
+    'request_factory' => new Slim\Psr7\Factory\ServerRequestFactory(),
+    'stream_factory' => new Slim\Psr7\Factory\StreamFactory(),
+    'uploaded_file_factory' => new Slim\Psr7\Factory\UploadedFileFactory(),
+];
+```
+
+## How many workers
+
+One worker handles one request at a time. Start with one per processor core. If your application mostly waits for a database or another service, try more. Each worker holds its own copy of the application in memory, often 100 MB or more for Laravel.
+
+When all are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`.
+
+## Useful settings
+
+These go in `[hosts.locations.php]`:
+
+| Setting | Default | Use it to |
+| --- | --- | --- |
+| `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
+| `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
+| `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |
+| `max_worker_memory` | never | Replace a worker that uses more than this many bytes |
+| `max_request_body` | 1 MiB | Accept larger requests, up to 6 MiB |
+| `prefork` | off | Linux only: share memory between workers. Needs PHP's `pcntl` extension |
+
+A worker is replaced only between requests. If one crashes, a new one takes its place and the others keep working.
+
+## Uploads larger than 6 MB
+
+A request to a PHP worker can be at most 6 MiB. For larger files, upload straight to object storage such as S3, or handle that one path with [PHP-FPM](https://hamsterwheel.konexforge.com/docs/php-fpm/), which has no such limit.
+
+## Live updates and large downloads
+
+Streamed responses work as usual: `response()->stream()` and `response()->eventStream()` in Laravel, `StreamedResponse` in Symfony. Each stream keeps one worker busy until it ends. A stream that sends nothing for `request_timeout` seconds is cut, so send a comment line now and then.
+
+To send large files without tying up a worker, set the folder they are in:
+
+```toml
+sendfile_root = "/var/www/app/storage/app"
+```
+
+Then call `Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTypeHeader()` once, for example in a service provider's `boot` method. `response()->download()` then hands the file to the server.
+
+## After you deploy new code
+
+Workers keep the code they loaded, so restart the server after each deployment:
+
+```sh
+php artisan optimize
+sudo systemctl restart hamster-wheel
+```
+
+A configuration reload does not restart workers. On a single server a restart means a short pause while workers start.
+
+## See PHP errors
+
+Your framework's own log works as always. Anything PHP writes to its error output appears in the [server log](https://hamsterwheel.konexforge.com/docs/operations/#logs). Do not `echo` for debugging: with workers it does not reach the page.
+
+---
+
+# PHP-FPM and classic PHP
+
+Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
+
+Use the `fastcgi` handler for applications written for Apache or nginx with PHP-FPM. PHP runs exactly as they expect, with `$_POST`, `header()`, sessions and file uploads. You start PHP yourself, and Hamster Wheel passes requests to it.
+
+DokuWiki and FlatPress are part of the project's tests. WordPress uses PHP in the same way but has not been tested by the project.
+
+## Linux with PHP-FPM
+
+```sh
+sudo apt-get install php-fpm php-mysql
+ls /run/php/
+```
+
+The second command shows the socket's name, such as `php8.3-fpm.sock`. Use it here:
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "/var/www/site"
+
+[hosts.locations.fastcgi]
+servers = ["unix:/run/php/php8.3-fpm.sock"]
+index = "index.php"
+concurrency = 5
+```
+
+Allow the server to use the socket by adding it to the group that owns it, then restart:
+
+```sh
+sudo usermod -aG www-data hamster-wheel
+sudo systemctl restart hamster-wheel
+```
+
+Set `concurrency` to the same number as `pm.max_children` in PHP-FPM's pool file, which is 5 on a new Debian or Ubuntu installation. Its default here is 1, which handles one request at a time.
+
+## Windows with php-cgi
+
+`php-cgi.exe` answers one request at a time, so start several, each on its own port:
+
+```powershell
+$env:PHP_FCGI_MAX_REQUESTS = '0'
+Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9001'
+Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9002'
+```
+
+```toml
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "C:/sites/wiki"
+
+[hosts.locations.fastcgi]
+servers = ["127.0.0.1:9001", "127.0.0.1:9002"]
+concurrency = 1
+```
+
+Hamster Wheel does not start these processes or restart them if they stop. For a real site, run them as a service too.
+
+## Which file runs
+
+1. A path that names a `.php` file runs that file.
+2. Another existing file, such as an image, is sent as it is.
+3. A folder runs its `index.php`, or sends its `index.html`.
+4. Everything else runs the main `index.php`, so "pretty" addresses work without extra rules.
+
+## Moving from Apache: .htaccess
+
+`.htaccess` files are not read. Most applications use them for two things:
+
+- **Pretty addresses.** Already covered by rule 4 above.
+- **Hiding private folders.** You must write these yourself, or the files in them can be downloaded.
+
+```toml
+[[hosts]]
+name = "wiki.example.com"
+deny_paths = ["/data", "/conf", "/inc", "/bin", "/vendor"]
+```
+
+This is the list for DokuWiki. For another application, look for `.htaccess` files with `Deny from all` or `Require all denied`, and list their folders. Afterwards, open one of those files in a browser: it should answer `404`.
+
+Folders that visitors upload to should never run PHP. A `static` location never runs or sends `.php` files, so give such a folder one. For WordPress:
+
+```toml
+[[hosts.locations]]
+path = "/wp-content/uploads"
+handler = "static"
+root = "/var/www/site"
+```
+
+## Uploads and slow pages
+
+- Upload size is limited by PHP: raise `upload_max_filesize` and `post_max_size` in `php.ini`.
+- `response_timeout` in `[hosts.locations.fastcgi]` is how long PHP may stay silent. The default is 60 seconds.
+- For PHP on another machine, use its numeric address, such as `10.0.0.5:9000`. Names are not accepted. Both machines must have the application at the same path.
+
+---
+
+# Reverse proxy
+
+Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
+
+## Pass requests to a service
+
+```toml hamster.toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "app.example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3000"
+```
+
+The path is passed on unchanged. A location with `path = "/api"` sends `/api/users` to the service as `/api/users`, not `/users`.
+
+The service must speak plain HTTP. An `https://` address is not accepted. A host name is looked up once, when the server starts, so restart after its address changes.
+
+## Files from disk, the rest from the service
+
+```toml
+[[hosts.locations]]
+path = "/assets"
+handler = "static"
+root = "/srv/app/public"
+
+[[hosts.locations]]
+path = "/"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3000"
+```
+
+## WebSocket
+
+WebSocket is off until you allow it:
+
+```toml
+[hosts.locations.proxy]
+upstream = "http://127.0.0.1:3000"
+websocket = true
+websocket_idle_timeout = 3600
+websocket_max_connections = 256
+```
+
+You need it for Socket.IO, Laravel Reverb and the live reload of development servers. `websocket_max_connections` keeps long-lived connections from using up every place on the server. WebSocket works over HTTP/1.1, which browsers use for it by themselves.
+
+## Several copies of a service
+
+```toml
+[hosts.locations.proxy]
+upstreams = ["http://10.0.0.11:8000", "http://10.0.0.12:8000"]
+fail_timeout = 10
+
+[hosts.locations.proxy.health_check]
+path = "/health"
+interval = 5
+timeout = 2
+```
+
+Requests take turns. If a copy refuses the connection, the request moves to the next one, and the failed copy is skipped for `fail_timeout` seconds. A request that may already have reached a copy is never sent twice, so an order cannot be placed two times.
+
+With `health_check`, each copy is asked for `path` every few seconds. Two failures in a row take it out of turn, and two successes bring it back.
+
+## What the service sees
+
+| Header | Value |
+| --- | --- |
+| `Host` | The name the visitor used. Set `preserve_host = false` to send the service's own |
+| `X-Forwarded-For` | The visitor's address |
+| `X-Forwarded-Proto` | `https` or `http` |
+| `X-Forwarded-Host` | The name the visitor used |
+
+Values that a visitor sends in these headers are removed, so your service can trust them. If another proxy stands in front of Hamster Wheel, `X-Forwarded-For` holds that proxy's address.
+
+## Timeouts
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `connect_timeout` | 5 seconds | Time to open a connection |
+| `response_header_timeout` | 30 seconds | Time until the service starts to answer |
+| `progress_timeout` | 30 seconds | Longest silence in the middle of a request or answer |
+
+For slow reports, raise `response_header_timeout`. For live event streams, raise `progress_timeout` or have the service send something regularly.
+
+---
+
+# Operations
+
+Reload, stop, logs, health checks and metrics for a server in use.
+
+## Reload or restart
+
+A reload applies a changed `hamster.toml` without closing connections. Check the file first:
+
+| System | Check, then reload |
+| --- | --- |
+| Linux service | `sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate` then `sudo systemctl reload hamster-wheel` |
+| Docker | `docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate` then `docker kill -s USR1 hamster-wheel` |
+| Windows | `.\hamster-wheel.exe --config hamster.toml --validate` then `.\hamster-wheel.exe --config hamster.toml --control reload` |
+
+| A reload can change | A restart is needed for |
+| --- | --- |
+| Hosts, aliases, `deny_paths`, `deny_names` | Addresses and ports, most HTTPS settings |
+| Static, redirect and `not_found` locations | PHP workers, FastCGI and proxy targets |
+| Compression, response headers, the three `[server]` timeouts | Log files, admin and control settings |
+| `redirect_cleartext`, log `level`, request IDs | `max_connections`, `max_body_memory` |
+
+If the file has a mistake, or needs a restart, the reload is refused and the server continues with the old configuration. The message says what is in the way:
+
+```text
+cannot reload in place: server.listen changed, which owns a socket, a pipe, a file or a client that a reload must not replace; restart to apply it
+```
+
+On Linux and in Docker the message is in the log.
+
+## Stop cleanly
+
+`Ctrl+C`, `systemctl stop`, `docker stop` and `--control stop` all do the same: stop accepting, let current requests finish, end the PHP workers. Docker waits only 10 seconds by default, so use `docker stop -t 30` or `stop_grace_period`.
+
+## Health checks and metrics
+
+```toml
+[server.admin]
+listen = "127.0.0.1:9090"
+```
+
+| Address | Answer |
+| --- | --- |
+| `/health` | `200` as long as the server runs |
+| `/ready` | `200` when it can take traffic; `503` while it stops or when a PHP application has no working process |
+| `/metrics` | Numbers for [Prometheus](https://prometheus.io) |
+
+Use `/health` to decide on a restart, and `/ready` to decide whether to send traffic. This port has no password: keep it on `127.0.0.1` or a private network.
+
+Metrics worth an alert:
+
+| Metric | Look for |
+| --- | --- |
+| `hamster_requests_total{status="5xx"}` | A rise in errors |
+| `hamster_php_pool_workers{state="live"}` | Fewer than `state="target"` |
+| `hamster_php_pool_execution_timeouts_total` | Any growth: requests are too slow |
+| `hamster_proxy_upstream_down` | `1`: a service is not answering |
+| `hamster_tls_certificate_expiry_days` | Under 14 days |
+| `hamster_connections_active` | Close to `hamster_connections_limit` |
+
+## Logs
+
+By default, server messages go to the screen, the systemd journal or `docker logs`, and requests are not logged. To write both to files:
+
+```toml
+[server.log]
+level = "info"
+path = "/var/log/hamster-wheel/server.log"
+rotate_bytes = 10485760
+keep = 4
+
+[server.access_log]
+path = "/var/log/hamster-wheel/access.jsonl"
+rotate_bytes = 104857600
+keep = 7
+
+[server.request_id]
+```
+
+- **Server log:** starts, stops, reloads, PHP errors and failed services.
+- **Access log:** one line of JSON per request, with address, status, size and time. Query strings are left out, because they can hold passwords or tokens.
+- **Request ID:** every request gets a code, returned in the `X-Request-Id` header, written to the access log and passed to your application. With it you can follow one visitor's error through all three.
+- **Rotation:** at `rotate_bytes`, the file becomes `server.log.1`, and `keep` old files stay. The folder must exist.
+
+In Docker, leave out `path` and let Docker collect the output.
+
+Find failed requests in the access log with [jq](https://jqlang.org):
+
+```sh
+jq -c 'select(.status >= 500) | {target, status, error, total_us}' /var/log/hamster-wheel/access.jsonl
+```
+
+## Behind a load balancer
+
+- Point its health check at `/ready`. Bind the admin port to a private address it can reach.
+- If it handles HTTPS, leave `redirect_cleartext` off.
+- PHP sees the load balancer's address as the visitor's. Set your framework's trusted proxies, such as `trustProxies` in Laravel, to the load balancer's address.
+
+## Before you go live
+
+- `--validate` passes on the server itself.
+- HTTP redirects to HTTPS, and certificate renewal has been tried once.
+- Private folders answer `404` in a browser.
+- The admin port cannot be reached from the internet.
+- Logs are written and rotated.
+- The server starts by itself after a reboot.
+- You have a backup of `hamster.toml`, and of your application and its data.
+
+## Versions and upgrades
+
+Version 1.0 promises that your configuration, commands, metrics and log format keep working through every 1.x release. The program and its `php-worker` folder must always come from the same version. How to upgrade: [Windows](https://hamsterwheel.konexforge.com/docs/windows/#upgrade), [Linux](https://hamsterwheel.konexforge.com/docs/linux/#upgrade). In Docker, change the image's version number and start the container again. What changed: [changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md).
+
+---
+
+# Troubleshooting
+
+Find the message or status code you see, and what to do about it.
+
+## First steps
+
+1. Run `--validate`. Most problems are found there, with the place in the file.
+2. Read the server's messages: the window it runs in, `journalctl -u hamster-wheel -n 50` on Linux, or `docker logs hamster-wheel`.
+3. Ask the server directly, without the browser's cache: `curl -i http://127.0.0.1:8080/`.
+
+Error answers are short texts, such as `PHP Worker Queue Full`. Look for that text below.
+
+## The server does not start
+
+| Message | What to do |
+| --- | --- |
+| `cannot listen on ...: Address already in use` | Another program has the port, often IIS, Apache, nginx or an earlier copy. Find it with `sudo ss -ltnp` on Linux or `netstat -ano` on Windows, or use another port |
+| `cannot listen on ...: Permission denied` | Ports below 1024 need extra rights on Linux. Use the systemd service, or a port such as 8080 |
+| `root ... cannot be canonicalized` | The folder does not exist, or the user running the server cannot open it |
+| `unknown field` | A setting is misspelled or in the wrong section. Compare with the [reference](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml) |
+| `is not a valid hostname` | Host names cannot contain `*`, a port or `http://` |
+| It works by hand but not as a Linux service | The site is under `/home`, or not readable by the user `hamster-wheel`. See [permissions](https://hamsterwheel.konexforge.com/docs/linux/#permissions) |
+| A PHP application does not become ready | See [below](https://hamsterwheel.konexforge.com/docs/troubleshooting/#php) |
+
+## The page cannot be reached
+
+- **From another computer:** `listen` must be `0.0.0.0:...`, not `127.0.0.1:...`, and the firewall must allow the port.
+- **In Docker:** the same, and the port must be published with `-p`.
+- **HTTPS redirects to a strange port:** use the same port inside and outside the container. See [Docker](https://hamsterwheel.konexforge.com/docs/docker/#https).
+
+## 404 Not Found
+
+- **On every page:** the name in the address bar is not a host `name` or alias. Add it, or the IP address, to `aliases`.
+- **CSS, JavaScript or images only:** `root` probably repeats the location's `path`. See [how a URL becomes a file](https://hamsterwheel.konexforge.com/docs/static-files/#mapping). With Laravel, each public folder also needs [its own location](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel).
+- **Only some addresses of a single-page application:** see [single-page applications](https://hamsterwheel.konexforge.com/docs/static-files/#spa).
+- **One file:** its name starts with a dot, or `deny_paths` or `deny_names` covers it.
+
+## Other status codes
+
+| Status and text | Meaning and remedy |
+| --- | --- |
+| `400 Bad Request` | The request is malformed, or has no valid host name |
+| `403 Forbidden` | The path leads outside `root`, often through a symbolic link, or the file is not readable |
+| `405 Method Not Allowed` | A form was sent to a `static` location, which only serves files |
+| `411 Length Required` | The client sent an upload to `fastcgi` without its length |
+| `413 Payload Too Large` | The request is larger than `max_request_body` of the PHP workers. See [uploads](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#uploads) |
+| `421 Misdirected Request` | The name is not in the certificate's `names`. See [HTTPS](https://hamsterwheel.konexforge.com/docs/https/) |
+| `500` from your application | Look in the application's own log |
+| `502 PHP Worker Error` or `PHP Worker Unavailable` | PHP crashed or ended during the request. The server log has PHP's message |
+| `502 FastCGI Unavailable` | PHP-FPM is not running, or its socket cannot be opened. See [PHP-FPM](https://hamsterwheel.konexforge.com/docs/php-fpm/#linux) |
+| `502 Bad Gateway` | The service behind `proxy` is not running or closed the connection |
+| `503 PHP Worker Queue Full` | More requests than the workers can handle. Find slow pages, then add [workers](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers) |
+| `503 FastCGI Busy` | Every PHP-FPM place is taken. Raise `concurrency` together with `pm.max_children` |
+| `503 Request Body Memory Budget` | Too many large uploads at once. Raise `max_body_memory` if there is memory to spare |
+| `504 PHP Worker Execution Timeout` | A page took longer than `request_timeout`. The default is only 5 seconds |
+| `504 Upstream Response Timeout` | The service did not answer in time. Raise `response_header_timeout` |
+
+## PHP workers do not start
+
+- **Test PHP itself:** run the `executable` from your configuration with `-v`.
+- **It takes too long:** raise `startup_timeout` to 30 or 60. The first start after a deployment is the slowest, especially on Windows with an antivirus scanner.
+- **Laravel:** `laravel/octane` version 2 must be installed, and `HAMSTER_LARAVEL_PATH` must be the folder that contains `artisan`.
+- **Symfony:** run `cache:warmup` for the same `APP_ENV`, as a user whose files the server can read.
+- **`prefork`:** it needs Linux and PHP's `pcntl` extension. Try without it.
+- **After an upgrade:** the program and the `php-worker` folder must come from the same version.
+
+## My change has no effect
+
+- **PHP code:** workers keep the old code. [Restart the server](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy).
+- **Configuration:** it needs a reload, and some settings need a [restart](https://hamsterwheel.konexforge.com/docs/operations/#reload). Look for `Configuration reload refused` in the log.
+- **CSS or JavaScript:** the browser may hold an old copy. Reload with `Ctrl+Shift+R`.
+
+## Still stuck?
+
+[Open an issue](https://github.com/cmm-cmm/Hamster-Wheel/issues/new?template=bug_report.yml) with:
+
+- the output of `hamster-wheel --version`, and your operating system;
+- the output of `--validate`;
+- the part of `hamster.toml` that matters, **without passwords, keys and tokens**;
+- what you did, what you expected and what happened, with the log lines from that moment.

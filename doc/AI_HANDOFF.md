@@ -1,6 +1,21 @@
 # AI Handoff
 
-## Current: 1.0 review (2026-12-21)
+## Current: website and documentation rewrite for 1.0.0 (2026-12-22)
+
+- FACT: `site/` is now generated: sources in `website/` (Markdown docs, home pages,
+  `llms.txt`), written by `python website/build.py` and committed; CI runs it with
+  `--check`. A release changes `RELEASE`, the sizes and the dates at the top of
+  `website/build.py`, and `ASSETS` when CSS, JS or the share images change.
+- FACT: the site has 13 documentation pages in English and Vietnamese, under `/docs/`
+  and `/vi/docs/`. All 37 configurations on it pass `--validate` with local paths.
+- FACT: a `static` location looks up the whole URL path under `root`, so `/build` needs
+  `root = ".../public"`. The three guides, the reference and the Docker Hub overview had
+  `.../public/build`, which answers 404; corrected.
+- NOT VERIFIED: the Compose and Dockerfile examples (no Docker daemon on this host) and
+  the Slim example (no Slim application in `www/`).
+- A push to `main` deploys the site publicly.
+
+## Previous: 1.0 review (2026-12-21)
 
 The owner asked for a full check before releasing 1.0. Results are in
 `doc/RELEASE_1_0_READINESS.md`, "Review on 2026-12-21, before 1.0", and

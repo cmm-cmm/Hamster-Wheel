@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="vi" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vận hành | Hamster Wheel</title>
+<meta name="description" content="Reload, dừng, log, kiểm tra sức khỏe và số liệu cho máy chủ đang sử dụng.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/vi/docs/operations/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/operations/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/operations/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/operations/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Vận hành | Hamster Wheel">
+<meta property="og:description" content="Reload, dừng, log, kiểm tra sức khỏe và số liệu cho máy chủ đang sử dụng.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/vi/docs/operations/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Vận hành">
+<meta property="og:locale" content="vi_VN">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Vận hành",
+   "description": "Reload, dừng, log, kiểm tra sức khỏe và số liệu cho máy chủ đang sử dụng.",
+   "url": "https://hamsterwheel.konexforge.com/vi/docs/operations/",
+   "inLanguage": "vi",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/vi/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Tài liệu",
+     "item": "https://hamsterwheel.konexforge.com/vi/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Vận hành",
+     "item": "https://hamsterwheel.konexforge.com/vi/docs/operations/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Chuyển tới nội dung</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Điều hướng chính">
+      <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
+      <a href="/vi/#features">Tính năng</a>
+      <a href="/vi/#benchmarks">Hiệu năng</a>
+      <a href="/vi/#download">Tải về</a>
+      <a href="/vi/#faq">Hỏi đáp</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Ngôn ngữ"><a href="/docs/operations/" hreflang="en" lang="en">EN</a><a href="/vi/docs/operations/" hreflang="vi" lang="vi" aria-current="true">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Đổi giao diện sáng hoặc tối" title="Đổi giao diện sáng hoặc tối">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Tài liệu">
+<p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
+<p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Vận hành</p><ul><li><a href="/vi/docs/operations/" aria-current="page">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Tài liệu: Vận hành</summary>
+<nav aria-label="Tài liệu">
+<p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
+<p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Vận hành</p><ul><li><a href="/vi/docs/operations/" aria-current="page">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Vận hành</h1>
+<p class="lead">Reload, dừng, log, kiểm tra sức khỏe và số liệu cho máy chủ đang sử dụng.</p>
+<h2 id="reload">Reload hay khởi động lại<a class="anchor" href="#reload" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Reload áp dụng <code>hamster.toml</code> đã sửa mà không ngắt kết nối. Hãy kiểm tra file trước:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Hệ thống</th><th scope="col">Kiểm tra rồi reload</th></tr></thead><tbody><tr><td>Service trên Linux</td><td><code>sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate</code> rồi <code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Docker</td><td><code>docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate</code> rồi <code>docker kill -s USR1 hamster-wheel</code></td></tr><tr><td>Windows</td><td><code>.\hamster-wheel.exe --config hamster.toml --validate</code> rồi <code>.\hamster-wheel.exe --config hamster.toml --control reload</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Reload thay đổi được</th><th scope="col">Phải khởi động lại nếu đổi</th></tr></thead><tbody><tr><td>Host, alias, <code>deny_paths</code>, <code>deny_names</code></td><td>Địa chỉ và cổng, hầu hết thiết lập HTTPS</td></tr><tr><td>Location static, redirect và <code>not_found</code></td><td>PHP worker, đích FastCGI và proxy</td></tr><tr><td>Nén, header phản hồi, ba thời gian chờ trong <code>[server]</code></td><td>File log, thiết lập admin và control</td></tr><tr><td><code>redirect_cleartext</code>, <code>level</code> của log, request ID</td><td><code>max_connections</code>, <code>max_body_memory</code></td></tr></tbody></table></div>
+<p>Nếu file có lỗi hoặc cần khởi động lại, reload bị từ chối và máy chủ chạy tiếp với cấu hình cũ. Thông báo cho biết vướng ở đâu:</p>
+<div class="cmd cmd-out"><pre tabindex="0">cannot reload in place: server.listen changed, which owns a socket, a pipe, a file or a client that a reload must not replace; restart to apply it</pre></div>
+<p>Trên Linux và trong Docker, thông báo này nằm trong log.</p>
+<h2 id="stop">Dừng đúng cách<a class="anchor" href="#stop" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>Ctrl+C</code>, <code>systemctl stop</code>, <code>docker stop</code> và <code>--control stop</code> đều làm như nhau: ngừng nhận kết nối, để các request hiện tại hoàn tất, rồi kết thúc PHP worker. Docker mặc định chỉ đợi 10 giây, nên hãy dùng <code>docker stop -t 30</code> hoặc <code>stop_grace_period</code>.</p>
+<h2 id="health">Kiểm tra sức khỏe và số liệu<a class="anchor" href="#health" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[server.admin]</span>
+<span class="k">listen</span> = <span class="v">"127.0.0.1:9090"</span></pre></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Địa chỉ</th><th scope="col">Trả lời</th></tr></thead><tbody><tr><td><code>/health</code></td><td><code>200</code> chừng nào máy chủ còn chạy</td></tr><tr><td><code>/ready</code></td><td><code>200</code> khi nhận được request; <code>503</code> khi đang dừng hoặc khi một ứng dụng PHP không còn tiến trình nào hoạt động</td></tr><tr><td><code>/metrics</code></td><td>Số liệu cho <a href="https://prometheus.io" target="_blank" rel="noopener">Prometheus</a></td></tr></tbody></table></div>
+<p>Dùng <code>/health</code> để quyết định có khởi động lại không, và <code>/ready</code> để quyết định có gửi request tới không. Cổng này không có mật khẩu: hãy giữ nó ở <code>127.0.0.1</code> hoặc mạng nội bộ.</p>
+<p>Những số liệu đáng đặt cảnh báo:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Số liệu</th><th scope="col">Để ý khi</th></tr></thead><tbody><tr><td><code>hamster_requests_total{status="5xx"}</code></td><td>Lỗi tăng lên</td></tr><tr><td><code>hamster_php_pool_workers{state="live"}</code></td><td>Ít hơn <code>state="target"</code></td></tr><tr><td><code>hamster_php_pool_execution_timeouts_total</code></td><td>Tăng dù chỉ một: có request quá chậm</td></tr><tr><td><code>hamster_proxy_upstream_down</code></td><td>Bằng <code>1</code>: một dịch vụ không trả lời</td></tr><tr><td><code>hamster_tls_certificate_expiry_days</code></td><td>Dưới 14 ngày</td></tr><tr><td><code>hamster_connections_active</code></td><td>Gần bằng <code>hamster_connections_limit</code></td></tr></tbody></table></div>
+<h2 id="logs">Log<a class="anchor" href="#logs" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Mặc định, thông báo của máy chủ hiện ra màn hình, journal của systemd hoặc <code>docker logs</code>, còn các request không được ghi lại. Để ghi cả hai ra file:</p>
+<div class="cmd"><pre tabindex="0"><span class="s">[server.log]</span>
+<span class="k">level</span> = <span class="v">"info"</span>
+<span class="k">path</span> = <span class="v">"/var/log/hamster-wheel/server.log"</span>
+<span class="k">rotate_bytes</span> = <span class="n">10485760</span>
+<span class="k">keep</span> = <span class="n">4</span>
+
+<span class="s">[server.access_log]</span>
+<span class="k">path</span> = <span class="v">"/var/log/hamster-wheel/access.jsonl"</span>
+<span class="k">rotate_bytes</span> = <span class="n">104857600</span>
+<span class="k">keep</span> = <span class="n">7</span>
+
+<span class="s">[server.request_id]</span></pre></div>
+<ul><li><strong>Log máy chủ:</strong> khởi động, dừng, reload, lỗi PHP và dịch vụ bị lỗi.</li><li><strong>Log truy cập:</strong> mỗi request một dòng JSON, gồm địa chỉ, trạng thái, kích thước và thời gian. Phần query string bị bỏ ra vì có thể chứa mật khẩu hoặc token.</li><li><strong>Request ID:</strong> mỗi request có một mã, trả về trong header <code>X-Request-Id</code>, ghi vào log truy cập và chuyển cho ứng dụng. Nhờ đó bạn lần theo được lỗi của một khách qua cả ba nơi.</li><li><strong>Xoay vòng:</strong> khi đạt <code>rotate_bytes</code>, file được đổi thành <code>server.log.1</code>, và <code>keep</code> file cũ được giữ lại. Thư mục phải có sẵn.</li></ul>
+<p>Trong Docker, bỏ <code>path</code> để Docker thu thập nội dung.</p>
+<p>Tìm request bị lỗi trong log truy cập bằng <a href="https://jqlang.org" target="_blank" rel="noopener">jq</a>:</p>
+<div class="cmd"><pre tabindex="0">jq -c 'select(.status &gt;= 500) | {target, status, error, total_us}' /var/log/hamster-wheel/access.jsonl</pre></div>
+<h2 id="load-balancer">Đứng sau load balancer<a class="anchor" href="#load-balancer" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li>Cho load balancer kiểm tra sức khỏe ở <code>/ready</code>. Gắn cổng admin vào một địa chỉ nội bộ mà nó truy cập được.</li><li>Nếu load balancer lo HTTPS, hãy tắt <code>redirect_cleartext</code>.</li><li>PHP thấy địa chỉ của load balancer thay vì của khách. Hãy khai báo proxy tin cậy của framework, như <code>trustProxies</code> trong Laravel, là địa chỉ của load balancer.</li></ul>
+<h2 id="checklist">Trước khi mở cho mọi người<a class="anchor" href="#checklist" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li><code>--validate</code> đạt ngay trên máy chủ thật.</li><li>HTTP chuyển hướng sang HTTPS, và đã thử gia hạn chứng chỉ một lần.</li><li>Các thư mục riêng tư trả <code>404</code> khi mở bằng trình duyệt.</li><li>Không truy cập được cổng admin từ internet.</li><li>Log được ghi và xoay vòng.</li><li>Máy chủ tự chạy lại sau khi khởi động lại máy.</li><li>Bạn có bản sao lưu của <code>hamster.toml</code>, ứng dụng và dữ liệu của nó.</li></ul>
+<h2 id="versions">Phiên bản và nâng cấp<a class="anchor" href="#versions" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Bản 1.0 cam kết rằng cấu hình, lệnh, số liệu và định dạng log của bạn tiếp tục dùng được với mọi bản 1.x. Chương trình và thư mục <code>php-worker</code> đi kèm phải luôn cùng phiên bản. Cách nâng cấp: <a href="/vi/docs/windows/#upgrade">Windows</a>, <a href="/vi/docs/linux/#upgrade">Linux</a>. Với Docker, đổi số phiên bản của image rồi khởi động lại container. Những gì đã thay đổi: <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">changelog</a> (tiếng Anh).</p>
+<div class="pager"><a class="prev" href="/vi/docs/reverse-proxy/"><small>Trang trước</small>Reverse proxy</a><a class="next" href="/vi/docs/troubleshooting/"><small>Trang sau</small>Xử lý sự cố</a></div>
+<p class="doc-meta">Dành cho Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/operations.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+</main>
+<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#reload">Reload hay khởi động lại</a></li><li><a href="#stop">Dừng đúng cách</a></li><li><a href="#health">Kiểm tra sức khỏe và số liệu</a></li><li><a href="#logs">Log</a></li><li><a href="#load-balancer">Đứng sau load balancer</a></li><li><a href="#checklist">Trước khi mở cho mọi người</a></li><li><a href="#versions">Phiên bản và nâng cấp</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
+      </div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Phát hành</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Ghi chú phát hành v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Cộng đồng</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Mã nguồn</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Báo lỗi</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Báo lỗ hổng bảo mật</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Đóng góp</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">Giấy phép MIT</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

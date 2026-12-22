@@ -1,7 +1,7 @@
 {
   "name": "Hamster Wheel",
   "short_name": "Hamster Wheel",
-  "description": "High-performance single-binary Rust HTTP/1.1 & HTTP/2 web and PHP application server by KonexForge.",
+  "description": "A web and PHP application server in one program, by KonexForge.",
   "start_url": "/",
   "icons": [
     { "src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
