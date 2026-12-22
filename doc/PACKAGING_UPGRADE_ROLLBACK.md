@@ -76,7 +76,7 @@ FileDescription   HTTP server with static files, routing, configuration, ...
 ```
 
 `build.rs` generates the resource script from Cargo's version and `git
-describe --always --dirty --abbrev=12` at build time, so the version follows
+describe --tags --always --dirty --abbrev=12` at build time, so the version follows
 the package and the stamp follows the tree — including a `-dirty` suffix when
 the build came from uncommitted work, which is exactly what a deployed
 artifact should admit. A source tree without git still builds and stamps

@@ -1,7 +1,7 @@
 # Hamster Wheel container image, built from source.
 #
 #   docker build -f packaging/docker/Dockerfile -t hamster-wheel \
-#       --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" .
+#       --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 #   docker run --init -p 8080:8080 hamster-wheel
 #
 # The binary is built on Debian bookworm and runs on bookworm-slim, so the

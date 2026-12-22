@@ -19,7 +19,7 @@ systemd see [LINUX_PACKAGING.md](LINUX_PACKAGING.md); for Windows services see
   is not needed, and on Windows x86-64 NASM is not needed either: the build
   uses the prebuilt assembly objects `aws-lc-sys` ships.
 - **Git**, optional. `build.rs` stamps the binary with
-  `git describe --always --dirty --abbrev=12`, which `--validate` prints as
+  `git describe --tags --always --dirty --abbrev=12`, which `--validate` prints as
   `build=`. Without `.git`, set `HAMSTER_BUILD_STAMP` or the binary reports
   `unknown`.
 - **PHP**, only to run PHP. Hamster builds and serves static files, proxies
@@ -224,7 +224,7 @@ Build the binary in a Debian 12 container and package it on the host:
 ```sh
 docker run --rm -v "$PWD":/src -w /src \
     -e CARGO_TARGET_DIR=/src/target/bookworm \
-    -e HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" \
+    -e HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" \
     rust:1-slim-bookworm cargo build --release --locked
 packaging/build-deb.sh --binary target/bookworm/release/hamster-wheel
 ```
@@ -288,14 +288,14 @@ From the repository root:
 
 ```sh
 docker build -f packaging/docker/Dockerfile -t hamster-wheel \
-    --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" .
+    --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 docker build -f packaging/docker/Dockerfile -t hamster-wheel `
-    --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" .
+    --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 ```
 
 The build stage is `rust:1-slim-bookworm`, the runtime stage

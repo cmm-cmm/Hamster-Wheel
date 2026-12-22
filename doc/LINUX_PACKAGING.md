@@ -156,7 +156,7 @@ flight when `systemctl stop` ran:
 
 ```sh
 docker build -f packaging/docker/Dockerfile -t hamster-wheel \
-    --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" .
+    --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 docker run --init -p 8080:8080 hamster-wheel
 ```
 

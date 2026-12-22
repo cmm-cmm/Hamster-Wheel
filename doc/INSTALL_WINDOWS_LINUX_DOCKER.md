@@ -211,7 +211,7 @@ docker load -i hamster-wheel-1.0.1-docker-linux-amd64.tar.gz
 **Hoặc build trực tiếp từ mã nguồn:**
 ```sh
 docker build -f packaging/docker/Dockerfile -t hamster-wheel:1.0.1 \
-  --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" .
+  --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 ```
 
 ### 4.2. Chạy nhanh

@@ -39,7 +39,7 @@ fn build_stamp() -> String {
         return stamp;
     }
     Command::new("git")
-        .args(["describe", "--always", "--dirty", "--abbrev=12"])
+        .args(["describe", "--tags", "--always", "--dirty", "--abbrev=12"])
         .output()
         .ok()
         .filter(|output| output.status.success())
