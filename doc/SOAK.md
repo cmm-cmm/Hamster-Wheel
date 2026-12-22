@@ -523,3 +523,57 @@ hours on a real host would.
 - HTTP/3 (`--http3`): its last soak is the 20-minute run of 2026-12-19.
 - Windows: the last Windows soak is 2026-12-14.
 - A real host: this is a 4 vCPU VM shared with fuzzers.
+
+# 45-minute run with the proxy (Linux, 2026-12-22)
+
+After 1.0, on `dev` at 881a0d7, with the proxy location added to the mixed
+load: the stream ring seal of #88 had not been through a soak. Raw rows:
+[`soak_proxy45_20261222.jsonl`](../benchmarks/results/soak_proxy45_20261222.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 45 --full --stream --proxy`, release
+build of `dev` at 881a0d7 (1.0.1), the same 4 vCPU VM, kernel 6.18,
+PHP 8.3.6 with PHP-FPM 8.3 over a Unix socket. The seven clients of the runs
+above plus the proxy client over two Hamster origins, one of them killed and
+restarted during the run; a configuration and certificate reload every five
+cycles.
+
+## Result
+
+FACT: 45 cycles, **53,480,291 requests, 0 unexpected statuses, 0 client
+errors**; through the proxy 5,216,473 requests with 22 non-200 answers, all
+in the cycles where an origin was killed (15 kills); 9 reloads; exit code 0
+on SIGTERM; server log rotated into `access.jsonl`, `.1` and `.2`.
+
+| Client | Requests |
+|---|---:|
+| h1_static (compressed 16 KiB) | 20,796,151 |
+| h1_churn | 7,163,433 |
+| h2_static | 15,110,237 |
+| worker (4 prefork workers) | 4,469,863 |
+| fpm | 2,656,941 |
+| stream (1 MiB through the ring) | 2,031,539 |
+| echo (256 KiB each way) | 1,252,127 |
+
+- **Server RSS** after cycles 1, 7, 13 ... 43 (KiB): 29,072, 30,488,
+  30,524, 30,652, 30,792, 30,824, 30,892, 30,904; 30,912 at the end. It rose
+  by 1.4 MiB in the first six cycles and by 0.4 MiB over the 38 after.
+- **PHP workers' RSS** together: 221,096 KiB after the first cycle and after
+  the last.
+- **Descriptors** 55-68 (the proxy's idle connections come and go),
+  **threads** 8-9, **worker processes** 9 in every sample.
+- **Logs:** 192 server log lines: 97 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline), 18 reload, 20 certificate and 8
+  worker lines.
+
+`benchmarks/overload_linux.py` on the same build, all four phases passed
+(raw rows: `overload_20261222.jsonl`): PHP queue full 2,528,612 `503` and
+592 `200` at 64 connections, recovered in 0.08 s; body budget 59,602 `503`
+and 221 `201`, recovered in 0.12 s; 512 connections all `200`; slow PHP
+7,042 `503` and 28 `504`, recovered in 0.45 s.
+
+INFERENCE: the same picture as the 60-minute run of 2026-12-20, now with the
+proxy and origin restarts: no error and no growth in descriptors, threads or
+workers, and RSS that grows quickly in the first minutes and then by a few
+KiB a minute.

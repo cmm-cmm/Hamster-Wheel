@@ -658,3 +658,48 @@ hard links, which no path-based containment can see.
   the unit sets, and no review of distributions other than Ubuntu 24.04.
 - No check of client certificate revocation (no CRL, no OCSP for client
   certificates).
+
+## After 1.0 (Linux, 2026-12-22)
+
+A pass over what was added after the 2026-12-15 entries (the stream ring, the
+shared body file, the bulk socket, `X-Sendfile`, prefork) and over request
+parsing again, on `dev` at 881a0d7 (1.0.1).
+
+### Checked, no finding
+
+- **Dependency audit:** `cargo audit` and `cargo audit --deny warnings`
+  clean, 161 crates in `Cargo.lock` and 133 in `fuzz/Cargo.lock`, 1,673
+  advisories.
+- **Request parsing**, 31 hand-made requests against a static root and one
+  PHP worker: every traversal form (`..`, `%2e%2e`, `%2f`, `%5c`, `.%2e`,
+  overlong UTF-8 `%c0%ae`, NUL) answered 400, 403 or 404; a symlink out of
+  the root 403; two `Content-Length`s, `Transfer-Encoding: xchunked`, a
+  negative length, a chunk size past 64 bits, no `Host` or two `Host`s,
+  a space in a header name and HTTP/0.9 all 400; a request with both
+  `Content-Length` and `Transfer-Encoding` answered once and the connection
+  closed, so the request smuggled after it was never served; a 200 KB header
+  and 500 headers 431, a 100 KB URI 414, a 50 MB body to PHP 413; a CRLF in
+  the query reached no response header. The server answered normally after
+  all of them.
+- **Stream ring:** `take` refuses a chunk that is empty, larger than the
+  ring, not where the ring continues, or over data still being sent, and the
+  file is sealed against resizing (#88). A worker can still write into a
+  chunk after announcing it; that changes only bytes of its own responses,
+  which its application produced anyway.
+- **Shared body file:** read with `pread` into a new buffer, capped at
+  2 MiB, a short file is a protocol error.
+- **`X-Sendfile`:** resolved through `lookup_within` on the opened
+  descriptor, with its own swap and link tests; `tests/containment_race.rs`
+  passed again in both `static_io` modes.
+- **Stability:** a 45-minute soak with the proxy and `overload_linux.py`
+  (`doc/SOAK.md`, 2026-12-22).
+
+### Low, not changed
+
+- **A file is served for its name with a trailing slash**:
+  `GET /index.html/` answers the file, because empty path segments are
+  dropped (`static_files::decode_segments`), as `//` is. nginx and Apache
+  answer 404. It reveals nothing a request without the slash does not, but a
+  cache in front that keys on the full path could store one file under many
+  names. Answering 404 would change behaviour within 1.x, so it is left for
+  the owner to decide.
