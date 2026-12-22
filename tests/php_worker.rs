@@ -4152,10 +4152,13 @@ async fn execution_timeouts_never_enter_the_infrastructure_backoff_ladder() {
         // and the supervisor records the timeout only when it joins the exit,
         // so a snapshot taken the moment the response arrives can precede it
         // (seen once in six parallel suite runs). Wait for the record, then
-        // require that it counted this timeout exactly once. The slot counter is
-        // written after the pool total, so waiting on it covers both.
+        // require that it counted this timeout exactly once. The pool total is
+        // written before the slot counter but a snapshot reads it first, so a
+        // snapshot taken between the two writes can show the slot's new count
+        // with the old total (seen on CI, 2026-12-22): wait on both.
         let snapshot = wait_for_pool(pool, |snapshot| {
             snapshot.workers[0].execution_timeouts >= u64::from(round)
+                && snapshot.total_execution_timeouts >= u64::from(round)
         })
         .await;
         assert_eq!(
