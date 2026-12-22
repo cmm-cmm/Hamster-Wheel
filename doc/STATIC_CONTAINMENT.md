@@ -199,6 +199,28 @@ configuration generation (a reload starts empty), holds at most 8 MiB or
 system calls per small GET: CPU per request fell from 18.1 to 12.9 µs at
 C32 (doc/BENCHMARKS.md, 2026-12-20).
 
+Since 2026-12-22 Windows keeps them too, where the location's `static_io` is
+`auto` and the root is on a drive `GetDriveTypeW` calls fixed (a network
+share canonicalizes to `\\?\UNC\...` and never qualifies), or where it is
+`inline`. A hit there costs one `NtQueryFullAttributesFile` of the path, run
+on the connection's thread: no open, read, name query or close, so none of
+the 8 file-system requests and 24 filter callbacks per GET that the
+2026-12-15 ETW profile found, and no blocking-pool hand-off. A miss still
+opens, checks and reads on the blocking pool. A path query gives no file
+identity, so the stamp compared is the change time (updated by every write,
+truncation and rename, and set back only by a deliberate
+`SetFileInformationByHandle`) with the last-write and creation times, the
+length and the attributes; the handle's own `FILE_BASIC_INFO` gives the
+stamp of what was read, and the entry is kept only when the path still gives
+the same one. NTFS takes those times from a clock that moves in ticks of up
+to 15.6 ms, so two writes of the same length in one tick would leave one
+stamp: a file is therefore not kept until a second after its last change,
+Git's "racy" rule. This stamp is not a `FileVersion`, so the compression
+cache, keyed by version alone, still keeps nothing on Windows: files unpacked
+in one tick can share every one of these values. Measured on a GitHub
+Windows runner: 5.1x the requests per second and a sixth of the CPU per
+request at C32 (doc/BENCHMARKS.md, 2026-12-22).
+
 ### Which thread runs it
 
 `static_io` (doc/CONFIGURATION.md) only chooses the thread: the connection's

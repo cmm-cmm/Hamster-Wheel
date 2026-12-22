@@ -2302,7 +2302,7 @@ mod windows_stamp {
     /// `CLEANUP` or name normalization). Any other path gives `None`.
     pub(super) fn path_stamp(path: &Path) -> Option<(Stamp, bool)> {
         let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
-        let verbatim = [b'\\', b'\\', b'?', b'\\'].map(u16::from);
+        let verbatim = (*b"\\\\?\\").map(u16::from);
         if !name.starts_with(&verbatim) {
             return None;
         }
@@ -2358,7 +2358,7 @@ mod windows_stamp {
                 u32::try_from(size_of::<FileBasicInfo>()).ok()?,
             )
         };
-        (succeeded != 0).then(|| Stamp {
+        (succeeded != 0).then_some(Stamp {
             change: information.change_time,
             write: information.last_write_time,
             creation: information.creation_time,

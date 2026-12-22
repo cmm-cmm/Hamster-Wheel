@@ -81,7 +81,11 @@ measured 1.9x the throughput of one blocking-pool hand-off per read
 An inline location on Linux also keeps the small files it has read (at most 8
 MiB per location), and serves one again after a single `stat` shows the same
 file under the same name; doc/STATIC_CONTAINMENT.md, "Kept small files", says
-what that checks.
+what that checks. On Windows, a location left at `auto` (or set to `inline`)
+whose root is on a fixed local drive keeps them too, checked by one attribute
+query of the path on the connection's thread; the first read of each file
+still runs on the blocking pool, and `blocking_pool` set explicitly keeps
+none.
 Choose `blocking_pool` for a local disk that can be slow to answer (a spun-down
 or failing drive) and `inline` only for a root you know is local. `static_io`
 on another handler is an error. On Linux, `auto` measured 1.7x the throughput
