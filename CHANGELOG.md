@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The build stamp named an old tag**: release builds printed `hamster-wheel 1.0.0 (v0.9.1-145-gbfccb7f5e7ef)` because the checkout of a tag in GitHub Actions keeps the tag only as a lightweight one, which `git describe` ignores without `--tags`. `build.rs`, the release workflow, `packaging/stage.sh` and the Dockerfile's example now use `git describe --tags`, so a tagged build prints its own tag.
 
 ### Changed
+- **Faster Laravel requests**: `laravel_worker.php` resolves Octane's own lifecycle listeners once at boot instead of letting Laravel's event dispatcher rebuild each one (reflection, container lookup) on every request; Hamster's CPU per Laravel request is 10-14% lower. Order and count of listeners are unchanged and the application's own listeners are left alone; `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` turns it off (doc/LARAVEL_WORKER_0_4.md).
+- **Release builds with thin LTO and one codegen unit**: 2-13% less CPU per request on the other benchmark cells. Release builds take about twice as long to compile.
 - **Laravel benchmark cells in FrankenPHP's order**: `benchmarks/frankenphp_linux.py` now runs Hamster's Laravel pool with `php.respond_before_cleanup`, the order FrankenPHP's Octane worker always uses, so both servers do the same work before the client has its answer; `--cleanup-before-response` measures Hamster's default order. The server's own default is unchanged.
 - **CI actions on Node 24**: `actions/checkout` v7, `actions/upload-artifact` v7 and `docker/login-action` v4, which GitHub's runners were already forcing off the deprecated Node 20.
 

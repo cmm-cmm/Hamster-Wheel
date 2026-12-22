@@ -94,6 +94,7 @@ hamster_disable_application_stdout();
 $app = $worker->application();
 try {
     hamster_validate_octane_lifecycle($app);
+    hamster_resolve_octane_listeners($app);
     $lifecycle = new HamsterLaravelLifecycle($app);
     Once::flush();
 } catch (Throwable $error) {
