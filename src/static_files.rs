@@ -313,27 +313,36 @@ async fn respond(
     let candidates = precompressed.candidates(headers);
     let vary = !precompressed.is_empty();
     let denied = |path: &Path| access.denies_final_path(document_root, path) || is_php_source(path);
-    // Only where the file would be read whole on this thread, and no sidecar
-    // could stand in for it.
-    let cache = cache.filter(|_| inline && read_small && candidates.is_empty());
+    // Only where the file would be read whole, and no sidecar could stand in
+    // for it. A location has a cache only where its check may run on this
+    // thread ([`SmallFileCache::for_location`]).
+    let cache = cache.filter(|_| read_small && candidates.is_empty());
     if let Some(cache) = cache
         && let Some(file) = cache.get(uri_path, versioned)
     {
         return opened_response(method, headers, file, vary);
     }
-    let resolved = resolve_file(document_root, uri_path, read_small, inline, candidates).await;
+    let resolved = resolve_file(
+        document_root,
+        uri_path,
+        read_small,
+        inline,
+        candidates,
+        cache.is_some(),
+    )
+    .await;
     if let Some(cache) = cache
-        && let Ok((file, None)) = &resolved
+        && let Ok((file, None, Some(stamp))) = &resolved
         && !denied(&file.path)
     {
-        cache.insert(document_root, uri_path, file);
+        cache.insert(document_root, uri_path, file, *stamp);
     }
     match resolved {
-        Ok((file, _)) if denied(&file.path) => error_response(FileError::NotFound),
-        Ok((_, Some(sidecar))) if !denied(&sidecar.path) => {
+        Ok((file, _, _)) if denied(&file.path) => error_response(FileError::NotFound),
+        Ok((_, Some(sidecar), _)) if !denied(&sidecar.path) => {
             opened_response(method, headers, sidecar.file, vary)
         }
-        Ok((mut file, _)) => {
+        Ok((mut file, _, _)) => {
             if !versioned {
                 file.version = None;
             }
@@ -505,24 +514,30 @@ async fn resolve_file(
     read_small: bool,
     inline: bool,
     candidates: Candidates,
-) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
+    stamped: bool,
+) -> Result<Opened, FileError> {
     let relative = relative_request_path(uri_path)?;
     if inline {
-        let (mut file, mut sidecar) =
-            open_and_read(document_root, relative, read_small, candidates)?;
+        let (mut file, mut sidecar, stamp) =
+            open_and_read(document_root, relative, read_small, candidates, stamped)?;
         file.inline = true;
         if let Some(sidecar) = sidecar.as_mut() {
             sidecar.file.inline = true;
         }
-        return Ok((file, sidecar));
+        return Ok((file, sidecar, stamp));
     }
     let document_root = document_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        open_and_read(&document_root, relative, read_small, candidates)
+        open_and_read(&document_root, relative, read_small, candidates, stamped)
     })
     .await
     .map_err(|error| FileError::Io(io::Error::other(error)))?
 }
+
+/// The requested file as opened, a sidecar to serve in its place, and, when a
+/// [`SmallFileCache`] asked for one, the [`Stamp`] of the requested file's
+/// handle if it was read whole.
+type Opened = (ResolvedFile, Option<Sidecar>, Option<Stamp>);
 
 /// The blocking part of a static request, run on whichever thread
 /// [`StaticIo`] chose.
@@ -536,21 +551,26 @@ fn open_and_read(
     relative: PathBuf,
     read_small: bool,
     candidates: Candidates,
-) -> Result<(ResolvedFile, Option<Sidecar>), FileError> {
+    stamped: bool,
+) -> Result<Opened, FileError> {
     let (path, file, metadata) = open_contained(document_root, relative)?;
     let sidecar = find_sidecar(document_root, &path, candidates, read_small)?;
     let version = FileVersion::of(&metadata);
     // The requested file is only read when it is the one likely served.
+    let read = read_small && sidecar.is_none();
+    let stamp = (stamped && read && metadata.len() <= SMALL_FILE)
+        .then(|| handle_stamp(&file, &metadata))
+        .flatten();
     let mut file = loaded(
         path,
         file,
         metadata.len(),
         metadata.modified().ok(),
         None,
-        read_small && sidecar.is_none(),
+        read,
     )?;
     file.version = version;
-    Ok((file, sidecar))
+    Ok((file, sidecar, stamp))
 }
 
 fn find_sidecar(
@@ -1377,7 +1397,7 @@ mod linux_containment {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod small_file_cache {
     use std::{fs, path::Path};
 
@@ -1416,6 +1436,13 @@ mod small_file_cache {
         cache.entries.read().unwrap().len()
     }
 
+    /// Waits until files written just before are old enough to be kept:
+    /// nothing on Linux, past [`RECENT_CHANGE`] on Windows.
+    fn settle() {
+        #[cfg(windows)]
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+    }
+
     #[tokio::test]
     async fn serves_kept_bytes_until_the_path_names_another_version() {
         let parent = std::env::temp_dir().join(format!(
@@ -1428,7 +1455,8 @@ mod small_file_cache {
         fs::write(root.join("a.txt"), b"one\n").unwrap();
         fs::write(root.join("sub/index.html"), b"index").unwrap();
         fs::write(parent.join("outside.txt"), b"outside").unwrap();
-        let cache = SmallFileCache::for_location(true).unwrap();
+        settle();
+        let cache = SmallFileCache::for_location(StaticIo::Inline, true, &root).unwrap();
         let access = AccessPolicy::compile(vec!["/private".into()], Vec::new()).unwrap();
         let none = HeaderMap::new();
 
@@ -1443,6 +1471,7 @@ mod small_file_cache {
         );
         // Same length, new content: the change time differs.
         fs::write(root.join("a.txt"), b"two\n").unwrap();
+        settle();
         assert_eq!(
             get(&root, &cache, &access, &none, "/a.txt").await.1,
             "two\n"
@@ -1450,18 +1479,24 @@ mod small_file_cache {
         // Another file renamed over the name: another inode.
         fs::write(root.join("new.txt"), b"three").unwrap();
         fs::rename(root.join("new.txt"), root.join("a.txt")).unwrap();
+        settle();
         assert_eq!(
             get(&root, &cache, &access, &none, "/a.txt").await.1,
             "three"
         );
         // A link out of the root in its place is refused, not served kept.
+        // (Making a symbolic link on Windows needs a privilege or Developer
+        // Mode; windows_containment_tests covers links there.)
         fs::remove_file(root.join("a.txt")).unwrap();
-        std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("a.txt")).unwrap();
-        assert_eq!(
-            get(&root, &cache, &access, &none, "/a.txt").await.0,
-            StatusCode::FORBIDDEN
-        );
-        fs::remove_file(root.join("a.txt")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(parent.join("outside.txt"), root.join("a.txt")).unwrap();
+            assert_eq!(
+                get(&root, &cache, &access, &none, "/a.txt").await.0,
+                StatusCode::FORBIDDEN
+            );
+            fs::remove_file(root.join("a.txt")).unwrap();
+        }
         assert_eq!(
             get(&root, &cache, &access, &none, "/a.txt").await.0,
             StatusCode::NOT_FOUND
@@ -1476,6 +1511,7 @@ mod small_file_cache {
             );
         }
         fs::write(root.join("sub/index.html"), b"changed").unwrap();
+        settle();
         assert_eq!(
             get(&root, &cache, &access, &none, "/sub").await.1,
             "changed"
@@ -1509,10 +1545,80 @@ mod small_file_cache {
         fs::remove_dir_all(&parent).unwrap();
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn keeps_a_windows_file_only_once_it_has_settled() {
+        let parent = std::env::temp_dir().join(format!(
+            "hamster-wheel-small-file-cache-recent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(parent.join("public")).unwrap();
+        let root = fs::canonicalize(parent.join("public")).unwrap();
+        // The blocking-pool default on a fixed drive has a cache too.
+        let cache = SmallFileCache::for_location(StaticIo::Auto, false, &root).unwrap();
+        assert!(SmallFileCache::for_location(StaticIo::BlockingPool, false, &root).is_none());
+        let access = AccessPolicy::compile(Vec::new(), Vec::new()).unwrap();
+        let none = HeaderMap::new();
+        let get = |uri: &'static str| {
+            let (root, cache, access, none) = (&root, &cache, &access, &none);
+            async move {
+                respond(
+                    &Method::GET,
+                    none,
+                    root,
+                    uri,
+                    access,
+                    false,
+                    Precompressed::default(),
+                    false,
+                    Some(cache),
+                )
+                .await
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+            }
+        };
+
+        fs::write(root.join("a.txt"), b"one").unwrap();
+        assert_eq!(get("/a.txt").await, "one");
+        assert_eq!(entries(&cache), 0, "a file changed this second is not kept");
+        // Same length, same tick: had it been kept, "one" would be served.
+        fs::write(root.join("a.txt"), b"two").unwrap();
+        assert_eq!(get("/a.txt").await, "two");
+        settle();
+        assert_eq!(get("/a.txt").await, "two");
+        assert_eq!(entries(&cache), 1);
+        assert_eq!(get("/a.txt").await, "two");
+        fs::write(root.join("a.txt"), b"six").unwrap();
+        assert_eq!(get("/a.txt").await, "six");
+        fs::remove_file(root.join("a.txt")).unwrap();
+        let response = respond(
+            &Method::GET,
+            &none,
+            &root,
+            "/a.txt",
+            &access,
+            false,
+            Precompressed::default(),
+            false,
+            Some(&cache),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
     #[test]
-    fn is_only_made_for_inline_locations() {
-        assert!(SmallFileCache::for_location(false).is_none());
-        assert!(SmallFileCache::for_location(true).is_some());
+    #[cfg(target_os = "linux")]
+    fn is_only_made_for_inline_locations_on_linux() {
+        let root = Path::new("/");
+        assert!(SmallFileCache::for_location(StaticIo::Auto, false, root).is_none());
+        assert!(SmallFileCache::for_location(StaticIo::BlockingPool, false, root).is_none());
+        assert!(SmallFileCache::for_location(StaticIo::Inline, true, root).is_some());
     }
 }
 
@@ -1883,26 +1989,31 @@ mod windows_containment_tests {
 }
 
 /// Small files already read whole, kept per static location and
-/// configuration generation, so a repeated `GET` costs one `stat` instead of
-/// opening, checking, reading and closing the file (doc/BENCHMARKS.md,
-/// 2026-12-20).
+/// configuration generation, so a repeated `GET` costs one metadata query of
+/// its path instead of opening, checking, reading and closing the file
+/// (doc/BENCHMARKS.md, 2026-12-20 for Linux, 2026-12-22 for Windows).
 ///
 /// An entry holds the bytes read through the checked handle, with the
-/// [`FileVersion`] of that handle and the path its request names (the
-/// directory index included). A request uses the entry only while `stat` of
-/// that path still names the same version: the same device and inode, the
-/// same length and the same status change time. Writing, truncating,
-/// replacing or renaming the file over that path changes one of them, and
-/// none of them can be set back. So the bytes served are always the bytes of
-/// the object that passed containment and the access rules under that name.
-/// What it does not see is a directory higher up renamed and the same inode
-/// reached by the same name through a new link: the client then gets the
-/// bytes it got before from that URL.
+/// [`Stamp`] of that handle and the path its request names (the directory
+/// index included). A request uses the entry only while a query of that path
+/// still gives the same stamp. On Linux that is `stat`: the same device and
+/// inode, the same length and the same status change time. On Windows it is
+/// one `NtQueryFullAttributesFile`: the same change, last-write and creation
+/// times, length and attributes. Writing, truncating, replacing or renaming
+/// the file over that path changes the change time, and only a deliberate
+/// `SetFileInformationByHandle` can set it back on Windows (none on Linux).
+/// So the bytes served are the bytes of the object that passed containment
+/// and the access rules under that name. What it does not see is a directory
+/// higher up renamed and the same file reached by the same name through a new
+/// link: the client then gets the bytes it got before from that URL.
 ///
-/// Only where requests run inline (a local filesystem, Linux), only a plain
-/// `GET` of a file of at most [`SMALL_FILE`] bytes, and only without
-/// precompressed sidecars to choose from. At most [`CACHE_BYTES`] are held;
-/// once full, new files are not added until stale entries are dropped.
+/// Only a plain `GET` of a file of at most [`SMALL_FILE`] bytes, and only
+/// without precompressed sidecars to choose from. Only where the check may run
+/// on the connection's thread: where requests run inline (a local filesystem
+/// on Linux), and on Windows also where `static_io` is left to `auto` and the
+/// document root is on a fixed local drive (the miss still opens the file on
+/// the blocking pool). At most [`CACHE_BYTES`] are held; once full, new files
+/// are not added until stale entries are dropped.
 pub struct SmallFileCache {
     entries: std::sync::RwLock<std::collections::HashMap<Box<str>, CachedFile>>,
     bytes: std::sync::atomic::AtomicU64,
@@ -1915,17 +2026,26 @@ const CACHE_ENTRIES: usize = 4_096;
 
 struct CachedFile {
     stat_path: PathBuf,
-    version: FileVersion,
+    stamp: Stamp,
+    /// The version for the compression cache, where the platform has one.
+    version: Option<FileVersion>,
     path: PathBuf,
     bytes: Bytes,
     modified: Option<SystemTime>,
 }
 
 impl SmallFileCache {
-    /// A cache for a location whose requests run inline, on Linux; none
-    /// elsewhere.
-    pub(crate) fn for_location(inline: bool) -> Option<Self> {
-        (inline && cfg!(target_os = "linux")).then(|| Self {
+    /// A cache for a location whose check may run on the connection's thread
+    /// (see the type); none elsewhere.
+    pub(crate) fn for_location(io: StaticIo, inline: bool, document_root: &Path) -> Option<Self> {
+        let allowed = if cfg!(target_os = "linux") {
+            inline
+        } else if cfg!(windows) {
+            inline || (io == StaticIo::Auto && on_fixed_drive(document_root))
+        } else {
+            false
+        };
+        allowed.then(|| Self {
             entries: std::sync::RwLock::default(),
             bytes: std::sync::atomic::AtomicU64::new(0),
         })
@@ -1939,10 +2059,8 @@ impl SmallFileCache {
             .read()
             .unwrap_or_else(|error| error.into_inner());
         let entry = entries.get(uri_path)?;
-        let current = std::fs::metadata(&entry.stat_path)
-            .ok()
-            .and_then(|metadata| FileVersion::of(&metadata));
-        if current != Some(entry.version) {
+        let current = path_stamp(&entry.stat_path).map(|(stamp, _)| stamp);
+        if current != Some(entry.stamp) {
             drop(entries);
             self.remove(uri_path);
             return None;
@@ -1954,14 +2072,15 @@ impl SmallFileCache {
             modified: entry.modified,
             encoding: None,
             inline: true,
-            version: versioned.then_some(entry.version),
+            version: entry.version.filter(|_| versioned),
         })
     }
 
     /// Keeps a file just read whole for `uri_path`, if it is the version that
-    /// its request path names now and there is room.
-    fn insert(&self, document_root: &Path, uri_path: &str, file: &ResolvedFile) {
-        let (FileContent::Read(bytes), Some(version)) = (&file.content, file.version) else {
+    /// its request path names now and there is room. `stamp` is the stamp of
+    /// the handle the bytes were read through.
+    fn insert(&self, document_root: &Path, uri_path: &str, file: &ResolvedFile, stamp: Stamp) {
+        let FileContent::Read(bytes) = &file.content else {
             return;
         };
         let length = bytes.len() as u64;
@@ -1972,20 +2091,20 @@ impl SmallFileCache {
             return;
         };
         let mut stat_path = document_root.join(relative);
-        // `stat` of the path must name the object that was read: a directory
-        // stands for its index, and a path that names something else now
-        // (replaced since the open) is not kept.
-        let Ok(mut metadata) = std::fs::metadata(&stat_path) else {
+        // The path must name the object that was read: a directory stands
+        // for its index, and a path that names something else now (replaced
+        // since the open) is not kept.
+        let Some((mut current, directory)) = path_stamp(&stat_path) else {
             return;
         };
-        if metadata.is_dir() {
+        if directory {
             stat_path.push(INDEX_FILE);
-            let Ok(index) = std::fs::metadata(&stat_path) else {
+            let Some((index, _)) = path_stamp(&stat_path) else {
                 return;
             };
-            metadata = index;
+            current = index;
         }
-        if FileVersion::of(&metadata) != Some(version) {
+        if current != stamp || stamp_is_recent(&stamp) {
             return;
         }
         use std::sync::atomic::Ordering;
@@ -2002,7 +2121,8 @@ impl SmallFileCache {
             uri_path.into(),
             CachedFile {
                 stat_path,
-                version,
+                stamp,
+                version: file.version,
                 path: file.path.clone(),
                 bytes: bytes.clone(),
                 modified: file.modified,
@@ -2028,6 +2148,249 @@ impl SmallFileCache {
         }
     }
 }
+
+/// What a [`SmallFileCache`] entry is checked against: on Unix the
+/// [`FileVersion`] that `stat` gives.
+#[cfg(not(windows))]
+type Stamp = FileVersion;
+
+/// What a [`SmallFileCache`] entry is checked against on Windows. A path
+/// query there gives no file identity, so it is the change time (which every
+/// write, truncation and rename updates) with the last-write and creation
+/// times, the length and the attributes. Not a [`FileVersion`]: many files
+/// unpacked in one timer tick can share all of these, which is harmless for
+/// one URL's successive versions but not for the compression cache, whose
+/// key is the version alone.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    change: i64,
+    write: i64,
+    creation: i64,
+    length: u64,
+    attributes: u32,
+}
+
+/// The stamp of what `path` names now, following links as the open does,
+/// and whether it is a directory.
+#[cfg(not(windows))]
+fn path_stamp(path: &Path) -> Option<(Stamp, bool)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((FileVersion::of(&metadata)?, metadata.is_dir()))
+}
+
+/// The stamp of an open handle, from its metadata.
+#[cfg(not(windows))]
+fn handle_stamp(_file: &std::fs::File, metadata: &std::fs::Metadata) -> Option<Stamp> {
+    FileVersion::of(metadata)
+}
+
+#[cfg(not(windows))]
+fn on_fixed_drive(_document_root: &Path) -> bool {
+    false
+}
+
+/// Linux keeps what `stat` names as soon as it is read (doc/BENCHMARKS.md,
+/// 2026-12-20).
+#[cfg(not(windows))]
+const fn stamp_is_recent(_stamp: &Stamp) -> bool {
+    false
+}
+
+/// How long after its last change a file is left out of the cache on
+/// Windows, in 100 ns units. NTFS takes its times from the system clock,
+/// which moves in ticks of up to 15.6 ms, so two writes of the same length in
+/// one tick leave the same stamp: a copy kept between them would be served
+/// after the second. A file that has not changed for a second can no longer
+/// share a stamp with its next version. This is Git's "racy" index rule.
+#[cfg(windows)]
+const RECENT_CHANGE: i64 = 10_000_000;
+
+/// Whether the file changed too recently to be kept (see [`RECENT_CHANGE`]).
+#[cfg(windows)]
+fn stamp_is_recent(stamp: &Stamp) -> bool {
+    /// 1601-01-01 to 1970-01-01, in 100 ns units.
+    const UNIX_EPOCH_AS_FILETIME: i64 = 116_444_736_000_000_000;
+    let Ok(since_epoch) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
+        return true;
+    };
+    let Ok(ticks) = i64::try_from(since_epoch.as_nanos() / 100) else {
+        return true;
+    };
+    stamp.change.max(stamp.write) > ticks + UNIX_EPOCH_AS_FILETIME - RECENT_CHANGE
+}
+
+#[cfg(windows)]
+mod windows_stamp {
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        path::Path,
+    };
+
+    use super::Stamp;
+
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const FILE_BASIC_INFO_CLASS: i32 = 0;
+    const DRIVE_FIXED: u32 = 3;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: *mut c_void,
+        object_name: *const UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileNetworkOpenInformation {
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        allocation_size: i64,
+        end_of_file: i64,
+        file_attributes: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileBasicInfo {
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        file_attributes: u32,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryFullAttributesFile(
+            attributes: *const ObjectAttributes,
+            information: *mut FileNetworkOpenInformation,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: std::os::windows::io::RawHandle,
+            class: i32,
+            information: *mut c_void,
+            size: u32,
+        ) -> i32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+
+    /// `NtQueryFullAttributesFile` of a verbatim (`\\?\`) path, as the
+    /// canonical document root is: its NT name is the same text after
+    /// `\??\`, so no Win32 normalization is repeated here that the open did
+    /// not do. It follows links as `CreateFileW` does, and runs no open,
+    /// read or name query: on NTFS it is one query-open request, which file
+    /// system filters see as a single callback (no `CREATE`, `READ`,
+    /// `CLEANUP` or name normalization). Any other path gives `None`.
+    pub(super) fn path_stamp(path: &Path) -> Option<(Stamp, bool)> {
+        let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let verbatim = [b'\\', b'\\', b'?', b'\\'].map(u16::from);
+        if !name.starts_with(&verbatim) {
+            return None;
+        }
+        name[1] = u16::from(b'?');
+        let bytes = u16::try_from(name.len() * 2).ok()?;
+        let object_name = UnicodeString {
+            length: bytes,
+            maximum_length: bytes,
+            buffer: name.as_mut_ptr(),
+        };
+        let attributes = ObjectAttributes {
+            length: u32::try_from(size_of::<ObjectAttributes>()).ok()?,
+            root_directory: std::ptr::null_mut(),
+            object_name: &raw const object_name,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut information = FileNetworkOpenInformation::default();
+        // SAFETY: `attributes` points at a counted name in `name`, both live
+        // across the call, and `information` is writable for its full size.
+        let status =
+            unsafe { NtQueryFullAttributesFile(&raw const attributes, &raw mut information) };
+        if status < 0 {
+            return None;
+        }
+        Some((
+            Stamp {
+                change: information.change_time,
+                write: information.last_write_time,
+                creation: information.creation_time,
+                length: u64::try_from(information.end_of_file).ok()?,
+                attributes: information.file_attributes,
+            },
+            information.file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+        ))
+    }
+
+    /// The stamp of an open handle: its `FILE_BASIC_INFO`, one query, with
+    /// the length its metadata already gave.
+    pub(super) fn handle_stamp(
+        file: &std::fs::File,
+        metadata: &std::fs::Metadata,
+    ) -> Option<Stamp> {
+        let mut information = FileBasicInfo::default();
+        // SAFETY: the handle is owned by `file` and outlives this call, and
+        // `information` is writable for the size passed.
+        let succeeded = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FILE_BASIC_INFO_CLASS,
+                (&raw mut information).cast(),
+                u32::try_from(size_of::<FileBasicInfo>()).ok()?,
+            )
+        };
+        (succeeded != 0).then(|| Stamp {
+            change: information.change_time,
+            write: information.last_write_time,
+            creation: information.creation_time,
+            length: metadata.len(),
+            attributes: information.file_attributes,
+        })
+    }
+
+    /// Whether a canonical document root (`\\?\X:\...`) is on a drive
+    /// Windows reports as fixed and local. A network share canonicalizes to
+    /// `\\?\UNC\...`, and a mapped or substituted drive to what it stands
+    /// for, so neither passes.
+    pub(super) fn on_fixed_drive(document_root: &Path) -> bool {
+        let text = document_root.as_os_str().to_string_lossy();
+        let rest = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let drive = rest.as_bytes();
+        if drive.len() < 3
+            || !drive[0].is_ascii_alphabetic()
+            || drive[1] != b':'
+            || drive[2] != b'\\'
+        {
+            return false;
+        }
+        let root: Vec<u16> = rest[..3].encode_utf16().chain([0]).collect();
+        // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the
+        // call.
+        unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    }
+}
+
+#[cfg(windows)]
+use windows_stamp::{handle_stamp, on_fixed_drive, path_stamp};
 
 impl std::fmt::Debug for SmallFileCache {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

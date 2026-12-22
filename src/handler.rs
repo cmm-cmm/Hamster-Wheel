@@ -139,13 +139,14 @@ impl Handler {
         precompressed: Precompressed,
     ) -> Self {
         let inline = io.runs_inline(&document_root);
+        let cache = static_files::SmallFileCache::for_location(io, inline, &document_root);
         Self::Static {
             document_root,
             access,
             inline,
             precompressed,
             versioned: false,
-            cache: static_files::SmallFileCache::for_location(inline).map(Arc::new),
+            cache: cache.map(Arc::new),
         }
     }
 
