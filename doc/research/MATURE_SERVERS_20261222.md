@@ -151,3 +151,23 @@ còn system call nào của Hamster để cắt.
 
 Câu hỏi về `GET /index.html/` trả 404 không liên quan đến đợt này và vẫn để
 nguyên.
+
+## 6. Cách mới tự thử (22/12, chiều)
+
+Min: "Nếu đã không tìm ra cách để cải thiện thì chúng ta tự nghiên cứu ra cách
+mới". Số liệu ở `doc/BENCHMARKS.md`, mục "New methods tried for the cells under
+1.5x".
+
+| Ý tưởng | Kết quả | Quyết định |
+|---|---|---|
+| Gom báo CLEANUP_DONE vào lần ghi response kế tiếp, để server chỉ thức một lần mỗi request | Đúng một `write` mỗi request thay vì hai, nhưng RPS 3.598 so với 3.617 và CPU 1.024 so với 1.016 µs (C16, năm lần) | Không giữ |
+| Bớt đánh thức giữa các luồng runtime | Một luồng tiết kiệm khoảng 36 µs mỗi request Laravel, nhưng ô hello C32 mất 35% | Không đổi mặc định |
+| Gom ghi cho stream 1 MiB | Đã chỉ còn khoảng 3 `writev` và 1 lần đọc ring cho mỗi MiB | Không còn gì để gom |
+| Gửi không copy (`MSG_ZEROCOPY`, `splice`) | Trên loopback kernel vẫn copy vào socket nhận; `splice` đo +2,5% hôm 20/12 | Không làm |
+| Dời GC của PHP ra ngoài request | 0 lần GC tự động trong 4.000 request `/login` | Không có gì để dời |
+| Bỏ qua listener dọn dẹp của Octane khi trạng thái không đổi | Đắt nhất 11–25 µs mỗi listener, nhưng đó là phần cách ly giữa các request | Không làm, rủi ro rò rỉ trạng thái |
+
+Kết luận: phần của Hamster trong một request Laravel còn khoảng 200 trên
+1.020 µs; kể cả bỏ hết cũng chỉ khoảng 1,6x theo CPU, và các cách trên không
+bớt được phần đó. Ô stream 1 MiB và ô static C32 so với RoadRunner bị giới
+hạn bởi kernel và bởi client chạy chung bốn vCPU.

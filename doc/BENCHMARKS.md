@@ -5581,3 +5581,60 @@ fixed duration, CPU of the whole process tree per request:
 - INFERENCE: a thread-per-core runtime would save at most about that 3-4%,
   under the 10% this change would need to be worth its load-balancing risk.
   Not built.
+
+### 2026-12-22 — New methods tried for the cells under 1.5x (Linux)
+
+Asked for: since the mature servers offered nothing more, try methods of our
+own on the cells still under 1.5x (Laravel and the 1 MiB stream against
+FrankenPHP, static 22 B C32 with shared CPUs against RoadRunner). Release of
+`dev` at `f22170c`, same 4 vCPU VM, Laravel pool on PHP 8.5.13 NTS. A/B runs
+alternate the arms with a fresh server each run, fixed duration, CPU of the
+whole process tree per request; medians.
+
+**One report less per Laravel request.** With `respond_before_cleanup` a
+worker writes its response, cleans up, then writes CLEANUP_DONE in a write of
+its own. A prototype held CLEANUP_DONE back whenever the next request was
+already waiting on the input, and sent it in the same write as the next
+response, so the server would be woken once per request instead of twice.
+
+| `/login` W4 C16, five runs each | RPS | CPU µs per request |
+|---|---:|---:|
+| CLEANUP_DONE written at once (current) | 3,617 | 1,016 |
+| held back and sent with the next response | 3,598 | 1,024 |
+
+- FACT: `strace -c` on one worker confirmed one `write` per request instead of
+  two (2,744 writes for 2,713 requests), with one extra `pselect6`.
+- FACT: no change in RPS or CPU beyond noise. Not kept.
+
+**Where the server's Laravel time goes.** `strace -c -f` on the server, 8,000
+`/login` requests at C16: per request 2 `writev`, 1.6 `epoll_wait`, 1.45
+`read`, 1 `recvfrom`, 0.8 `futex`, 0.4 `write`. `perf`: 17% of the server's
+samples in `finish_task_switch` and 15% in `_raw_spin_unlock_irqrestore`
+(waking another task), 56% of samples in the kernel overall.
+
+- INFERENCE: with one runtime thread instead of two the server saves about
+  36 µs of a Laravel request (entry above: 1,043 → 1,007 µs), so wake-ups
+  between runtime threads are about a third of the server's share; the rest
+  is the system calls above. One thread costs the hello C32 cell 35% of its
+  requests, so it cannot be the default.
+
+**The 1 MiB stream.** `strace -c -f`, 2,000 responses at C16: about 3 `writev`
+and 1 `read` of the stream ring per 1 MiB response, so the pieces are already
+written in about 350 KiB batches; nothing is left to batch.
+
+- INFERENCE, not measured: `MSG_ZEROCOPY` or `splice` from the ring would not
+  help on loopback, where the kernel copies the data into the receiving socket
+  anyway; `splice` measured +2.5% on 2026-12-20 and was dropped.
+
+**Laravel garbage collection.** In one process, 4,000 `/login` requests after
+300 to warm up: no automatic GC run (`gc_status()`), so collecting garbage
+outside the request is no lever.
+
+- FACT: Octane's most expensive `RequestReceived` listeners, called directly,
+  are FlushLocaleState 25 µs, FlushLogContext 16, FlushMonologState 11 and
+  FlushSessionState 11 µs. They are the isolation between requests; skipping
+  any of them could leak one request's state into the next. Not touched.
+- INFERENCE: nothing measured here moves the three cells to 1.5x on this host.
+  Hamster's own share of a Laravel request is about 200 µs of 1,020
+  (server about 105, worker system time about 50, adapter about 50); even all
+  of it gone would give about 1.6x by CPU, and what was tried moved none of it.
