@@ -9,7 +9,7 @@ worker answers /hello, /json, /echo, /sse and /stream exactly as
 fixtures/php-worker/worker.php does.
 
   benchmarks/frankenphp_linux.py --frankenphp PATH [--oha PATH]
-      [--roadrunner PATH] [--laravel APP] [--respond-before-cleanup]
+      [--roadrunner PATH] [--laravel APP] [--cleanup-before-response]
       [--compress] [--prefork] [--fpm PATH] [--pin]
       [--apache PATH [--apache-php-module PATH] [--apache-php-conf-d DIR]]
       [--skip-frankenphp] [--symfony APP] [GROUP ...]
@@ -26,8 +26,12 @@ both asked with Chrome's `Accept-Encoding: gzip, deflate, br, zstd`, so both
 send zstd. --laravel names an Octane-enabled Laravel application such as
 the one prepare_scratch_app.sh builds; the run copies Octane's FrankenPHP
 worker stub into its public/ directory and removes it afterwards.
---respond-before-cleanup sets php.respond_before_cleanup on Hamster's Laravel
-pool (the order FrankenPHP's Octane worker uses); Laravel rows record it.
+Hamster's Laravel pool runs with php.respond_before_cleanup, the order
+FrankenPHP's Octane worker always uses (it sends the response, then runs
+Octane's cleanup), so both servers do the same steps before the client has its
+answer. --cleanup-before-response turns it off, Hamster's default for a pool,
+to measure that order; Laravel rows record which. (--respond-before-cleanup,
+the old switch, is still accepted and changes nothing.)
 --prefork sets php.prefork on every Hamster PHP pool: the workers are forked
 from one process that booted the application (Linux). Rows record it. Memory
 is reported as RSS and as PSS summed over the process tree; with prefork the
@@ -587,7 +591,10 @@ def main():
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--pin", action="store_true")
     parser.add_argument("--laravel")
-    parser.add_argument("--respond-before-cleanup", action="store_true")
+    parser.add_argument("--cleanup-before-response", dest="respond_before_cleanup",
+                        action="store_false")
+    parser.add_argument("--respond-before-cleanup", dest="respond_before_cleanup",
+                        action="store_true")
     parser.add_argument("--compress", action="store_true")
     parser.add_argument("--prefork", action="store_true")
     parser.add_argument("--fpm")
