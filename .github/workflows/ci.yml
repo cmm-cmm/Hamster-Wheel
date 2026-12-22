@@ -82,6 +82,47 @@ jobs:
           cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
           cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
 
+  laravel:
+    # The Laravel and PMS suites against a freshly built Laravel 12 + Octane
+    # scratch application, once with Octane's listeners resolved at boot (the
+    # default since 1.0.1's dev line) and once with
+    # HAMSTER_LARAVEL_RESOLVE_LISTENERS=0, so state isolation is proven both
+    # ways (doc/LARAVEL_WORKER_0_4.md).
+    name: Laravel lifecycle (listeners ${{ matrix.listeners }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        listeners: [resolved, unresolved]
+    env:
+      HAMSTER_LARAVEL_TEST_PATH: ${{ github.workspace }}/www/pms-scratch
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP CLI and Laravel's extensions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-sqlite3 php-mbstring php-xml php-curl unzip
+          command -v composer || sudo apt-get install -y --no-install-recommends composer
+          mkdir -p php/8.5
+          ln -sf "$(command -v php)" php/8.5/php
+          php -v
+          composer --version
+
+      - name: Build the scratch Laravel application
+        run: fixtures/php-worker/pms/prepare_scratch_app.sh "$HAMSTER_LARAVEL_TEST_PATH"
+
+      - name: Turn Octane listener resolution off
+        if: matrix.listeners == 'unresolved'
+        run: echo "HAMSTER_LARAVEL_RESOLVE_LISTENERS=0" >> "$GITHUB_ENV"
+
+      - name: Run the ignored Laravel and PMS suites
+        run: cargo test --locked --test php_worker -- --ignored --test-threads=1 laravel pms octane
+
   audit:
     name: Security Audit
     runs-on: ubuntu-latest
