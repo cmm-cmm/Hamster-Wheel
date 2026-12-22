@@ -5442,10 +5442,11 @@ and 1,292-1,404 µs of CPU for the whole process. The same Octane code runs
 - FACT: pinning each worker to its own vCPU changed neither RPS nor CPU
   (two alternated runs each, C1 and C16).
 - FACT: the server makes about seven system calls per request (two `writev`,
-  1.5 `epoll_wait`, one `recvfrom`, 1.4 `read`, 0.7 `futex`, 0.4 `write`);
-  in the hello cells the same path costs about 25 µs, here 120 µs, because
-  each Laravel request leaves the server idle for a millisecond between the
-  client's request and the worker's answer.
+  1.5 `epoll_wait`, one `recvfrom`, 1.4 `read`, 0.7 `futex`, 0.4 `write`).
+  The hello W4 C32 cell spends about 53 µs a request in total, PHP included.
+- INFERENCE: the server's 120 µs here is mostly waking up: each Laravel
+  request leaves the server idle for a millisecond between the client's
+  request and the worker's answer, where the hello cells keep it busy.
 - INFERENCE: with FrankenPHP at about 1,330 µs a request, 1.5x needs Hamster
   at about 890 µs, while Octane's `handle` alone is 825-870 µs in Hamster's
   workers. Even a server and adapter that cost nothing would give about
