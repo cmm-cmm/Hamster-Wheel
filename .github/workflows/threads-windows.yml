@@ -1,0 +1,31 @@
+name: Windows thread probe (temporary)
+on:
+  push:
+    branches: ['bench/windows-threads']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'checksum' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/v1.17.0/oha-windows-amd64.exe" -OutFile bin/oha.exe
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Probe
+        shell: pwsh
+        run: ./benchmarks/support/windows_threads.ps1
