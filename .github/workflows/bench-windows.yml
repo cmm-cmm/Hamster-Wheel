@@ -53,6 +53,23 @@ jobs:
           Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
           fltmc instances 2>$null | Out-String | Write-Output
 
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/v1.17.0/oha-windows-amd64.exe" -OutFile bin/oha.exe
+
+      - name: Interleaved PHP worker runs (4 workers, /hello)
+        shell: pwsh
+        run: ./benchmarks/support/windows_php_ab.ps1
+
       - name: Interleaved static runs
         shell: pwsh
         run: |
@@ -81,6 +98,12 @@ jobs:
             $bR = & $med $b.Rps; $hR = & $med $h.Rps; $bC = & $med $b.CpuUs; $hC = & $med $h.CpuUs; $bP = & $med $b.P99; $hP = & $med $h.P99
             Write-Output ("C{0}: base {1:F0} rps {2:F2} us p99 {3:F3} | head {4:F0} rps {5:F2} us p99 {6:F3} | rps x{7:F2} cpu x{8:F2}" -f $cell.C, $bR, $bC, $bP, $hR, $hC, $hP, ($hR / $bR), ($hC / $bC))
           }
+
+      - name: PHP worker tests on the head build (Windows)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: cargo test --release --locked --target x86_64-pc-windows-msvc --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
 
       - uses: actions/upload-artifact@v7
         if: always()
