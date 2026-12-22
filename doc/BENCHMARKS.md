@@ -5390,3 +5390,87 @@ rows: `benchmarks/results/review_1_0_fp_php85_*_20261221.jsonl` and
   the server does not run faster; the server's own share is what Hamster cuts.
   1.5x on these cells would need PHP to run the application faster, not a
   faster server.
+
+### 2026-12-22 — Where the Laravel and 1 MiB stream cells stop (Linux)
+
+Asked for: the two cells still under 1.5x FrankenPHP after 1.0 (Laravel and
+the 1 MiB stream), measured again, their causes, and what would move them.
+Release build of `dev` at `881a0d7`; FrankenPHP 1.14.1 with PHP 8.5.13 (ZTS)
+from the official image, as in the entry above; oha 1.17.0; same 4 vCPU VM.
+`benchmarks/frankenphp_linux.py laravel` four times (three runs per server
+alternated, medians), once per Hamster arm below, and `stream` once shared and
+once with `--pin`. Raw rows: `benchmarks/results/ceiling_*_20261222.jsonl`.
+
+| Cell | ZTS 8.5 | ZTS 8.5, respond before cleanup | NTS 8.5.13, respond before cleanup | NTS 8.5.13 |
+|---|---:|---:|---:|---:|
+| laravel /login W4 C1 | 1.15x | 1.31x | 1.13x | 1.19x |
+| laravel /login W4 C16 | 1.19x | 1.21x | 1.28x | 1.24x |
+| laravel welcome W4 C1 | 1.21x | 1.23x | 1.24x | 1.04x |
+| laravel welcome W4 C16 | 1.16x | 1.26x | 1.20x | 1.23x |
+
+NTS 8.5.13 is the official `php:8.5.13-cli` image, the same patch release as
+FrankenPHP's PHP; FrankenPHP itself can only run ZTS. FrankenPHP's own medians
+moved by up to 20% between the four runs (`/login` C1 791-898 RPS).
+
+| Cell | Shared CPUs | CPU µs H / F | Pinned | CPU µs H / F |
+|---|---:|---|---:|---|
+| stream 1 MiB in 64 KiB pieces W4 C16 | 1.25x (5,953 / 4,779) | 403 / 507 | 1.22x (4,059 / 3,337) | 487 / 517 |
+| stream sse 20 events W4 C16 | 1.86x | 122 / 210 | 2.24x | 116 / 211 |
+| stream sse 20 events W4 C64 | 1.89x | 110 / 188 | 2.29x | 118 / 216 |
+
+**Laravel: where a request's CPU goes.** Hamster at C16 (`/login`, NTS,
+respond before cleanup), CPU of the server process and of the four workers
+read from `/proc` separately, and the worker's own loop timed with `hrtime`
+in a copy of `laravel_worker.php`:
+
+| Part | µs per request |
+|---|---:|
+| Octane `Worker::handle` (sandbox, 40 `RequestReceived` listeners, kernel, terminate) | 825-870 |
+| of which writing the response frame (`respond`) | 43 |
+| adapter outside it: decode 10-12, build request 17-19, Hamster cleanup 10-12, commit 11-13, rest 6 | 55-60 |
+| server process (user 58-63, system 59-63) | 117-126 |
+| worker system time | 49-59 |
+
+FrankenPHP, its Octane stub timed the same way around `$worker->handle`:
+969-1,256 µs a request inside `handle` (which includes its `Response::send`),
+and 1,292-1,404 µs of CPU for the whole process. The same Octane code runs
+15-25% longer on FrankenPHP's ZTS embed than on Hamster's CLI worker.
+
+- FACT: in one PHP process with no server (`benchmarks/laravel_profile/phases.php`)
+  the same `/login` is 625 µs: listeners through the event dispatcher 152 µs
+  (the same 40 listeners called directly: 95 µs), kernel 357, terminate 99.
+- FACT: pinning each worker to its own vCPU changed neither RPS nor CPU
+  (two alternated runs each, C1 and C16).
+- FACT: the server makes about seven system calls per request (two `writev`,
+  1.5 `epoll_wait`, one `recvfrom`, 1.4 `read`, 0.7 `futex`, 0.4 `write`);
+  in the hello cells the same path costs about 25 µs, here 120 µs, because
+  each Laravel request leaves the server idle for a millisecond between the
+  client's request and the worker's answer.
+- INFERENCE: with FrankenPHP at about 1,330 µs a request, 1.5x needs Hamster
+  at about 890 µs, while Octane's `handle` alone is 825-870 µs in Hamster's
+  workers. Even a server and adapter that cost nothing would give about
+  1.55x by CPU; a realistic server (70-90 µs) and adapter (35-40 µs) give
+  about 1.35-1.4x. Reaching 1.5x needs less PHP work per request than
+  Octane does, not a faster server.
+
+**1 MiB stream: the host's ceiling.** Same build, four workers on PHP 8.3.6
+with FFI, C16, server and workers measured separately, two alternated runs:
+
+| Cell | RPS | server user / system µs | workers user / system µs |
+|---|---:|---|---|
+| stream 1 MiB in 64 KiB pieces (PHP) | 5,610 / 5,687 | 62 / 235, 58 / 245 | 132 / 20, 123 / 23 |
+| the same 1 MiB as a static file (`sendfile`, no PHP) | 5,866 / 6,017 | 43 / 352, 33 / 347 | — |
+
+- FACT: Hamster's PHP stream reaches 94-96% of Hamster's own static file
+  path; the static file against FrankenPHP's PHP stream of the same run is
+  1.23-1.26x.
+- FACT: on loopback the sender's system time includes the receiving side's
+  TCP work, so most of the server's 235-352 µs is the kernel delivering the
+  megabyte to oha, in either server.
+- INFERENCE: with oha taking about 260 µs of the four vCPUs per response,
+  1.5x FrankenPHP (about 7,200 RPS) would need the server and PHP together
+  at about 300 µs a request, below what the kernel's own `sendfile` costs on
+  this host. No change inside Hamster reaches it here; the rest of the gap
+  in the PHP path is the workers' 123-132 µs, worth about 5% at most. The cell
+  would separate the servers more over a real network, where the receiving
+  side's work is not charged to the server.
