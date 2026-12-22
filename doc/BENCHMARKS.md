@@ -5638,3 +5638,40 @@ outside the request is no lever.
   Hamster's own share of a Laravel request is about 200 µs of 1,020
   (server about 105, worker system time about 50, adapter about 50); even all
   of it gone would give about 1.6x by CPU, and what was tried moved none of it.
+
+## Windows static: small files kept, checked by one path query (GitHub Windows runner, 2026-12-22)
+
+Small static files are now kept on Windows as on Linux (`SmallFileCache`,
+doc/STATIC_CONTAINMENT.md, "Kept small files"): a hit costs one
+`NtQueryFullAttributesFile` of the path on the connection's thread instead of
+the open, `GetFinalPathNameByHandleW`, metadata query, read, cleanup and close
+on the blocking pool (8 file-system requests and 24 filter callbacks per GET
+in the 2026-12-15 ETW profile above).
+
+- Host: GitHub `windows-latest` runner, AMD EPYC 9V74, 4 logical processors,
+  shared with the load client; not Min's machine, whose earlier ceiling was
+  about 16k RPS. Only the A/B ratio within one job is meaningful.
+- Workflow `.github/workflows/bench-windows.yml`: release builds of `dev`
+  (234e3f5, base) and the change (head) on the same runner, then
+  `benchmarks/static_http.ps1 -Runs 1` (22 B `/` = `public/index.html`,
+  built-in configuration, `static_io = auto`, 2,000 warm-up requests;
+  40,000 requests at C1, 100,000 at C8 and C32), base and head interleaved,
+  five rounds. Medians of five; CPU is the server process only.
+- Noise check: the same workflow with `dev` against `dev` (278fe71) gave
+  ratios of 1.00 for requests per second at C1, C8 and C32 and 1.00-1.03 for
+  CPU per request.
+
+| Cell | dev RPS | Kept RPS | Ratio | dev CPU µs/req | Kept CPU µs/req | dev p99 ms | Kept p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| C1 | 4,423 | 10,056 | 2.27x | 198.4 | 55.5 | 0.277 | 0.129 |
+| C8 | 8,011 | 43,741 | 5.46x | 298.0 | 50.6 | 1.430 | 0.360 |
+| C32 | 9,082 | 46,664 | 5.14x | 309.5 | 49.7 | 5.444 | 1.452 |
+
+- FACT: every round of every cell moved the same way (head C32 44,171-47,159
+  RPS against base 8,796-9,181).
+- INFERENCE: on this runner the file-system path was over 80% of the server's
+  CPU per small GET; with it gone the remaining cost is HTTP and the socket,
+  as on Linux. A first GET of each file, a file changed in the last second, a
+  conditional or ranged GET, a file over 64 KiB, a location with
+  precompressed sidecars and an explicit `static_io = "blocking_pool"` still
+  take the old path and its old cost.
