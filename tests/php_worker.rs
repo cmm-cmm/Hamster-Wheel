@@ -863,6 +863,67 @@ async fn laravel_fresh_benchmark_baseline_serves_controller_requests() {
     server.stop().await;
 }
 
+/// The worker resolves Octane's own listeners at boot unless
+/// `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` (doc/LARAVEL_WORKER_0_4.md). CI runs
+/// the Laravel and PMS tests once each way; this proves which way the worker
+/// under test really ran, so a green "off" run is not the "on" path again.
+#[tokio::test]
+#[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
+async fn pms_worker_resolves_octane_listeners_only_when_enabled() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("fixtures/php-worker/laravel_worker.php");
+    let app = std::env::var("HAMSTER_LARAVEL_TEST_PATH")
+        .expect("HAMSTER_LARAVEL_TEST_PATH must identify the prepared scratch PMS")
+        .replace('\\', "/");
+    let php_ini = std::env::var("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .unwrap_or_else(|_| format!("{app}/php.ini"))
+        .replace('\\', "/");
+    let enabled = std::env::var("HAMSTER_LARAVEL_RESOLVE_LISTENERS").as_deref() != Ok("0");
+    let runtime = Arc::new(php_runtime_with_env(
+        1,
+        &script,
+        &[
+            ("HAMSTER_LARAVEL_PATH", app.as_str()),
+            ("PHPRC", php_ini.as_str()),
+            ("SESSION_DRIVER", "file"),
+            ("CACHE_STORE", "array"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("APP_ENV", "production"),
+            ("APP_DEBUG", "false"),
+            ("HAMSTER_PMS_PROBE", "1"),
+        ],
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    for _ in 0..3 {
+        let response = server.request(&close_request("/__hamster/listeners")).await;
+        let (headers, body) = split_response(&response);
+        assert!(
+            headers.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "listener probe failed: {}",
+            String::from_utf8_lossy(&response)
+        );
+        let total = json_number(body, "total");
+        let resolved = json_number(body, "resolved");
+        assert!(
+            total >= 30,
+            "Octane registers about forty listeners, saw {total}"
+        );
+        if enabled {
+            assert!(
+                resolved >= 30,
+                "Octane's listeners are resolved at boot, saw {resolved} of {total}"
+            );
+        } else {
+            assert_eq!(
+                resolved, 0,
+                "HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 resolves none"
+            );
+        }
+    }
+    server.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
 async fn pms_w1_isolates_auth_and_retires_after_cleanup_failure() {

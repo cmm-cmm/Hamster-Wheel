@@ -34,6 +34,7 @@ final class HamsterPmsProbeServiceProvider extends ServiceProvider
         Route::get('/__hamster/metadata', [HamsterPmsProbeController::class, 'metadata']);
         Route::get('/__hamster/stream', [HamsterPmsProbeController::class, 'stream']);
         Route::get('/__hamster/event-stream', [HamsterPmsProbeController::class, 'eventStream']);
+        Route::get('/__hamster/listeners', [HamsterPmsProbeController::class, 'listeners']);
 
         Route::middleware('web')->group(function (): void {
             Route::get('/__hamster/auth-seed', [HamsterPmsProbeController::class, 'seed']);
@@ -112,6 +113,35 @@ final class HamsterPmsProbeController
                 yield "event {$index}";
             }
         });
+    }
+
+    /**
+     * How the worker left Octane's own event listeners: `resolved` counts
+     * those laravel_worker.php replaced by their built callable at boot
+     * (none under HAMSTER_LARAVEL_RESOLVE_LISTENERS=0), `total` all of them.
+     *
+     * @return array{resolved:int,total:int}
+     */
+    public function listeners(): array
+    {
+        $resolved = 0;
+        $total = 0;
+        foreach (app('events')->getRawListeners() as $event => $listeners) {
+            if (! is_string($event) || ! str_starts_with($event, 'Laravel\\Octane\\')) {
+                continue;
+            }
+            foreach ($listeners as $listener) {
+                if (is_string($listener) && str_starts_with($listener, 'Laravel\\Octane\\Listeners\\')) {
+                    $total++;
+                } elseif (is_array($listener) && is_object($listener[0] ?? null)
+                    && str_starts_with(get_class($listener[0]), 'Laravel\\Octane\\Listeners\\')) {
+                    $total++;
+                    $resolved++;
+                }
+            }
+        }
+
+        return ['resolved' => $resolved, 'total' => $total];
     }
 
     /** @return array{pid:int,controller_calls:int} */

@@ -103,8 +103,15 @@ $beforeResolve = array_map(
     ),
     $app['events']->getRawListeners()
 );
+// HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 runs the same checks with the rewrite
+// turned off, as an operator would: nothing is resolved and every listener
+// stays as registered (CI runs both).
+$resolveOff = getenv('HAMSTER_LARAVEL_RESOLVE_LISTENERS') === '0';
 $resolvedListeners = hamster_resolve_octane_listeners($app);
-if ($resolvedListeners < 30) {
+if ($resolveOff && $resolvedListeners !== 0) {
+    throw new RuntimeException("HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 still resolved {$resolvedListeners} listeners");
+}
+if (! $resolveOff && $resolvedListeners < 30) {
     throw new RuntimeException("expected Octane's listeners to be resolved, got {$resolvedListeners}");
 }
 foreach ($app['events']->getRawListeners() as $event => $listeners) {
