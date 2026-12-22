@@ -5692,3 +5692,37 @@ memory of the hello and static cells does not carry over to Laravel.
 
 Hamster runs four separate PHP processes, each with its own Laravel
 application, where FrankenPHP's four threads share one process.
+
+## Windows PHP worker: overlapped named pipes for the worker's stdio (GitHub Windows runner, 2026-12-23)
+
+A worker's stdin, stdout and stderr on Windows became overlapped named pipes
+on the server's side (doc/PHP_WORKER.md, "Windows worker stdio: overlapped
+named pipes"), in place of Tokio's blocking adapter over anonymous pipes.
+
+- Host: GitHub `windows-latest`, AMD EPYC 9V74, 4 logical processors, shared
+  with the load client. Official PHP 8.5 NTS x64 from windows.php.net,
+  `fixtures/php-worker/worker.php`, 4 workers, `/hello`.
+- `benchmarks/support/windows_php_ab.ps1` in `.github/workflows/bench-windows.yml`:
+  release builds of `dev` (49631d0, base) and the change (head), oha 1.17.0 for
+  20 s per cell after 2,000 warm-up requests, base and head interleaved,
+  three rounds; medians. Server CPU is the Hamster process alone, PHP CPU the
+  four workers together; threads are the median of one sample a second.
+- What first showed it: `benchmarks/support/windows_threads.ps1` on `dev`, one
+  load at a time for 30 s: idle 15 threads; static 22 B at C16 about 11;
+  static 200 KB at C16 about 83; PHP `/hello` at C8 about 305; at C32 516,
+  Tokio's 512 blocking threads plus the runtime's.
+
+| Cell | dev RPS | Pipes RPS | Ratio | dev server µs/req | Pipes server µs/req | dev p99 ms | Pipes p99 ms | dev threads | Pipes threads |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| W4 C1 | 4,423 | 8,157 | 1.84x | 222.7 | 57.5 | 0.304 | 0.189 | 15 | 7 |
+| W4 C8 | 14,149 | 25,016 | 1.77x | 194.5 | 61.3 | 3.013 | 0.544 | 407 | 7 |
+| W4 C32 | 14,082 | 25,034 | 1.78x | 197.5 | 61.2 | 7.627 | 1.668 | 519 | 7 |
+
+- PHP's own CPU per request did not move (24-28 µs either way).
+- The static cells in the same job, five interleaved rounds: 1.00x, 1.01x
+  and 1.02x requests per second, 0.96-1.01x CPU per request.
+- The ignored PHP worker suite on the head build on that runner: 79 passed,
+  0 failed.
+- INFERENCE: on Windows most of Hamster's CPU per PHP request was the
+  blocking adapter's thread hand-offs, not the protocol; the worker path now
+  costs about what the static path does.

@@ -99,12 +99,6 @@ jobs:
             Write-Output ("C{0}: base {1:F0} rps {2:F2} us p99 {3:F3} | head {4:F0} rps {5:F2} us p99 {6:F3} | rps x{7:F2} cpu x{8:F2}" -f $cell.C, $bR, $bC, $bP, $hR, $hC, $hP, ($hR / $bR), ($hC / $bC))
           }
 
-      - name: PHP worker tests on the head build (Windows)
-        if: always()
-        continue-on-error: true
-        shell: pwsh
-        run: cargo test --release --locked --target x86_64-pc-windows-msvc --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
-
       - uses: actions/upload-artifact@v7
         if: always()
         with:
