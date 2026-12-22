@@ -13,6 +13,11 @@
   `.../public/build`, which answers 404; corrected.
 - NOT VERIFIED: the Compose and Dockerfile examples (no Docker daemon on this host) and
   the Slim example (no Slim application in `www/`).
+- FACT: 1.0.1, a documentation release, was tagged on 2026-12-22 from `main` at `f68068d`
+  (#93). Linux and Windows CI passed; `cargo test --locked` on Windows: 490 passed, 0 failed.
+  The ignored suites were not run: no server code changed since 1.0.0.
+- Release order: publish the tag first, then set `RELEASE` in `website/build.py`, so that
+  no download link on the site points at files that do not exist yet.
 - A push to `main` deploys the site publicly.
 
 ## Previous: 1.0 review (2026-12-21)
