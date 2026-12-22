@@ -1,0 +1,110 @@
+name: Soak
+
+# Long mixed-load soaks of a release build on GitHub's runners, for memory and
+# handle growth over hours (doc/SOAK.md). Push a branch named soak/<anything>
+# to run them on that branch's head. SOAK_MINUTES in the branch's
+# benchmarks/support/soak_minutes.txt, if present, overrides the defaults
+# below. The runners are shared 4-vCPU VMs: the request rates are not
+# benchmarks; what counts is errors, statuses and the memory, descriptor,
+# handle and thread series over time.
+
+on:
+  push:
+    branches: ['soak/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  OHA_VERSION: v1.17.0
+
+jobs:
+  linux:
+    name: Linux soak (full, stream, proxy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP CLI and FPM, and oha
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-fpm procps
+          mkdir -p php/8.5 bin
+          ln -sf "$(command -v php)" php/8.5/php
+          echo "FPM=$(ls /usr/sbin/php-fpm* | head -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL -o bin/oha "https://github.com/hatoo/oha/releases/download/${OHA_VERSION}/oha-linux-amd64"
+          chmod +x bin/oha
+          bin/oha --version
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Soak
+        run: |
+          minutes=300
+          if [ -f benchmarks/support/soak_minutes.txt ]; then minutes=$(cut -d' ' -f1 benchmarks/support/soak_minutes.txt); fi
+          mkdir -p soak-out
+          python3 benchmarks/soak_linux.py --minutes "$minutes" --full --stream --proxy \
+            --oha bin/oha --php-fpm "$FPM" | tee soak-out/soak_linux.jsonl
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-linux
+          path: soak-out/
+
+  windows:
+    name: Windows soak (full stack, proxy)
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          # The newest 8.5 NTS x64 build from windows.php.net (8.5.12 or later:
+          # AGENTS.md). Its SHA-256 is checked against the release listing.
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          php/8.5/php.exe -v
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/$env:OHA_VERSION/oha-windows-amd64.exe" -OutFile bin/oha.exe
+          bin/oha.exe --version
+          Get-Command openssl | Select-Object -ExpandProperty Source
+
+      - name: Build release
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Soak
+        shell: pwsh
+        run: |
+          $minutes = 300
+          if (Test-Path benchmarks/support/soak_minutes.txt) { $minutes = [int]((Get-Content benchmarks/support/soak_minutes.txt -Raw).Trim() -split ' ')[1] }
+          New-Item -ItemType Directory -Force soak-out | Out-Null
+          python benchmarks/soak_windows.py --minutes $minutes --oha bin/oha.exe --output soak-out/soak_windows.jsonl
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-windows
+          path: soak-out/
