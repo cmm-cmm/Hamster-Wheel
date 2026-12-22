@@ -47,7 +47,7 @@ docker images hamster-wheel
 ```sh
 docker build -f packaging/docker/Dockerfile \
   -t hamster-wheel:1.0.1 \
-  --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" \
+  --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" \
   .
 ```
 
@@ -55,7 +55,7 @@ docker build -f packaging/docker/Dockerfile \
 ```powershell
 docker build -f packaging/docker/Dockerfile `
   -t hamster-wheel:1.0.1 `
-  --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" `
+  --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" `
   .
 ```
 

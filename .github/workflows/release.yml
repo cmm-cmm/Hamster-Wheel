@@ -25,7 +25,7 @@ jobs:
     name: Package Windows (x86_64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -43,7 +43,7 @@ jobs:
         with:
           subject-path: target/package/*.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x86_64
           path: |
@@ -54,14 +54,14 @@ jobs:
     name: Package Linux tarball & .deb (Debian 12 / x86_64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Build Linux release binary on Debian 12 (bookworm) for glibc >= 2.34 compatibility
         run: |
           mkdir -p target/bookworm target/package
-          STAMP="$(git describe --always --dirty --abbrev=12)"
+          STAMP="$(git describe --tags --always --dirty --abbrev=12)"
           docker run --rm -v "$PWD":/src -w /src \
             -e CARGO_TARGET_DIR=/src/target/bookworm \
             -e HAMSTER_BUILD_STAMP="$STAMP" \
@@ -81,7 +81,7 @@ jobs:
             target/package/*.tar.gz
             target/package/*.deb
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
           path: |
@@ -94,7 +94,7 @@ jobs:
     name: Build & Publish Docker Image (Docker Hub & GHCR)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -107,7 +107,7 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
         run: |
-          STAMP="$(git describe --always --dirty --abbrev=12)"
+          STAMP="$(git describe --tags --always --dirty --abbrev=12)"
           echo "stamp=$STAMP" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/v}"
@@ -136,7 +136,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: steps.meta.outputs.push == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -144,7 +144,7 @@ jobs:
 
       - name: Log in to Docker Hub
         if: steps.meta.outputs.dockerhub_push == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}

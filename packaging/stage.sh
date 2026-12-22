@@ -77,7 +77,7 @@ stage_common() {
     if [[ -n "${HAMSTER_BUILD_STAMP:-}" ]]; then
         printf '%s\n' "$HAMSTER_BUILD_STAMP" >"$dest_doc/BUILD"
     else
-        git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
+        git -C "$repo_root" describe --tags --always --dirty --abbrev=12 >"$dest_doc/BUILD"
     fi
 }
 

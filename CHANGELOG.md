@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The build stamp named an old tag**: release builds printed `hamster-wheel 1.0.0 (v0.9.1-145-gbfccb7f5e7ef)` because the checkout of a tag in GitHub Actions keeps the tag only as a lightweight one, which `git describe` ignores without `--tags`. `build.rs`, the release workflow, `packaging/stage.sh` and the Dockerfile's example now use `git describe --tags`, so a tagged build prints its own tag.
+
+### Changed
+- **CI actions on Node 24**: `actions/checkout` v7, `actions/upload-artifact` v7 and `docker/login-action` v4, which GitHub's runners were already forcing off the deprecated Node 20.
+
 ## [1.0.1] - 2026-12-22
 
 Documentation release: the server itself is the same as 1.0.0.
