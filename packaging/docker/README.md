@@ -2,99 +2,112 @@
 
 # Hamster Wheel
 
-**Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)**.
+**Hamster Wheel** is a web and PHP application server in one binary, written in **Rust** by **[KonexForge](https://konexforge.com)**. It speaks **HTTP/1.1, HTTP/2 and HTTP/3**, serves static files, runs **persistent PHP workers** (Laravel Octane, Symfony, PSR-15), connects to **PHP-FPM**, and reverse-proxies HTTP and WebSocket traffic.
 
 > **Fast. Simple. Adaptive. Observable. Measured.**
 
-It serves static files with opened-handle root containment, terminates TLS 1.2 / 1.3 with **HTTP/2 enabled by default**, reverse-proxies HTTP & WebSocket traffic, connects to **PHP-FPM / `php-cgi`** over FastCGI v1, and manages **persistent PHP worker pools** (Laravel Octane, Symfony, PSR-15) — all from one compiled binary.
-
-- **Source & Releases:** <https://github.com/cmm-cmm/Hamster-Wheel>
-- **Homepage:** <https://konexforge.com>
-- **License:** MIT (`LICENSE` & `THIRD_PARTY_LICENSES.md` bundled inside `/usr/share/doc/hamster-wheel/`)
+- **Website:** <https://hamsterwheel.konexforge.com> ([Tiếng Việt](https://hamsterwheel.konexforge.com/vi/))
+- **Source and releases:** <https://github.com/cmm-cmm/Hamster-Wheel>
+- **Changelog:** <https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md>
+- **License:** MIT
 
 ---
 
 ## Supported Tags
 
-| Tag | Architecture | Base Image | Notes |
+| Tag | Architecture | Base image | User |
 | --- | --- | --- | --- |
-| `1.0.0`, `latest` | `linux/amd64` | `debian:bookworm-slim` | Non-root user `hamster-wheel` (`uid 10001`, `gid 10001`) |
+| `1.0.1`, `latest` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
+| `1.0.0` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
+| `0.9.1` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 
-Mirror on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.0`
+The same images are on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.1`
+
+**1.0.0 was the first stable release.** The configuration file, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
+
+---
+
+## Features
+
+- **TLS and HTTP:** TLS 1.2 and 1.3, SNI, mutual TLS, OCSP stapling and certificate reload. HTTP/2 is on by default over TLS; HTTP/3 over QUIC is opt-in (`http3 = true`).
+- **Persistent PHP workers:** the application stays booted between requests, with crash recovery, recycling by requests, age, memory or idle time, streamed responses (Server-Sent Events, `StreamedResponse`) and `X-Sendfile`.
+- **FastCGI:** PHP-FPM or `php-cgi` over TCP or a Unix socket, with connection reuse.
+- **Static files:** symlink and path-traversal containment, `ETag`, `304`, ranges, precompressed files, and zstd, Brotli or gzip compression.
+- **Reverse proxy:** streamed bodies, several upstreams with failover and health checks, WebSocket tunnels.
+- **Operations:** configuration check, reload without downtime, JSON logs, request IDs, and `/health`, `/ready` and `/metrics` on a separate listener.
 
 ---
 
 ## Quick Start
-
-Validate the built-in configuration:
-
-```sh
-docker run --rm cmmcmm/hamster-wheel:latest --config /etc/hamster-wheel/hamster.toml --validate
-```
-
-Start serving static files on port `8080` and admin endpoints (`/health`, `/ready`, `/metrics`) on port `9090`:
 
 ```sh
 docker run -d --init \
   --name hamster-wheel \
   -p 8080:8080 \
   -p 127.0.0.1:9090:9090 \
-  cmmcmm/hamster-wheel:latest
-```
+  cmmcmm/hamster-wheel:1.0.1
 
-Test it:
-
-```sh
 curl -i http://127.0.0.1:8080/
 curl -i http://127.0.0.1:9090/ready
 ```
 
-> **Tip:** Always pass `--init` (or `init: true` in Compose) so PID 1 handles signals (`SIGTERM`, `SIGUSR1`, `SIGHUP`) cleanly and reaps child processes.
+Port `8080` serves the site and port `9090` the admin endpoints. The admin endpoints have no authentication, so publish them only to a trusted network.
+
+Print the version, or check the built-in configuration without starting the server:
+
+```sh
+docker run --rm cmmcmm/hamster-wheel:1.0.1 --version
+docker run --rm cmmcmm/hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --validate
+```
+
+Always pass `--init` (or `init: true` in Compose) so signals are forwarded and child processes are reaped.
 
 ---
 
-## Image Layout & Runtime Defaults
+## Image Layout
 
-- **Binary:** `/usr/bin/hamster-wheel`
-- **Default config:** `/etc/hamster-wheel/hamster.toml` (binds `0.0.0.0:8080` and admin `0.0.0.0:9090`)
-- **Default static root:** `/usr/share/hamster-wheel/public`
-- **Bundled PHP worker scripts:** `/usr/share/hamster-wheel/php-worker/` (`worker.php`, `laravel_worker.php`, `symfony_worker.php`, `psr15_worker.php`, `protocol.php`)
-- **Licenses:** `/usr/share/doc/hamster-wheel/LICENSE`, `/usr/share/doc/hamster-wheel/THIRD_PARTY_LICENSES.md`
-- **User:** `hamster-wheel` (`uid=10001`, `gid=10001`) — runs non-root by default.
-- **Stop signal:** `SIGTERM` (triggers graceful drain of in-flight requests).
+| Path | Content |
+| --- | --- |
+| `/usr/bin/hamster-wheel` | Server binary |
+| `/etc/hamster-wheel/hamster.toml` | Default configuration; mount your own over it |
+| `/usr/share/hamster-wheel/public` | Default static root |
+| `/usr/share/hamster-wheel/php-worker/` | PHP worker scripts and the Laravel, Symfony and PSR-15 adapters |
+| `/usr/share/doc/hamster-wheel/` | `LICENSE` and `THIRD_PARTY_LICENSES.md` |
+
+This image does **not** contain PHP. Add it with PHP-FPM or a combined image, both shown below.
+
+Inside a container, listeners must bind to `0.0.0.0`, not `127.0.0.1`. Mounted configuration and certificate files must be readable by uid `10001`.
 
 ---
 
-## Mount Custom Configuration, Static Files & TLS Certificates
+## HTTPS, HTTP/2 and HTTP/3
 
 ```sh
 docker run -d --init \
   --name hamster-wheel \
-  -p 80:8080 \
-  -p 443:8443 \
-  -p 127.0.0.1:9090:9090 \
+  -p 80:80 \
+  -p 443:443 \
+  -p 443:443/udp \
   -v "$(pwd)/hamster.toml:/etc/hamster-wheel/hamster.toml:ro" \
   -v "$(pwd)/public:/srv/www/public:ro" \
   -v "$(pwd)/certs:/etc/hamster-wheel/certs:ro" \
-  cmmcmm/hamster-wheel:1.0.0
+  cmmcmm/hamster-wheel:1.0.1
 ```
 
-Make sure mounted config and certificate files are readable by `uid 10001` (or `gid 10001`, mode `0640`). In `hamster.toml`, bind container listeners to `0.0.0.0:<port>` (and keep `admin` restricted to `127.0.0.1:9090` on the host port publish).
-
-Example TLS listener (`http2` is enabled by default on TLS):
+`hamster.toml`:
 
 ```toml
 [server]
-listen = "0.0.0.0:8080"
+listen = "0.0.0.0:80"
 
 [server.tls]
-listen = "0.0.0.0:8443"
-redirect_cleartext = true
-# http2 = true by default; set http2 = false to opt out
+listen = "0.0.0.0:443"
+redirect_cleartext = true     # HTTP is answered 308 to HTTPS
+http3 = true                  # HTTP/3 is off by default; HTTP/2 is on
 
 [[server.tls.certificates]]
 cert = "/etc/hamster-wheel/certs/fullchain.pem"
-key  = "/etc/hamster-wheel/certs/privkey.pem"
+key = "/etc/hamster-wheel/certs/privkey.pem"
 names = ["example.com"]
 default = true
 
@@ -105,82 +118,175 @@ name = "example.com"
 path = "/"
 handler = "static"
 root = "/srv/www/public"
+precompressed = ["br", "zstd", "gzip"]
 compress = ["zstd", "br", "gzip"]
 ```
 
+Use the same port number inside and outside the container for the TLS listener. The HTTPS redirect and the HTTP/3 `Alt-Svc` header name the port the server listens on, so `-p 443:8443` would send browsers to port `8443`. Docker Engine 20.10 and later lets the non-root user bind ports 80 and 443. The UDP port is needed only for HTTP/3.
+
 ---
 
-## Docker Compose Examples
+## PHP-FPM with Docker Compose
 
-### 1. Hamster Wheel + PHP-FPM Sidecar (FastCGI)
+`compose.yaml`:
 
 ```yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.0.0
+    image: cmmcmm/hamster-wheel:1.0.1
     init: true
     restart: unless-stopped
+    stop_grace_period: 30s
     ports:
       - "8080:8080"
-      - "127.0.0.1:9090:9090"
     volumes:
       - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
-      - ./app/public:/var/www/html/public:ro
+      - ./app:/var/www/html:ro
     depends_on:
       - php-fpm
-    stop_grace_period: 30s
+    networks:
+      - backend
 
   php-fpm:
     image: php:8.5-fpm-bookworm
     restart: unless-stopped
     volumes:
       - ./app:/var/www/html
+    networks:
+      backend:
+        ipv4_address: 172.28.0.10
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 ```
 
-In `hamster.toml`, route PHP requests to `php-fpm:9000` with `handler = "fastcgi"`.
+`hamster.toml`:
 
-### 2. Persistent PHP Worker Image (Multi-Stage with `prefork = true`)
+```toml
+[server]
+listen = "0.0.0.0:8080"
 
-Combine `hamster-wheel` with `php:8.5-cli-bookworm` (use PHP **8.5.12 or later**) to run Laravel Octane / Symfony / PSR-15 persistent workers in one container:
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+deny_names = [".env"]
+
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "/var/www/html/public"
+
+[hosts.locations.fastcgi]
+servers = ["172.28.0.10:9000"]
+index = "index.php"
+```
+
+`servers` takes a numeric address or a Unix socket (`unix:/run/php/fpm.sock`), not a service name, which is why the PHP container has a fixed address. Both containers must see the application at the same path.
+
+---
+
+## Laravel with Persistent Workers
+
+The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.12 or later.
+
+`Dockerfile`:
 
 ```dockerfile
-FROM cmmcmm/hamster-wheel:1.0.0 AS hamster
+FROM cmmcmm/hamster-wheel:1.0.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
+RUN docker-php-ext-install pdo_mysql \
+ && useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
 
 WORKDIR /var/www/app
-COPY . /var/www/app
+COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
 COPY hamster.toml /etc/hamster-wheel/hamster.toml
 
-EXPOSE 8080 9090
-ENTRYPOINT ["/usr/bin/hamster-wheel", "--config", "/etc/hamster-wheel/hamster.toml"]
+USER hamster-wheel
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/hamster-wheel"]
+CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 ```
 
+`hamster.toml`:
+
+```toml
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "localhost"
+aliases = ["127.0.0.1"]
+
+[[hosts.locations]]
+path = "/build"
+handler = "static"
+root = "/var/www/app/public"
+
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+
+[hosts.locations.php]
+executable = "/usr/local/bin/php"
+script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
+workers = 4
+request_timeout = 30
+startup_timeout = 30
+max_requests = 10000
+
+[hosts.locations.php.env]
+HAMSTER_LARAVEL_PATH = "/var/www/app"
+```
+
+`symfony_worker.php` and `psr15_worker.php` are in the same directory. Always copy the binary and the worker scripts from the same image version.
+
 ---
 
-## Zero-Downtime Reload & Graceful Shutdown
+## Reload and Shutdown
 
-- **Transactional config reload (`SIGUSR1`):**
-  ```sh
-  docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
-  docker kill -s USR1 hamster-wheel
-  ```
-- **TLS certificate reload (`SIGHUP`):**
-  ```sh
-  docker kill -s HUP hamster-wheel
-  ```
-- **Graceful drain stop (`SIGTERM`):**
-  ```sh
-  docker stop -t 30 hamster-wheel
-  ```
+```sh
+# Check the edited configuration, then reload it without dropping connections
+docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
+docker kill -s USR1 hamster-wheel
+
+# Reload TLS certificates only
+docker kill -s HUP hamster-wheel
+
+# Finish requests in progress, then stop
+docker stop -t 30 hamster-wheel
+```
+
+Some changes, such as listener addresses and PHP worker settings, need a restart. A reload refuses them and keeps serving the current configuration.
 
 ---
 
-## Documentation & Support
+## Performance
 
-- **Docker Deployment Guide (VI):** <https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_DOCKER.md>
-- **Full Configuration Reference:** <https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml>
-- **Security Policy:** <https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md>
-- **Issues & Bug Reports:** <https://github.com/cmm-cmm/Hamster-Wheel/issues>
+Throughput relative to FrankenPHP 1.14.1, both servers on one 4 vCPU Linux host, medians of three runs (2026-12-21):
+
+| Workload | Hamster Wheel / FrankenPHP |
+| --- | ---: |
+| Static file, 22 B, 32 connections | 1.95x |
+| PHP worker, 4 workers, 32 connections | 1.89x |
+| Server-Sent Events, 4 workers, 16 connections | 1.92x |
+| Streamed 1 MiB response, 4 workers, 16 connections | 1.33x |
+| Laravel 12 `/login`, 4 workers, 16 connections | 1.19x |
+
+These measure the servers without Docker, and your application will differ. Methods, PHP versions and raw data: [BENCHMARKS.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md).
+
+---
+
+## Documentation and Support
+
+- **Every configuration key:** [hamster.reference.toml](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml)
+- **Production deployment:** [DEPLOYMENT.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/DEPLOYMENT.md)
+- **Docker guide in Vietnamese:** [GUIDE_DOCKER.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_DOCKER.md)
+- **Report a bug:** [GitHub Issues](https://github.com/cmm-cmm/Hamster-Wheel/issues)
+- **Report a vulnerability privately:** [SECURITY.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md)

@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="vi" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laravel, Symfony và PSR-15 | Hamster Wheel</title>
+<meta name="description" content="Giữ ứng dụng PHP luôn được nạp sẵn giữa các request, để mỗi request không phải khởi động lại từ đầu.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/laravel-symfony/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/laravel-symfony/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Laravel, Symfony và PSR-15 | Hamster Wheel">
+<meta property="og:description" content="Giữ ứng dụng PHP luôn được nạp sẵn giữa các request, để mỗi request không phải khởi động lại từ đầu.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Laravel, Symfony và PSR-15">
+<meta property="og:locale" content="vi_VN">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Laravel, Symfony và PSR-15",
+   "description": "Giữ ứng dụng PHP luôn được nạp sẵn giữa các request, để mỗi request không phải khởi động lại từ đầu.",
+   "url": "https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/",
+   "inLanguage": "vi",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/vi/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Tài liệu",
+     "item": "https://hamsterwheel.konexforge.com/vi/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Laravel, Symfony và PSR-15",
+     "item": "https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Chuyển tới nội dung</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Điều hướng chính">
+      <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
+      <a href="/vi/#features">Tính năng</a>
+      <a href="/vi/#benchmarks">Hiệu năng</a>
+      <a href="/vi/#download">Tải về</a>
+      <a href="/vi/#faq">Hỏi đáp</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Ngôn ngữ"><a href="/docs/laravel-symfony/" hreflang="en" lang="en">EN</a><a href="/vi/docs/laravel-symfony/" hreflang="vi" lang="vi" aria-current="true">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Đổi giao diện sáng hoặc tối" title="Đổi giao diện sáng hoặc tối">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Tài liệu">
+<p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
+<p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/" aria-current="page">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Tài liệu: Laravel và Symfony</summary>
+<nav aria-label="Tài liệu">
+<p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
+<p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/" aria-current="page">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Laravel, Symfony và PSR-15</h1>
+<p class="lead">Giữ ứng dụng PHP luôn được nạp sẵn giữa các request, để mỗi request không phải khởi động lại từ đầu.</p>
+<h2 id="how">Cách hoạt động<a class="anchor" href="#how" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>PHP truyền thống nạp lại toàn bộ framework cho mỗi request. Với <code>php_worker</code>, Hamster Wheel khởi động vài tiến trình PHP, gọi là worker. Mỗi worker nạp ứng dụng một lần rồi trả lời hết request này đến request khác.</p>
+<p>Vì ứng dụng luôn nằm trong bộ nhớ, code không được giữ dữ liệu của một khách trong biến static hoặc singleton. Với ứng dụng gọi thẳng <code>header()</code> hoặc đọc <code>$_POST</code>, như WordPress, hãy dùng <a href="/vi/docs/php-fpm/">PHP-FPM</a>.</p>
+<h2 id="laravel">Laravel<a class="anchor" href="#laravel" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Cài <a href="https://laravel.com/docs/octane" target="_blank" rel="noopener">Laravel Octane</a> 2 vào ứng dụng. Hamster Wheel dùng code của Octane để tách biệt các request; bạn không cần chọn hay khởi động máy chủ Octane nào.</p>
+<div class="cmd"><pre tabindex="0">cd /var/www/app
+composer require laravel/octane:^2
+php artisan optimize</pre></div>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server]</span>
+<span class="k">listen</span> = <span class="v">"0.0.0.0:8080"</span>
+
+<span class="s">[[hosts]]</span>
+<span class="k">name</span> = <span class="v">"localhost"</span>
+<span class="k">aliases</span> = [<span class="v">"127.0.0.1"</span>]
+
+<span class="c"># CSS và JavaScript đã build, gửi thẳng không qua PHP</span>
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/build"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/var/www/app/public"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/favicon.ico"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/var/www/app/public"</span>
+
+<span class="c"># Mọi thứ còn lại đi vào Laravel</span>
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"php_worker"</span>
+<span class="k">compress</span> = [<span class="v">"zstd"</span>, <span class="v">"br"</span>, <span class="v">"gzip"</span>]
+
+<span class="s">[hosts.locations.php]</span>
+<span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
+<span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/laravel_worker.php"</span>
+<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">request_timeout</span> = <span class="n">30</span>
+<span class="k">startup_timeout</span> = <span class="n">30</span>
+<span class="k">max_requests</span> = <span class="n">10000</span>
+
+<span class="s">[hosts.locations.php.env]</span>
+<span class="k">HAMSTER_LARAVEL_PATH</span> = <span class="v">"/var/www/app"</span></pre></div>
+<p>Trên Windows, dùng <code>executable = "C:/php/8.5/php.exe"</code>, <code>script = "C:/hamster/php-worker/laravel_worker.php"</code> và đường dẫn ứng dụng của bạn.</p>
+<p><strong>File trong <code>public</code>.</strong> Request dưới <code>/</code> đi vào Laravel, và Laravel không gửi file. Hãy cho mỗi thư mục hoặc file công khai một location <code>static</code> riêng, như <code>/build</code> ở trên. Lưu ý <code>root</code> là <code>public</code>, không phải <code>public/build</code>.</p>
+<p><strong>File người dùng tải lên.</strong> <code>php artisan storage:link</code> tạo liên kết dẫn ra ngoài <code>public</code>, và máy chủ từ chối đi theo. Hãy lưu file công khai vào thư mục thật: trong <code>config/filesystems.php</code>, đặt <code>root</code> của disk <code>public</code> là <code>public_path('storage')</code>, rồi thêm location <code>static</code> cho <code>/storage</code>.</p>
+<p><strong>Quyền ghi.</strong> User chạy máy chủ phải ghi được vào <code>storage</code> và <code>bootstrap/cache</code>. Trên Linux, xem <a href="/vi/docs/linux/#permissions">phân quyền</a>.</p>
+<h2 id="symfony">Symfony<a class="anchor" href="#symfony" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Chuẩn bị ứng dụng cho production trước. Cache phải sẵn sàng trước khi worker khởi động.</p>
+<div class="cmd"><pre tabindex="0">composer install --no-dev --optimize-autoloader
+APP_ENV=prod php bin/console cache:warmup</pre></div>
+<div class="cmd"><pre tabindex="0"><span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/assets"</span>
+<span class="k">handler</span> = <span class="v">"static"</span>
+<span class="k">root</span> = <span class="v">"/var/www/app/public"</span>
+
+<span class="s">[[hosts.locations]]</span>
+<span class="k">path</span> = <span class="v">"/"</span>
+<span class="k">handler</span> = <span class="v">"php_worker"</span>
+
+<span class="s">[hosts.locations.php]</span>
+<span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
+<span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/symfony_worker.php"</span>
+<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">request_timeout</span> = <span class="n">30</span>
+<span class="k">startup_timeout</span> = <span class="n">30</span>
+
+<span class="s">[hosts.locations.php.env]</span>
+<span class="k">HAMSTER_SYMFONY_PATH</span> = <span class="v">"/var/www/app"</span>
+<span class="k">APP_ENV</span> = <span class="v">"prod"</span></pre></div>
+<p>Nếu lớp kernel không phải <code>App\Kernel</code>, ghi tên nó vào <code>HAMSTER_SYMFONY_KERNEL</code>.</p>
+<h2 id="psr15">Slim và ứng dụng PSR-15 khác<a class="anchor" href="#psr15" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Dùng <code>psr15_worker.php</code> và đặt <code>HAMSTER_PSR15_ENTRY</code> là một file PHP nhỏ, dựng ứng dụng rồi trả về mà không chạy nó:</p>
+<div class="cmd"><div class="cmd-head">worker-entry.php</div><pre tabindex="0">&lt;?php
+require __DIR__ . '/vendor/autoload.php';
+
+$app = Slim\Factory\AppFactory::create();
+(require __DIR__ . '/app/routes.php')($app);
+
+return [
+    'handler' =&gt; $app,
+    'request_factory' =&gt; new Slim\Psr7\Factory\ServerRequestFactory(),
+    'stream_factory' =&gt; new Slim\Psr7\Factory\StreamFactory(),
+    'uploaded_file_factory' =&gt; new Slim\Psr7\Factory\UploadedFileFactory(),
+];</pre></div>
+<h2 id="workers">Bao nhiêu worker là đủ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Mỗi worker xử lý một request tại một thời điểm. Hãy bắt đầu với một worker cho mỗi nhân CPU. Nếu ứng dụng chủ yếu chờ cơ sở dữ liệu hoặc dịch vụ khác, thử tăng lên. Mỗi worker giữ một bản ứng dụng riêng trong bộ nhớ, với Laravel thường từ 100 MB trở lên.</p>
+<p>Khi tất cả đều bận, request xếp hàng chờ: <code>queue_capacity</code>, mặc định tám chỗ cho mỗi worker. Khi hàng đợi đầy, khách nhận <code>503</code>.</p>
+<h2 id="settings">Các thiết lập hữu ích<a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Đặt trong <code>[hosts.locations.php]</code>:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Thiết lập</th><th scope="col">Mặc định</th><th scope="col">Dùng để</th></tr></thead><tbody><tr><td><code>request_timeout</code></td><td>5 giây</td><td>Dừng request chạy quá lâu. Khách nhận <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 giây</td><td>Cho phép lần khởi động đầu chậm. Với Laravel, dùng 30 trở lên</td></tr><tr><td><code>max_requests</code></td><td>không giới hạn</td><td>Thay worker sau số request này, để tránh rò rỉ bộ nhớ chậm</td></tr><tr><td><code>max_worker_memory</code></td><td>không giới hạn</td><td>Thay worker dùng nhiều hơn số byte này</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Nhận request lớn hơn, tối đa 6 MiB</td></tr><tr><td><code>prefork</code></td><td>tắt</td><td>Chỉ trên Linux: các worker dùng chung bộ nhớ. Cần extension <code>pcntl</code></td></tr></tbody></table></div>
+<p>Worker chỉ được thay giữa hai request. Nếu một worker bị crash, worker mới sẽ thay vào và các worker khác vẫn làm việc bình thường.</p>
+<h2 id="uploads">Tải lên file lớn hơn 6 MB<a class="anchor" href="#uploads" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Một request tới PHP worker tối đa 6 MiB. Với file lớn hơn, hãy tải thẳng lên kho lưu trữ như S3, hoặc dùng <a href="/vi/docs/php-fpm/">PHP-FPM</a> cho riêng đường dẫn đó vì nó không có giới hạn này.</p>
+<h2 id="streaming">Cập nhật trực tiếp và file tải về lớn<a class="anchor" href="#streaming" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Phản hồi dạng stream hoạt động như thường: <code>response()-&gt;stream()</code> và <code>response()-&gt;eventStream()</code> trong Laravel, <code>StreamedResponse</code> trong Symfony. Mỗi stream chiếm một worker cho tới khi kết thúc. Stream không gửi gì trong <code>request_timeout</code> giây sẽ bị cắt, vì vậy thỉnh thoảng hãy gửi một dòng comment.</p>
+<p>Để gửi file lớn mà không chiếm worker, khai báo thư mục chứa chúng:</p>
+<div class="cmd"><pre tabindex="0"><span class="k">sendfile_root</span> = <span class="v">"/var/www/app/storage/app"</span></pre></div>
+<p>Rồi gọi <code>Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTypeHeader()</code> một lần, ví dụ trong phương thức <code>boot</code> của một service provider. Sau đó <code>response()-&gt;download()</code> sẽ giao file cho máy chủ gửi.</p>
+<h2 id="deploy">Sau khi triển khai code mới<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Worker giữ nguyên code đã nạp, nên hãy khởi động lại máy chủ sau mỗi lần triển khai:</p>
+<div class="cmd"><pre tabindex="0">php artisan optimize
+sudo systemctl restart hamster-wheel</pre></div>
+<p>Reload cấu hình không khởi động lại worker. Nếu chỉ có một máy chủ, khởi động lại sẽ gây gián đoạn ngắn trong lúc worker khởi động.</p>
+<h2 id="errors">Xem lỗi PHP<a class="anchor" href="#errors" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Log của framework hoạt động như thường. Những gì PHP ghi ra luồng lỗi sẽ xuất hiện trong <a href="/vi/docs/operations/#logs">log máy chủ</a>. Đừng dùng <code>echo</code> để gỡ lỗi: với worker, nội dung đó không ra tới trang.</p>
+<div class="pager"><a class="prev" href="/vi/docs/https/"><small>Trang trước</small>HTTPS và HTTP/3</a><a class="next" href="/vi/docs/php-fpm/"><small>Trang sau</small>PHP truyền thống (PHP-FPM)</a></div>
+<p class="doc-meta">Dành cho Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/laravel-symfony.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+</main>
+<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#how">Cách hoạt động</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim và ứng dụng PSR-15 khác</a></li><li><a href="#workers">Bao nhiêu worker là đủ</a></li><li><a href="#settings">Các thiết lập hữu ích</a></li><li><a href="#uploads">Tải lên file lớn hơn 6 MB</a></li><li><a href="#streaming">Cập nhật trực tiếp và file tải về lớn</a></li><li><a href="#deploy">Sau khi triển khai code mới</a></li><li><a href="#errors">Xem lỗi PHP</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
+      </div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Phát hành</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Ghi chú phát hành v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Cộng đồng</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Mã nguồn</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Báo lỗi</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Báo lỗ hổng bảo mật</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Đóng góp</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">Giấy phép MIT</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

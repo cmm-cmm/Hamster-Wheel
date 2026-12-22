@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operations | Hamster Wheel</title>
+<meta name="description" content="Reload, stop, logs, health checks and metrics for a server in use.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/operations/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/operations/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/operations/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/operations/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Operations | Hamster Wheel">
+<meta property="og:description" content="Reload, stop, logs, health checks and metrics for a server in use.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/operations/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Operations">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Operations",
+   "description": "Reload, stop, logs, health checks and metrics for a server in use.",
+   "url": "https://hamsterwheel.konexforge.com/docs/operations/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Operations",
+     "item": "https://hamsterwheel.konexforge.com/docs/operations/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/operations/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/operations/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/" aria-current="page">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Operations</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/" aria-current="page">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Operations</h1>
+<p class="lead">Reload, stop, logs, health checks and metrics for a server in use.</p>
+<h2 id="reload">Reload or restart<a class="anchor" href="#reload" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>A reload applies a changed <code>hamster.toml</code> without closing connections. Check the file first:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">System</th><th scope="col">Check, then reload</th></tr></thead><tbody><tr><td>Linux service</td><td><code>sudo hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate</code> then <code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Docker</td><td><code>docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate</code> then <code>docker kill -s USR1 hamster-wheel</code></td></tr><tr><td>Windows</td><td><code>.\hamster-wheel.exe --config hamster.toml --validate</code> then <code>.\hamster-wheel.exe --config hamster.toml --control reload</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">A reload can change</th><th scope="col">A restart is needed for</th></tr></thead><tbody><tr><td>Hosts, aliases, <code>deny_paths</code>, <code>deny_names</code></td><td>Addresses and ports, most HTTPS settings</td></tr><tr><td>Static, redirect and <code>not_found</code> locations</td><td>PHP workers, FastCGI and proxy targets</td></tr><tr><td>Compression, response headers, the three <code>[server]</code> timeouts</td><td>Log files, admin and control settings</td></tr><tr><td><code>redirect_cleartext</code>, log <code>level</code>, request IDs</td><td><code>max_connections</code>, <code>max_body_memory</code></td></tr></tbody></table></div>
+<p>If the file has a mistake, or needs a restart, the reload is refused and the server continues with the old configuration. The message says what is in the way:</p>
+<div class="cmd cmd-out"><pre tabindex="0">cannot reload in place: server.listen changed, which owns a socket, a pipe, a file or a client that a reload must not replace; restart to apply it</pre></div>
+<p>On Linux and in Docker the message is in the log.</p>
+<h2 id="stop">Stop cleanly<a class="anchor" href="#stop" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><code>Ctrl+C</code>, <code>systemctl stop</code>, <code>docker stop</code> and <code>--control stop</code> all do the same: stop accepting, let current requests finish, end the PHP workers. Docker waits only 10 seconds by default, so use <code>docker stop -t 30</code> or <code>stop_grace_period</code>.</p>
+<h2 id="health">Health checks and metrics<a class="anchor" href="#health" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0"><span class="s">[server.admin]</span>
+<span class="k">listen</span> = <span class="v">"127.0.0.1:9090"</span></pre></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Address</th><th scope="col">Answer</th></tr></thead><tbody><tr><td><code>/health</code></td><td><code>200</code> as long as the server runs</td></tr><tr><td><code>/ready</code></td><td><code>200</code> when it can take traffic; <code>503</code> while it stops or when a PHP application has no working process</td></tr><tr><td><code>/metrics</code></td><td>Numbers for <a href="https://prometheus.io" target="_blank" rel="noopener">Prometheus</a></td></tr></tbody></table></div>
+<p>Use <code>/health</code> to decide on a restart, and <code>/ready</code> to decide whether to send traffic. This port has no password: keep it on <code>127.0.0.1</code> or a private network.</p>
+<p>Metrics worth an alert:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Metric</th><th scope="col">Look for</th></tr></thead><tbody><tr><td><code>hamster_requests_total{status="5xx"}</code></td><td>A rise in errors</td></tr><tr><td><code>hamster_php_pool_workers{state="live"}</code></td><td>Fewer than <code>state="target"</code></td></tr><tr><td><code>hamster_php_pool_execution_timeouts_total</code></td><td>Any growth: requests are too slow</td></tr><tr><td><code>hamster_proxy_upstream_down</code></td><td><code>1</code>: a service is not answering</td></tr><tr><td><code>hamster_tls_certificate_expiry_days</code></td><td>Under 14 days</td></tr><tr><td><code>hamster_connections_active</code></td><td>Close to <code>hamster_connections_limit</code></td></tr></tbody></table></div>
+<h2 id="logs">Logs<a class="anchor" href="#logs" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>By default, server messages go to the screen, the systemd journal or <code>docker logs</code>, and requests are not logged. To write both to files:</p>
+<div class="cmd"><pre tabindex="0"><span class="s">[server.log]</span>
+<span class="k">level</span> = <span class="v">"info"</span>
+<span class="k">path</span> = <span class="v">"/var/log/hamster-wheel/server.log"</span>
+<span class="k">rotate_bytes</span> = <span class="n">10485760</span>
+<span class="k">keep</span> = <span class="n">4</span>
+
+<span class="s">[server.access_log]</span>
+<span class="k">path</span> = <span class="v">"/var/log/hamster-wheel/access.jsonl"</span>
+<span class="k">rotate_bytes</span> = <span class="n">104857600</span>
+<span class="k">keep</span> = <span class="n">7</span>
+
+<span class="s">[server.request_id]</span></pre></div>
+<ul><li><strong>Server log:</strong> starts, stops, reloads, PHP errors and failed services.</li><li><strong>Access log:</strong> one line of JSON per request, with address, status, size and time. Query strings are left out, because they can hold passwords or tokens.</li><li><strong>Request ID:</strong> every request gets a code, returned in the <code>X-Request-Id</code> header, written to the access log and passed to your application. With it you can follow one visitor's error through all three.</li><li><strong>Rotation:</strong> at <code>rotate_bytes</code>, the file becomes <code>server.log.1</code>, and <code>keep</code> old files stay. The folder must exist.</li></ul>
+<p>In Docker, leave out <code>path</code> and let Docker collect the output.</p>
+<p>Find failed requests in the access log with <a href="https://jqlang.org" target="_blank" rel="noopener">jq</a>:</p>
+<div class="cmd"><pre tabindex="0">jq -c 'select(.status &gt;= 500) | {target, status, error, total_us}' /var/log/hamster-wheel/access.jsonl</pre></div>
+<h2 id="load-balancer">Behind a load balancer<a class="anchor" href="#load-balancer" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li>Point its health check at <code>/ready</code>. Bind the admin port to a private address it can reach.</li><li>If it handles HTTPS, leave <code>redirect_cleartext</code> off.</li><li>PHP sees the load balancer's address as the visitor's. Set your framework's trusted proxies, such as <code>trustProxies</code> in Laravel, to the load balancer's address.</li></ul>
+<h2 id="checklist">Before you go live<a class="anchor" href="#checklist" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li><code>--validate</code> passes on the server itself.</li><li>HTTP redirects to HTTPS, and certificate renewal has been tried once.</li><li>Private folders answer <code>404</code> in a browser.</li><li>The admin port cannot be reached from the internet.</li><li>Logs are written and rotated.</li><li>The server starts by itself after a reboot.</li><li>You have a backup of <code>hamster.toml</code>, and of your application and its data.</li></ul>
+<h2 id="versions">Versions and upgrades<a class="anchor" href="#versions" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Version 1.0 promises that your configuration, commands, metrics and log format keep working through every 1.x release. The program and its <code>php-worker</code> folder must always come from the same version. How to upgrade: <a href="/docs/windows/#upgrade">Windows</a>, <a href="/docs/linux/#upgrade">Linux</a>. In Docker, change the image's version number and start the container again. What changed: <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">changelog</a>.</p>
+<div class="pager"><a class="prev" href="/docs/reverse-proxy/"><small>Previous</small>Reverse proxy</a><a class="next" href="/docs/troubleshooting/"><small>Next</small>Troubleshooting</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/operations.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#reload">Reload or restart</a></li><li><a href="#stop">Stop cleanly</a></li><li><a href="#health">Health checks and metrics</a></li><li><a href="#logs">Logs</a></li><li><a href="#load-balancer">Behind a load balancer</a></li><li><a href="#checklist">Before you go live</a></li><li><a href="#versions">Versions and upgrades</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

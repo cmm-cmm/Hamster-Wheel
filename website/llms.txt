@@ -1,0 +1,38 @@
+# Hamster Wheel
+
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: {{VERSION}} ({{RELEASE_DATE}}), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
+
+Key facts:
+
+- Configuration is one TOML file. `hamster-wheel --config hamster.toml --validate` checks it without starting anything.
+- Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
+- TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
+- A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
+- Hosts are matched exactly, without wildcards; an unknown Host gets 404. Locations are longest-prefix, without regular expressions.
+- Laravel needs `composer require laravel/octane:^2` and `HAMSTER_LARAVEL_PATH`. Worker request bodies are at most 6 MiB (default 1 MiB).
+- FastCGI `servers` takes a numeric `IP:port` or `unix:/path`, not a host name. `.htaccess` is not read.
+- PHP is not bundled. Tested with PHP 8.3 and 8.5; with PHP 8.5 use 8.5.12 or later, Non Thread Safe on Windows.
+- Separate admin listener with `/health`, `/ready` and `/metrics` (Prometheus); JSON access log; request IDs.
+- Compatibility: configuration schema, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
+- Measured against FrankenPHP 1.14.1 on one 4-vCPU Linux host, 2026-12-21, medians of three runs, requests per second: 22-byte static file at 32 connections 122,204 to 62,747 (1.95x); PHP worker hello, 4 workers, 32 connections 45,677 to 24,128 (1.89x); Server-Sent Events 22,233 to 11,554 (1.92x); 1 MiB stream 5,932 to 4,464 (1.33x); Laravel 12 `/login`, PHP 8.5 on both sides, 3,493 to 2,946 (1.19x).
+
+## Documentation
+
+<!-- docs -->
+- [Vietnamese documentation](https://hamsterwheel.konexforge.com/vi/docs/): the same pages in Vietnamese
+- [Every configuration key](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml): defaults and limits
+- [Everything above in one file](https://hamsterwheel.konexforge.com/llms-full.txt)
+
+## Download
+
+- [Release {{VERSION}}](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v{{VERSION}})
+- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip)
+- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb)
+- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz)
+- [Docker Hub: cmmcmm/hamster-wheel:{{VERSION}}](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+
+## Source
+
+- [GitHub repository](https://github.com/cmm-cmm/Hamster-Wheel)
+- [Changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md)
+- [Benchmarks](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md)

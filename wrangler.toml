@@ -1,6 +1,7 @@
 # The website, https://hamsterwheel.konexforge.com/ - static files in site/, served by a
-# Cloudflare Worker with static assets, like the other Konex Forge sites. No build step: the
-# folder is uploaded as it is. Cloudflare Workers Builds (Git integration with
+# Cloudflare Worker with static assets, like the other Konex Forge sites. No build step
+# at deploy: the folder is uploaded as it is. Its pages are written by `python website/build.py`
+# from website/ and committed; edit the sources there, not the HTML in site/. Cloudflare Workers Builds (Git integration with
 # cmm-cmm/Hamster-Wheel, trigger "Deploy default branch") runs `npx wrangler deploy` on every
 # push to main. By hand, from the repository root:  npx wrangler deploy
 name = "hamster-wheel"

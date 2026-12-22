@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
+Documentation release: the server itself is the same as 1.0.0.
+
+### Added
+- **Documentation on the website**: 13 pages in English and Vietnamese (https://hamsterwheel.konexforge.com/docs/), from a first page on screen to PHP, HTTPS, Docker and operations. The site is generated from `website/` by `python website/build.py`, and CI checks that `site/` matches.
+
+### Fixed
+- **Wrong `root` for `/build` in the guides**: `hamster.reference.toml` and the Windows, Linux and Docker guides paired `path = "/build"` with `root = ".../public/build"`. A static location looks up the whole URL path under `root`, so those files answered 404; the examples now use `.../public`.
+- **Docker guide**: published ports match the listener ports (needed by the HTTPS redirect and HTTP/3), the health check runs in `bash`, `opcache` is no longer installed a second time, and PHP-FPM has a fixed address, since `fastcgi.servers` takes no host names.
+
 ## [1.0.0] - 2026-12-21
 
 First stable release. It carries every change listed under 0.10.0 below, which was prepared but never tagged, and from now on keeps the configuration schema, command line, control commands, admin endpoints, metric names and log records stable within 1.x (doc/PACKAGING_UPGRADE_ROLLBACK.md, "Compatibility"). HTTP/3 stays opt-in.
@@ -98,6 +109,7 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.0.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v1.0.0
 [0.9.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.3.1...v0.9.1
 [0.9.0]: https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1

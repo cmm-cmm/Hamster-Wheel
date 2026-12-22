@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel bằng Docker
 
-Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.0.0 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
+Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.0.1 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
 
 ---
 
@@ -26,18 +26,18 @@ Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Do
 ### Cách A: Kéo trực tiếp từ Docker Hub (Khuyến nghị)
 
 ```sh
-docker pull cmmcmm/hamster-wheel:1.0.0
+docker pull cmmcmm/hamster-wheel:1.0.1
 # Hoặc bản ổn định mới nhất:
 docker pull cmmcmm/hamster-wheel:latest
 ```
 
-(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.0`.)
+(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.1`.)
 
 ### Cách B: Nạp từ gói đóng gói offline
 
 ```sh
-sha256sum -c hamster-wheel-1.0.0-docker-linux-amd64.tar.gz.sha256
-docker load -i hamster-wheel-1.0.0-docker-linux-amd64.tar.gz
+sha256sum -c hamster-wheel-1.0.1-docker-linux-amd64.tar.gz.sha256
+docker load -i hamster-wheel-1.0.1-docker-linux-amd64.tar.gz
 docker images hamster-wheel
 ```
 
@@ -46,7 +46,7 @@ docker images hamster-wheel
 **Linux / macOS:**
 ```sh
 docker build -f packaging/docker/Dockerfile \
-  -t hamster-wheel:1.0.0 \
+  -t hamster-wheel:1.0.1 \
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" \
   .
 ```
@@ -54,15 +54,15 @@ docker build -f packaging/docker/Dockerfile \
 **Windows (PowerShell):**
 ```powershell
 docker build -f packaging/docker/Dockerfile `
-  -t hamster-wheel:1.0.0 `
+  -t hamster-wheel:1.0.1 `
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" `
   .
 ```
 
 Kiểm tra nhãn OCI và cấu hình mặc định:
 ```sh
-docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.0.0
-docker run --rm hamster-wheel:1.0.0 --config /etc/hamster-wheel/hamster.toml --validate
+docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.0.1
+docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 ---
@@ -74,7 +74,7 @@ docker run --rm hamster-wheel:1.0.0 --config /etc/hamster-wheel/hamster.toml --v
 docker run -d --init \
   --name hamster \
   -p 8080:8080 \
-  hamster-wheel:1.0.0
+  hamster-wheel:1.0.1
 
 curl -i http://127.0.0.1:8080/
 
@@ -90,15 +90,17 @@ docker stop -t 30 hamster && docker rm hamster
 
 ### 4.1. Cấu hình `hamster.toml` cho container
 
+Listener TLS phải dùng **cùng một số cổng** bên trong và bên ngoài container: chuyển hướng HTTPS (308) và header `Alt-Svc` của HTTP/3 ghi đúng cổng server đang lắng nghe, nên `-p 443:8443` sẽ đưa trình duyệt tới cổng `8443` không được mở. Docker Engine 20.10 trở lên cho phép user không phải root bind cổng 80/443.
+
 Trong container, nên để `[server.log]` và `[server.access_log]` **không khai báo `path`** để log chảy trực tiếp ra `stdout`/`stderr` cho Docker logging driver / Kubernetes / Loki thu thập (nếu ghi ra file, mount volume thuộc quyền sở hữu `10001:10001`).
 
 ```toml
 [server]
-listen = "0.0.0.0:8080"
+listen = "0.0.0.0:80"
 max_connections = 2048
 
 [server.tls]
-listen = "0.0.0.0:8443"
+listen = "0.0.0.0:443"
 redirect_cleartext = true     # HTTP -> HTTPS (308); HTTP/2 bật mặc định
 min_version = "1.2"
 
@@ -142,7 +144,7 @@ X-Content-Type-Options = "nosniff"
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.0
+    image: hamster-wheel:1.0.1
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -150,14 +152,15 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      - "80:8080"
-      - "443:8443"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"      # chỉ cần khi bật server.tls.http3
     volumes:
       - ./hamster.toml:/etc/hamster-wheel/hamster.toml:ro
       - ./public:/srv/public:ro
       - ./certs:/etc/hamster-wheel/tls:ro
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -176,12 +179,12 @@ Có 2 mô hình triển khai PHP chuẩn với Hamster Wheel trong Docker:
 Ưu điểm: không cần build PHP ZTS tùy biến, cập nhật bản vá PHP trực tiếp từ image chính thức `php:8.5-cli-bookworm`, dùng được `prefork = true` trên Linux.
 
 ```dockerfile
-FROM hamster-wheel:1.0.0 AS hamster
+FROM hamster-wheel:1.0.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 
-# Cài extension PHP ứng dụng cần (pcntl cho prefork = true)
-RUN docker-php-ext-install pcntl opcache pdo_mysql
+# Cài extension PHP ứng dụng cần (pcntl cho prefork = true; OPcache đã có sẵn trong PHP 8.5)
+RUN docker-php-ext-install pcntl pdo_mysql
 
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
@@ -216,7 +219,7 @@ aliases = ["localhost", "127.0.0.1"]
 [[hosts.locations]]
 path = "/build"
 handler = "static"
-root = "/var/www/app/public/build"
+root = "/var/www/app/public"
 
 [[hosts.locations]]
 path = "/"
@@ -243,7 +246,7 @@ Hai container chia sẻ chung volume chứa mã nguồn `/var/www/site` và (tù
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.0
+    image: hamster-wheel:1.0.1
     init: true
     ports:
       - "8080:8080"
@@ -252,11 +255,22 @@ services:
       - ./site:/var/www/site:ro
     depends_on:
       - php-fpm
+    networks:
+      - backend
 
   php-fpm:
     image: php:8.5-fpm-bookworm
     volumes:
       - ./site:/var/www/site:ro
+    networks:
+      backend:
+        ipv4_address: 172.28.0.10
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 ```
 
 Trong `hamster-fpm.toml`:
@@ -267,7 +281,7 @@ handler = "fastcgi"
 root = "/var/www/site"
 
 [hosts.locations.fastcgi]
-servers = ["php-fpm:9000"]    # Hoặc dùng chung volume Unix socket: ["unix:/run/php/fpm.sock"]
+servers = ["172.28.0.10:9000"]  # Chỉ nhận IP:port dạng số, không nhận tên service. Hoặc dùng chung volume Unix socket: ["unix:/run/php/fpm.sock"]
 concurrency = 8
 index = "index.php"
 ```

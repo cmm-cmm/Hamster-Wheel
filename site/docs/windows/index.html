@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install on Windows | Hamster Wheel</title>
+<meta name="description" content="Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/windows/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/windows/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/windows/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/windows/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="Install on Windows | Hamster Wheel">
+<meta property="og:description" content="Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/windows/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Install on Windows">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=4">
+<script src="/assets/site.js?v=4" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Install on Windows",
+   "description": "Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.",
+   "url": "https://hamsterwheel.konexforge.com/docs/windows/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-22",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Install on Windows",
+     "item": "https://hamsterwheel.konexforge.com/docs/windows/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.0</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/windows/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/windows/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/" aria-current="page">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: Windows</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/" aria-current="page">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>Install on Windows</h1>
+<p class="lead">Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.</p>
+<h2 id="install">Download and unpack<a class="anchor" href="#install" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>You need 64-bit Windows. There is no installer, and no Visual C++ runtime to add.</p>
+<div class="cmd"><pre tabindex="0">$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0"
+Invoke-WebRequest "$url/hamster-wheel-1.0.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.0.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+
+<span class="c"># Should print True</span>
+(Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
+
+Expand-Archive hamster-wheel.zip -DestinationPath C:\
+Rename-Item C:\hamster-wheel-1.0.0-windows-x86_64 C:\hamster</pre></div>
+<p>The rest of this page assumes <code>C:\hamster</code>. It holds:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Item</th><th scope="col">What it is</th></tr></thead><tbody><tr><td><code>hamster-wheel.exe</code></td><td>The server</td></tr><tr><td><code>hamster.toml</code></td><td>A starter configuration</td></tr><tr><td><code>public\</code></td><td>The welcome page</td></tr><tr><td><code>php-worker\</code></td><td>Scripts that run Laravel, Symfony and PSR-15 applications</td></tr><tr><td><code>winsw\</code></td><td>Files for running as a Windows service</td></tr></tbody></table></div>
+<h2 id="run">Run it<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">cd C:\hamster
+.\hamster-wheel.exe --config hamster.toml --validate
+.\hamster-wheel.exe --config hamster.toml</pre></div>
+<p>Open &lt;http://localhost:8080&gt;. Press <code>Ctrl+C</code> to stop: requests in progress finish first.</p>
+<p>In <code>hamster.toml</code>, write Windows paths with forward slashes: <code>root = "C:/sites/shop/public"</code>. A single backslash has a special meaning in this format.</p>
+<h2 id="php">Add PHP<a class="anchor" href="#php" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>You need this only for PHP applications.</p>
+<ol><li>Download <strong>PHP 8.5, x64, Non Thread Safe</strong> from <a href="https://windows.php.net/download/" target="_blank" rel="noopener">windows.php.net</a>, version 8.5.12 or later. Do not use the Thread Safe build.</li><li>Unpack it, for example to <code>C:\php\8.5</code>.</li><li>Copy <code>php.ini-production</code> to <code>php.ini</code> and turn on the extensions your application needs.</li><li>Check it: <code>C:\php\8.5\php.exe -v</code> should print the version and <code>NTS</code>.</li></ol>
+<p>Then follow <a href="/docs/laravel-symfony/">Laravel and Symfony</a>, or <a href="/docs/php-fpm/#windows">classic PHP</a> for WordPress and similar applications.</p>
+<h2 id="control">Control a running server<a class="anchor" href="#control" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Give the server a control name, and you can manage it from another window:</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[server.control]</span>
+<span class="k">name</span> = <span class="v">"main"</span></pre></div>
+<div class="cmd"><pre tabindex="0">.\hamster-wheel.exe --config hamster.toml --control status
+.\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-certificates
+.\hamster-wheel.exe --config hamster.toml --control stop</pre></div>
+<p>Run these from the same Windows account as the server. Another account, even an administrator, gets <code>Access is denied</code>. <a href="/docs/operations/">Operations</a> explains what a reload can change.</p>
+<h2 id="service">Start with Windows<a class="anchor" href="#service" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The <code>winsw</code> folder has a template for running Hamster Wheel as a Windows service with <a href="https://github.com/winsw/winsw" target="_blank" rel="noopener">WinSW</a> 2.11.0. The template takes care of stopping cleanly, so PHP requests are not cut off.</p>
+<p>It needs a small helper built on your machine, a separate low-privilege account and a few permissions. Follow the steps in the <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/WINDOWS_OPERATIONS.md" target="_blank" rel="noopener">Windows operations guide</a>, section "WinSW deployment". Keep <code>[server.control]</code> in your configuration: the service uses it to stop the server.</p>
+<h2 id="security">Protect your files and ports<a class="anchor" href="#security" aria-hidden="true" tabindex="-1">#</a></h2>
+<ul><li>Open only ports 80 and 443 in Windows Firewall. Keep the admin port, 9090, closed to the network.</li><li>Let only the service account and administrators read <code>hamster.toml</code> and your private key:</li></ul>
+<div class="cmd"><pre tabindex="0">icacls C:\hamster\hamster.toml /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "NT AUTHORITY\LocalService:(R)"
+icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "NT AUTHORITY\LocalService:(R)"</pre></div>
+<p>Replace <code>NT AUTHORITY\LocalService</code> with the account that runs the server.</p>
+<h2 id="upgrade">Upgrade<a class="anchor" href="#upgrade" aria-hidden="true" tabindex="-1">#</a></h2>
+<ol><li>Unpack the new version into another folder, such as <code>C:\hamster-new</code>.</li><li>Check your configuration with the new program: <code>C:\hamster-new\hamster-wheel.exe --config C:\hamster\hamster.toml --validate</code>.</li><li>Stop the server.</li><li>Keep copies of the old <code>hamster-wheel.exe</code> and <code>php-worker</code>, then replace both with the new ones. They must come from the same version.</li><li>Start the server.</li></ol>
+<p>To go back, stop the server and restore the two copies.</p>
+<div class="pager"><a class="prev" href="/docs/quick-start/"><small>Previous</small>Quick start</a><a class="next" href="/docs/linux/"><small>Next</small>Linux</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/windows.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#install">Download and unpack</a></li><li><a href="#run">Run it</a></li><li><a href="#php">Add PHP</a></li><li><a href="#control">Control a running server</a></li><li><a href="#service">Start with Windows</a></li><li><a href="#security">Protect your files and ports</a></li><li><a href="#upgrade">Upgrade</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0" target="_blank" rel="noopener">Release notes v1.0.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

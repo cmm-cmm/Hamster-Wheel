@@ -1,0 +1,295 @@
+title: Hamster Wheel: máy chủ web và ứng dụng PHP trong một chương trình
+description: Máy chủ web miễn phí, mã nguồn mở cho Windows, Linux và Docker. Chạy Laravel, Symfony và PHP truyền thống, phục vụ file, lo HTTPS với HTTP/2 và HTTP/3, làm reverse proxy.
+---
+<main id="main">
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v{{VERSION}}" target="_blank" rel="noopener">Đã có phiên bản {{VERSION}}</a>
+      <h1>Một máy chủ cho website và <em>ứng dụng PHP</em></h1>
+      <p class="lead">Hamster Wheel giữ Laravel và Symfony luôn nạp sẵn, chạy PHP truyền thống, phục vụ file, lo HTTPS và chuyển request tới dịch vụ khác. Một chương trình, một file cấu hình.</p>
+      <div class="cta">
+        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb" data-linux-title="Tải cho Linux" data-linux-note="Phiên bản {{VERSION}} · Debian và Ubuntu · {{DEB_SIZE}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Tải cho Windows</b><small>Phiên bản {{VERSION}} · ZIP · {{ZIP_SIZE}}</small></span></a>
+        <a class="btn btn-ghost" href="docs:quick-start">Xem hướng dẫn bắt đầu</a>
+      </div>
+      <ul class="checks"><li>Miễn phí, mã nguồn mở (MIT)</li><li>Windows, Linux, Docker</li><li>Không cần phần mềm nào khác</li></ul>
+    </div>
+    <figure class="term">
+      <figcaption class="term-bar"><span>Ví dụ: kiểm tra cấu hình, rồi hỏi máy chủ đang chạy</span><img class="wheel-spin" src="/assets/logo-icon.svg" width="22" height="22" alt=""></figcaption>
+      <pre class="term-body" tabindex="0"><span class="p">&gt; </span>hamster-wheel --config hamster.toml --validate
+<span class="ok">configuration=ok</span>
+listener=http://0.0.0.0:80
+listener=https://0.0.0.0:443
+admin=http://127.0.0.1:9090
+
+<span class="p">&gt; </span>curl -I https://example.com
+<span class="ok">HTTP/2 200</span>
+content-type: text/html; charset=utf-8
+server: HamsterWheel/{{VERSION}}
+
+<span class="p">&gt; </span>curl http://127.0.0.1:9090/ready
+<span class="ok">ready</span></pre>
+    </figure>
+  </div>
+</section>
+
+<section class="sec" id="features">
+  <div class="wrap">
+    <div class="sec-head"><h2>Làm được những gì</h2><p>Mỗi phần dùng riêng được, hoặc kết hợp dưới cùng một tên miền.</p></div>
+    <div class="grid-3">
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 3v4h-4"/></svg></div><h3>Giữ ứng dụng PHP luôn sẵn sàng</h3><p>Ứng dụng Laravel, Symfony và PSR-15 khởi động một lần rồi trả lời hết request này đến request khác. Nếu một tiến trình bị crash, chỉ tiến trình đó được thay.</p><a href="docs:laravel-symfony">Laravel và Symfony →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6 3 12l5 6M16 6l5 6-5 6"/></svg></div><h3>Chạy PHP truyền thống</h3><p>WordPress, wiki và ứng dụng cũ chạy qua PHP-FPM hoặc <code>php-cgi</code> mà không phải sửa code.</p><a href="docs:php-fpm">PHP truyền thống →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Lo phần HTTPS</h3><p>HTTP/2 bật sẵn, còn HTTP/3 chỉ cần một thiết lập. Chứng chỉ gia hạn được nạp mà không ngắt kết nối.</p><a href="docs:https">HTTPS và HTTP/3 →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7"/></svg></div><h3>Phục vụ file</h3><p>Có sẵn nén, bộ nhớ đệm trình duyệt và tải từng phần. Liên kết dẫn ra ngoài thư mục của bạn bị từ chối.</p><a href="docs:static-files">File tĩnh →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h10M10 6l6 6-6 6M20 4v16"/></svg></div><h3>Chuyển tiếp request</h3><p>Đặt phía trước dịch vụ Node, Go hoặc Python, có WebSocket, nhiều máy chủ và kiểm tra sức khỏe.</p><a href="docs:reverse-proxy">Reverse proxy →</a></article>
+      <article class="card"><div class="card-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg></div><h3>Dễ vận hành</h3><p>Kiểm tra cấu hình trước khi dùng, áp dụng không gián đoạn, có log, kiểm tra sức khỏe và số liệu.</p><a href="docs:operations">Vận hành →</a></article>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="benchmarks">
+  <div class="wrap">
+    <div class="sec-head"><h2>Nhanh đến mức nào</h2><p>Số request mỗi giây so với FrankenPHP 1.14.1, trên cùng một máy Linux 4 CPU ảo. Thanh dài hơn là tốt hơn.</p></div>
+    <div class="bench-grid">
+      <bench title="File tĩnh nhỏ, 32 kết nối" hamster="122204" frankenphp="62747">
+      <bench title="PHP worker, script tối thiểu, 32 kết nối" hamster="45677" frankenphp="24128">
+      <bench title="PHP truyền thống, trả JSON, 16 kết nối" hamster="36680" frankenphp="18433">
+      <bench title="Sự kiện trực tiếp (SSE), 16 kết nối" hamster="22233" frankenphp="11554">
+      <bench title="Stream phản hồi 1 MB, 16 kết nối" hamster="5932" frankenphp="4464">
+      <bench title="Trang đăng nhập Laravel 12, 16 kết nối" hamster="3493" frankenphp="2946">
+    </div>
+    <div class="note-box"><span>Mỗi số là trung vị của ba lần chạy ngày 21/12/2026. Ứng dụng thật tốn phần lớn thời gian trong PHP và cơ sở dữ liệu, nên mức cải thiện thường gần với kết quả Laravel.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">Toàn bộ kết quả và cách đo →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="download">
+  <div class="wrap" id="install">
+    <div class="sec-head"><h2>Tải phiên bản {{VERSION}}</h2><p>Phát hành ngày {{RELEASE_DATE_VI}}. Dành cho bộ xử lý Intel và AMD 64-bit.</p></div>
+    <div class="dl">
+      <div class="dl-card">
+        <div class="dl-actions">
+          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Windows</span><span class="dl-btn-sub">ZIP, không cần cài đặt</span></span></span>
+            <span class="dl-size">{{ZIP_SIZE}}</span></a>
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Debian và Ubuntu</span><span class="dl-btn-sub">Gói .deb kèm service systemd</span></span></span>
+            <span class="dl-size">{{DEB_SIZE}}</span></a>
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz">
+            <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Linux khác</span><span class="dl-btn-sub">.tar.gz, chạy từ thư mục bất kỳ</span></span></span>
+            <span class="dl-size">{{TGZ_SIZE}}</span></a>
+        </div>
+        <div class="dl-meta">
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/SHA256SUMS">Mã kiểm tra SHA-256</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v{{VERSION}}" target="_blank" rel="noopener">Ghi chú phát hành</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">Mọi phiên bản</a>
+          <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
+        </div>
+      </div>
+      <div class="dl-steps">
+        <div><h3>Sau đó</h3><ol><li>Giải nén hoặc cài đặt.</li><li>Khởi động và mở <code>http://localhost:8080</code>.</li><li>Trỏ <code>hamster.toml</code> tới website của bạn.</li></ol></div>
+        <p class="dl-req">Để chạy ứng dụng PHP, bạn cần cài thêm PHP. Nên dùng bản 8.5.12 trở lên.</p>
+      </div>
+    </div>
+    <div class="tabs" role="tablist" data-tabs="install" aria-label="Tải phiên bản {{VERSION}}">
+      <button role="tab" id="t-docker" aria-controls="install-docker" aria-selected="true" data-hash="install-docker" type="button">Docker</button>
+      <button role="tab" id="t-windows" aria-controls="install-windows" aria-selected="false" data-hash="install-windows" type="button">Windows</button>
+      <button role="tab" id="t-deb" aria-controls="install-deb" aria-selected="false" data-hash="install-deb" type="button">Debian, Ubuntu</button>
+      <button role="tab" id="t-tarball" aria-controls="install-tarball" aria-selected="false" data-hash="install-tarball" type="button">Linux khác</button>
+      <button role="tab" id="t-source" aria-controls="install-source" aria-selected="false" data-hash="install-source" type="button">Mã nguồn</button>
+    </div>
+    <div class="panel" role="tabpanel" id="install-docker" aria-labelledby="t-docker">
+      <h3 class="panel-title">Docker</h3>
+<code-block info="sh Docker">
+docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:{{VERSION}}
+</code-block>
+      <div class="panel-foot"><span>Image chạy bằng user thường, không phải root.</span><a href="docs:docker">Hướng dẫn đầy đủ →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-windows" aria-labelledby="t-windows">
+      <h3 class="panel-title">Windows</h3>
+<code-block info="powershell Windows">
+Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-windows-x86_64.zip -OutFile hamster-wheel.zip
+Expand-Archive hamster-wheel.zip -DestinationPath C:\
+cd C:\hamster-wheel-{{VERSION}}-windows-x86_64
+.\hamster-wheel.exe --config hamster.toml
+</code-block>
+      <div class="panel-foot"><span>Dùng được trên Windows 10, 11 và Server 2019 trở lên.</span><a href="docs:windows">Hướng dẫn đầy đủ →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-deb" aria-labelledby="t-deb">
+      <h3 class="panel-title">Debian, Ubuntu</h3>
+<code-block info="sh Debian, Ubuntu">
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel_{{VERSION}}-1_amd64.deb
+sudo dpkg -i hamster-wheel_{{VERSION}}-1_amd64.deb
+sudo systemctl enable --now hamster-wheel
+</code-block>
+      <div class="panel-foot"><span>Cần Debian 12, Ubuntu 22.04 trở lên.</span><a href="docs:linux">Hướng dẫn đầy đủ →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-tarball" aria-labelledby="t-tarball">
+      <h3 class="panel-title">Linux khác</h3>
+<code-block info="sh Linux khác">
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v{{VERSION}}/hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz
+tar xzf hamster-wheel-{{VERSION}}-linux-x86_64.tar.gz
+cd hamster-wheel-{{VERSION}}-linux-x86_64
+./bin/hamster-wheel --config hamster.toml
+</code-block>
+      <div class="panel-foot"><span>Cần glibc 2.34 trở lên.</span><a href="docs:linux#tarball">Hướng dẫn đầy đủ →</a></div>
+    </div>
+    <div class="panel" role="tabpanel" id="install-source" aria-labelledby="t-source">
+      <h3 class="panel-title">Mã nguồn</h3>
+<code-block info="sh Mã nguồn">
+git clone https://github.com/cmm-cmm/Hamster-Wheel.git
+cd Hamster-Wheel
+cargo build --release --locked
+./target/release/hamster-wheel
+</code-block>
+      <div class="panel-foot"><span>Cần bộ công cụ Rust ổn định, bản mới.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BUILDING.md" target="_blank" rel="noopener">BUILDING.md →</a></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="config">
+  <div class="wrap">
+    <div class="sec-head"><h2>Một file cấu hình dễ đọc</h2><p>Các ví dụ hoàn chỉnh để bắt đầu. <code>--validate</code> tìm ra lỗi trước khi khách của bạn gặp phải.</p></div>
+    <div class="tabs" role="tablist" data-tabs="config" aria-label="Một file cấu hình dễ đọc">
+      <button role="tab" id="t-cfg-tls" aria-controls="p-cfg-tls" aria-selected="true" data-hash="cfg-tls" type="button">Website có HTTPS</button>
+      <button role="tab" id="t-cfg-laravel" aria-controls="p-cfg-laravel" aria-selected="false" data-hash="cfg-laravel" type="button">Laravel</button>
+      <button role="tab" id="t-cfg-fpm" aria-controls="p-cfg-fpm" aria-selected="false" data-hash="cfg-fpm" type="button">PHP-FPM</button>
+      <button role="tab" id="t-cfg-proxy" aria-controls="p-cfg-proxy" aria-selected="false" data-hash="cfg-proxy" type="button">Reverse proxy</button>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-tls" aria-labelledby="t-cfg-tls">
+      <h3 class="panel-title">Website có HTTPS</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:80"
+
+[server.tls]
+listen = "0.0.0.0:443"
+redirect_cleartext = true
+
+[[server.tls.certificates]]
+cert = "/etc/hamster-wheel/tls/fullchain.pem"
+key = "/etc/hamster-wheel/tls/privkey.pem"
+names = ["example.com"]
+default = true
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "static"
+root = "/srv/www/public"
+compress = ["zstd", "br", "gzip"]
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-laravel" aria-labelledby="t-cfg-laravel">
+      <h3 class="panel-title">Laravel</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/build"
+handler = "static"
+root = "/var/www/app/public"
+
+[[hosts.locations]]
+path = "/"
+handler = "php_worker"
+
+[hosts.locations.php]
+executable = "/usr/bin/php"
+script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
+workers = 4
+request_timeout = 30
+startup_timeout = 30
+
+[hosts.locations.php.env]
+HAMSTER_LARAVEL_PATH = "/var/www/app"
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-fpm" aria-labelledby="t-cfg-fpm">
+      <h3 class="panel-title">PHP-FPM</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "fastcgi"
+root = "/var/www/site"
+
+[hosts.locations.fastcgi]
+servers = ["unix:/run/php/php8.3-fpm.sock"]
+index = "index.php"
+concurrency = 5
+</code-block>
+    </div>
+    <div class="panel" role="tabpanel" id="p-cfg-proxy" aria-labelledby="t-cfg-proxy">
+      <h3 class="panel-title">Reverse proxy</h3>
+<code-block info="toml hamster.toml">
+[server]
+listen = "0.0.0.0:8080"
+
+[[hosts]]
+name = "example.com"
+
+[[hosts.locations]]
+path = "/"
+handler = "proxy"
+
+[hosts.locations.proxy]
+upstreams = ["http://127.0.0.1:3001", "http://127.0.0.1:3002"]
+websocket = true
+</code-block>
+    </div>
+    <div class="panel-foot"><a href="docs:configuration">File được sắp xếp thế nào →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="qualification">
+  <div class="wrap">
+    <div class="sec-head"><h2>Sẵn sàng cho việc thật</h2></div>
+    <div class="grid-3">
+      <article class="card"><h3>Thiết lập của bạn luôn dùng được</h3><p>Cấu hình, lệnh, số liệu và định dạng log giữ tương thích trong mọi bản 1.x.</p></article>
+      <article class="card"><h3>Đã thử dưới tải nặng</h3><p>Các lượt chạy từ 60 phút trở lên, xen kẽ reload và sự cố. Có lượt đã phục vụ 207 triệu request mà không lỗi request nào.</p></article>
+      <article class="card"><h3>Bản phát hành kiểm chứng được</h3><p>Mỗi file tải về có mã SHA-256 và chứng thực của GitHub cho biết nó được build từ mã nguồn nào.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-alt" id="docs">
+  <div class="wrap">
+    <div class="sec-head"><h2>Tài liệu</h2><p>Hướng dẫn từng bước, từ trang đầu tiên tới máy chủ chạy thật.</p></div>
+    <div class="grid-3">
+      <a class="doc-card" href="docs:quick-start"><h3>Bắt đầu nhanh</h3><p>Có trang web hiện lên trong vài phút.</p></a>
+      <a class="doc-card" href="docs:windows"><h3>Windows</h3><p>Cài đặt, thêm PHP, chạy như service.</p></a>
+      <a class="doc-card" href="docs:linux"><h3>Linux</h3><p>Gói cài đặt, phân quyền và systemd.</p></a>
+      <a class="doc-card" href="docs:docker"><h3>Docker</h3><p>Compose, PHP-FPM và image của riêng bạn.</p></a>
+      <a class="doc-card" href="docs:configuration"><h3>Cấu hình</h3><p>File cấu hình hoạt động ra sao, kèm ví dụ.</p></a>
+      <a class="doc-card" href="docs:troubleshooting"><h3>Xử lý sự cố</h3><p>Thông báo, mã trạng thái và cách xử lý.</p></a>
+    </div>
+    <div class="panel-foot"><a href="docs:index">Toàn bộ tài liệu →</a></div>
+  </div>
+</section>
+
+<section class="sec" id="faq">
+  <div class="wrap">
+    <div class="sec-head"><h2>Hỏi đáp</h2></div>
+    <div class="faq">
+      <details open><summary>Tôi có còn cần nginx hoặc Apache không?</summary><p>Không. Hamster Wheel có thể đứng trực tiếp trước internet: tự lo HTTPS, file tĩnh và chuyển hướng. Nó cũng chạy tốt phía sau load balancer.</p></details>
+      <details><summary>Có chạy được WordPress không?</summary><p>WordPress là ứng dụng PHP truyền thống nên phù hợp với cách chạy qua PHP-FPM. Dự án đã kiểm thử DokuWiki và FlatPress theo cách này, nhưng chưa kiểm thử chính WordPress.</p></details>
+      <details><summary>Có kèm PHP không?</summary><p>Không. Bạn tự cài PHP, và chỉ khi cần. Hamster Wheel được kiểm thử với PHP 8.3 và 8.5. Với PHP 8.5, hãy dùng bản 8.5.12 trở lên vì có các bản vá bảo mật của PHP.</p></details>
+      <details><summary>Có tự lấy chứng chỉ HTTPS không?</summary><p>Bản thân nó thì không. Hãy dùng Certbot với Let’s Encrypt, hoặc chứng chỉ bạn đã có. Trang hướng dẫn HTTPS chỉ cách thiết lập để tự gia hạn.</p></details>
+      <details><summary>Có đọc file .htaccess không?</summary><p>Không. Địa chỉ đẹp vẫn hoạt động mà không cần nó, nhưng những thư mục được .htaccess giữ kín phải được liệt kê trong cấu hình. Trang PHP truyền thống có hướng dẫn.</p></details>
+      <details><summary>Khác gì với FrankenPHP?</summary><p>FrankenPHP gắn PHP vào trong máy chủ. Hamster Wheel khởi động các tiến trình PHP thông thường, nên bạn dùng PHP có sẵn của hệ thống, và PHP bị crash không kéo máy chủ dừng theo.</p></details>
+      <details><summary>Vậy Hamster Server là gì?</summary><p>Một sản phẩm khác của KonexForge: chương trình trên Windows có Apache và PHP để phát triển tại máy. Hamster Wheel dùng để chạy website và ứng dụng thật.</p></details>
+    </div>
+  </div>
+</section>
+</main>

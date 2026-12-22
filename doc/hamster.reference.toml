@@ -121,7 +121,8 @@ deny_names = [".env", "composer.json", "composer.lock"]
 [[hosts.locations]]
 path = "/assets"
 handler = "static"
-root = "public/assets"
+root = "public"                  # the whole URL path is looked up under root:
+                                 # /assets/app.css is public/assets/app.css
 static_io = "auto"               # auto | inline | blocking_pool
 precompressed = ["br", "gzip"]   # serve file.br / file.gz sidecars when accepted
 compress = ["zstd", "br", "gzip"]  # compress at request time (doc/COMPRESSION.md);

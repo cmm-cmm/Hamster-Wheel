@@ -15,7 +15,7 @@
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Docker-informational)](doc/INSTALL_WINDOWS_LINUX_DOCKER.md)
 
-**Hamster Wheel** (`hamster-wheel`) is a high-performance, single-binary HTTP/1.1 & HTTP/2 web and application server built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)** · Website: **[hamsterwheel.konexforge.com](https://hamsterwheel.konexforge.com/)** ([Tiếng Việt](https://hamsterwheel.konexforge.com/vi/)).
+**Hamster Wheel** (`hamster-wheel`) is a web and PHP application server in one binary, speaking HTTP/1.1, HTTP/2 and HTTP/3 (opt-in), built in **Rust** (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`) by **[KonexForge](https://konexforge.com)** · Website: **[hamsterwheel.konexforge.com](https://hamsterwheel.konexforge.com/)** ([Tiếng Việt](https://hamsterwheel.konexforge.com/vi/)) · Documentation: **[English](https://hamsterwheel.konexforge.com/docs/)**, **[Tiếng Việt](https://hamsterwheel.konexforge.com/vi/docs/)**.
 
 > **Fast. Simple. Adaptive. Observable. Measured.**
 
@@ -23,7 +23,7 @@ Hamster Wheel treats static files, reverse proxying, FastCGI, and **persistent P
 
 ```text
                     ┌──────────────────────────────┐
-  HTTP/1.1 & HTTP/2 │        Hamster Wheel         │  Admin (/health, /ready, /metrics)
+  HTTP/1.1, 2 and 3 │        Hamster Wheel         │  Admin (/health, /ready, /metrics)
   TLS 1.2 / 1.3  ──▶│  Immutable Compiled Router   │──▶ JSON Access Log & Leveled Log
   mTLS / OCSP       └──────────────┬───────────────┘
                                    │
@@ -40,7 +40,7 @@ Hamster Wheel treats static files, reverse proxying, FastCGI, and **persistent P
 
 ## Key Capabilities
 
-- **Edge-ready TLS & HTTP/2**: TLS 1.2 / 1.3 via `rustls` + `aws-lc-rs`, **HTTP/2 enabled by default on TLS listeners** (opt-out via `http2 = false`), SNI, session resumption, mutual TLS (mTLS), OCSP stapling, transactional certificate reload, and cleartext-to-HTTPS redirect.
+- **TLS, HTTP/2 & HTTP/3**: TLS 1.2 / 1.3 via `rustls` + `aws-lc-rs`, **HTTP/2 enabled by default on TLS listeners** (opt-out via `http2 = false`), HTTP/3 over QUIC opt-in (`http3 = true`), SNI, session resumption, mutual TLS (mTLS), OCSP stapling, transactional certificate reload, and cleartext-to-HTTPS redirect.
 - **Deterministic Routing & Virtual Hosts**: Compiled once at startup/reload into an immutable `RuntimeConfig` with per-location headers, redirects, and host-wide `deny_paths` / `deny_names` rules.
 - **Contained Static File Serving**: Opened-handle filesystem containment on Windows and Linux (preventing path traversal and symlink escapes), conditional requests (`ETag` / `Last-Modified` / `304`), single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
 - **Persistent PHP Worker Pools**: Typed binary stdio protocol with bounded admission, at-most-once execution, automatic crash/TTL/request-limit slot replacement, streamed responses, optional Linux `prefork`, and adapters for **Laravel Octane**, **Symfony**, and **PSR-15**.

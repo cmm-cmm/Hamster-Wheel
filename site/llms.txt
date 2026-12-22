@@ -1,43 +1,50 @@
 # Hamster Wheel
 
-> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT), single-binary HTTP/1.1 & HTTP/2 web and application server written in Rust (`hyper` 1, `tokio`, `tokio-rustls` / `aws-lc-rs`, edition 2024) by KonexForge. It combines edge TLS 1.2/1.3 with HTTP/2 enabled by default, opened-handle static file containment, persistent PHP worker pools (Laravel Octane, Symfony, PSR-15), FastCGI v1 (`php-cgi` and PHP-FPM), and a streaming reverse proxy with bounded WebSockets. Current version: 0.9.1 (2026-12-14) for Windows x86_64, Linux x86_64, and Docker (`linux/amd64`).
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.0.0 (2026-12-21), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
 
 Key facts:
 
-- Platforms: Windows x86_64 (self-contained `+crt-static` ZIP, no VC++ Redistributable required), Linux x86_64 Debian 12+ / Ubuntu 22.04+ `.deb` and relocatable `.tar.gz` (`libc6 >= 2.34`), and Docker (`cmmcmm/hamster-wheel:0.9.1` on Docker Hub, `ghcr.io/cmm-cmm/hamster-wheel:0.9.1` on GHCR, non-root `uid 10001`).
-- TLS & HTTP/2: TLS 1.2 / 1.3 via `tokio-rustls` + `aws-lc-rs`, `server.tls.http2 = true` by default on TLS listeners (opt-out via `http2 = false`), SNI, mTLS, OCSP stapling, cleartext-to-HTTPS redirect, and live transactional certificate reload (`SIGHUP` on Unix, `--control` named pipe on Windows).
-- Static files: opened-handle filesystem containment on Windows and Linux prevents path traversal and symlink escape; supports `ETag`, `Last-Modified`, `304`, single-range `206`, precompressed sidecars (`.br`, `.zst`, `.gz`), and opt-in runtime compression (`zstd`, `br`, `gzip`).
-- Persistent PHP worker pools: spawns trusted PHP 8.5.12+ NTS workers directly (never through a shell or `PATH`) over a typed binary stdio protocol with process-level slot isolation, automatic crash/TTL/request-limit recycling, streamed responses, and optional Linux `prefork`.
-- FastCGI v1: connects to operator-managed `php-cgi` (TCP) or PHP-FPM (Unix domain socket / TCP) with `FCGI_KEEP_CONN` reuse.
-- Reverse proxy: streaming bodies, keep-alive pooling, multi-upstream connect failover, active health checks, and opt-in WebSocket tunneling capped by `proxy.websocket_max_connections` (default `256` per location).
-- Operations: `--validate` dry-run check, transactional zero-downtime config reload (`SIGUSR1` on Unix, `--control` named pipe on Windows), JSON access/lifecycle log + leveled server log with built-in size rotation, `X-Request-Id`, and separate admin listener (`/health`, `/ready`, `/metrics`).
-- Measured performance (release builds on Linux 4 vCPU vs FrankenPHP 1.14.1, same host): HTTPS HTTP/2 static (`4 conn × 8 streams`) 77,453 RPS (p99 0.92 ms, 3.1×); HTTPS HTTP/1.1 static C32 91,936 RPS (1.48×); persistent PHP worker HTTP/2 (`4 × 8`) 38,392 RPS (1.93×).
-- Qualification: three 60-minute Linux soaks (207M, 61M, 59.6M reqs, 0 failed), Windows 43-minute full-stack soak (45.08M reqs, 0 non-proxy errors, 0 leaks), 6 `cargo-fuzz` targets (20m each, 0 open findings), clean `cargo audit --deny warnings`, SHA256SUMS + GitHub Build Provenance Attestations.
+- Configuration is one TOML file. `hamster-wheel --config hamster.toml --validate` checks it without starting anything.
+- Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
+- TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
+- A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
+- Hosts are matched exactly, without wildcards; an unknown Host gets 404. Locations are longest-prefix, without regular expressions.
+- Laravel needs `composer require laravel/octane:^2` and `HAMSTER_LARAVEL_PATH`. Worker request bodies are at most 6 MiB (default 1 MiB).
+- FastCGI `servers` takes a numeric `IP:port` or `unix:/path`, not a host name. `.htaccess` is not read.
+- PHP is not bundled. Tested with PHP 8.3 and 8.5; with PHP 8.5 use 8.5.12 or later, Non Thread Safe on Windows.
+- Separate admin listener with `/health`, `/ready` and `/metrics` (Prometheus); JSON access log; request IDs.
+- Compatibility: configuration schema, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
+- Measured against FrankenPHP 1.14.1 on one 4-vCPU Linux host, 2026-12-21, medians of three runs, requests per second: 22-byte static file at 32 connections 122,204 to 62,747 (1.95x); PHP worker hello, 4 workers, 32 connections 45,677 to 24,128 (1.89x); Server-Sent Events 22,233 to 11,554 (1.92x); 1 MiB stream 5,932 to 4,464 (1.33x); Laravel 12 `/login`, PHP 8.5 on both sides, 3,493 to 2,946 (1.19x).
 
-## Docs
+## Documentation
 
-- [Vietnamese page / Trang tiếng Việt](https://hamsterwheel.konexforge.com/vi/): overview, install guide, architecture, benchmarks and FAQ in Vietnamese
-- [Full description for AI assistants](https://hamsterwheel.konexforge.com/llms-full.txt): complete install commands, TOML presets, benchmarks, operations and FAQ
-- [Windows Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_WINDOWS.md): ZIP, PHP 8.5.12+ NTS, WinSW Service, named-pipe reload
-- [Linux Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_LINUX.md): `.deb` & `.tar.gz`, systemd hardening, `prefork`, PHP-FPM, `SIGUSR1`/`SIGHUP`
-- [Docker Guide (VI)](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_DOCKER.md): Docker Hub, Compose + PHP-FPM, multi-stage PHP worker
-- [Complete Reference Config](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml): every key in `hamster.toml`
-- [Security Review](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/SECURITY_REVIEW_0_9.md): threat model, containment, audits and fuzzing
+- [Hamster Wheel documentation](https://hamsterwheel.konexforge.com/docs/): How to install Hamster Wheel, put a website or PHP application on it, and keep it running.
+- [Quick start](https://hamsterwheel.konexforge.com/docs/quick-start/): Get a page on screen in a few minutes, then replace it with your own site.
+- [Install on Windows](https://hamsterwheel.konexforge.com/docs/windows/): Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.
+- [Install on Linux](https://hamsterwheel.konexforge.com/docs/linux/): Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.
+- [Run with Docker](https://hamsterwheel.konexforge.com/docs/docker/): Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+- [Configuration](https://hamsterwheel.konexforge.com/docs/configuration/): How hamster.toml is organized, how a request finds its handler, and the settings most sites need.
+- [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
+- [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
+- [Laravel, Symfony and PSR-15](https://hamsterwheel.konexforge.com/docs/laravel-symfony/): Keep your PHP application loaded between requests, so each one skips the startup work.
+- [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/): Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
+- [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/): Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
+- [Operations](https://hamsterwheel.konexforge.com/docs/operations/): Reload, stop, logs, health checks and metrics for a server in use.
+- [Troubleshooting](https://hamsterwheel.konexforge.com/docs/troubleshooting/): Find the message or status code you see, and what to do about it.
+- [Vietnamese documentation](https://hamsterwheel.konexforge.com/vi/docs/): the same pages in Vietnamese
+- [Every configuration key](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml): defaults and limits
+- [Everything above in one file](https://hamsterwheel.konexforge.com/llms-full.txt)
 
 ## Download
 
-- [GitHub Release v0.9.1](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v0.9.1)
-- [Windows x86_64 ZIP (+crt-static)](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-windows-x86_64.zip)
-- [Debian / Ubuntu x86_64 .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel_0.9.1-1_amd64.deb)
-- [Linux x86_64 .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v0.9.1/hamster-wheel-0.9.1-linux-x86_64.tar.gz)
-- [Docker Hub (cmmcmm/hamster-wheel)](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+- [Release 1.0.0](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.0)
+- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-windows-x86_64.zip)
+- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel_1.0.0-1_amd64.deb)
+- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.0/hamster-wheel-1.0.0-linux-x86_64.tar.gz)
+- [Docker Hub: cmmcmm/hamster-wheel:1.0.0](https://hub.docker.com/r/cmmcmm/hamster-wheel)
 
 ## Source
 
-- [GitHub Repository](https://github.com/cmm-cmm/Hamster-Wheel): Rust (Edition 2024), MIT License
+- [GitHub repository](https://github.com/cmm-cmm/Hamster-Wheel)
 - [Changelog](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md)
-## Optional
-
-- [Website](https://hamsterwheel.konexforge.com/)
-- [Hamster Server (Windows desktop Apache + PHP dev server)](https://hamsterserver.konexforge.com/)
-- [KonexForge](https://konexforge.com/)
+- [Benchmarks](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md)
