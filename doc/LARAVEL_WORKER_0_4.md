@@ -49,10 +49,20 @@ variable is accepted only when its value is `octane`; omitting it is preferred.
 services with Octane's `octane.warm` list and request-rebuilt legacy singletons
 with `octane.flush`.
 
+Octane's own lifecycle listeners (the classes under `Laravel\Octane\Listeners`)
+are resolved once at boot: each one that is a shared container binding, is not
+queued and does not wait for a database commit is registered with the event
+dispatcher as the `[instance, method]` callable Laravel would otherwise build
+for it on every dispatch. Order and count per event are unchanged, and the
+application's own listeners are left as registered. This saves about 45 µs of
+every request (`doc/research/MATURE_SERVERS_20261222.md`).
+`HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` in the pool's `env` turns it off.
+
 ## Request lifecycle
 
 ```text
 boot Laravel + load deferred providers + warm configured services
+    -> resolve Octane's own lifecycle listeners once
     -> clear bootstrap-resolved scopes
     -> redirect application stdout away from the protocol pipe
     -> READY
