@@ -716,9 +716,13 @@ impl WorkerProcess {
 /// The worker's protocol input: its standard input, or a forked worker's
 /// connection.
 enum WorkerInput {
+    #[cfg_attr(windows, allow(dead_code))]
     Pipe(ChildStdin),
     #[cfg(target_os = "linux")]
     Socket(tokio::net::unix::OwnedWriteHalf),
+    /// A spawned worker's stdin on Windows ([`windows_pipes`]).
+    #[cfg(windows)]
+    NamedPipe(tokio::net::windows::named_pipe::NamedPipeServer),
 }
 
 /// The worker's protocol output: its standard output, or a forked worker's
@@ -726,8 +730,11 @@ enum WorkerInput {
 enum WorkerOutput {
     /// Not on Linux, where a spawned worker's stdout comes with a bulk
     /// socket.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
     Pipe(ChildStdout),
+    /// A spawned worker's stdout on Windows ([`windows_pipes`]).
+    #[cfg(windows)]
+    NamedPipe(tokio::net::windows::named_pipe::NamedPipeServer),
     /// A forked worker's socket.
     #[cfg(target_os = "linux")]
     Socket(tokio::net::unix::OwnedReadHalf),
@@ -746,6 +753,8 @@ impl AsyncWrite for WorkerInput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_write(context, buffer),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_write(context, buffer),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => Pin::new(pipe).poll_write(context, buffer),
         }
     }
 
@@ -758,6 +767,8 @@ impl AsyncWrite for WorkerInput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_write_vectored(context, buffers),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_write_vectored(context, buffers),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => Pin::new(pipe).poll_write_vectored(context, buffers),
         }
     }
 
@@ -766,6 +777,8 @@ impl AsyncWrite for WorkerInput {
             Self::Pipe(pipe) => pipe.is_write_vectored(),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => socket.is_write_vectored(),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => pipe.is_write_vectored(),
         }
     }
 
@@ -774,6 +787,8 @@ impl AsyncWrite for WorkerInput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_flush(context),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_flush(context),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => Pin::new(pipe).poll_flush(context),
         }
     }
 
@@ -782,6 +797,8 @@ impl AsyncWrite for WorkerInput {
             Self::Pipe(pipe) => Pin::new(pipe).poll_shutdown(context),
             #[cfg(target_os = "linux")]
             Self::Socket(socket) => Pin::new(socket).poll_shutdown(context),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => Pin::new(pipe).poll_shutdown(context),
         }
     }
 }
@@ -798,6 +815,8 @@ impl AsyncRead for WorkerOutput {
             Self::Socket(socket) => Pin::new(socket).poll_read(context, buffer),
             #[cfg(target_os = "linux")]
             Self::Split(split) => Pin::new(split.as_mut()).poll_read(context, buffer),
+            #[cfg(windows)]
+            Self::NamedPipe(pipe) => Pin::new(pipe).poll_read(context, buffer),
         }
     }
 }
@@ -943,6 +962,13 @@ impl PhpWorker {
                 .await;
         }
         let mut command = worker_command(&self.config);
+        #[cfg(windows)]
+        let pipes = windows_pipes::attach(&mut command)
+            .await
+            .map_err(|source| PhpWorkerError::Spawn {
+                executable: self.config.executable.clone(),
+                source,
+            })?;
         #[cfg(target_os = "linux")]
         let shared_body = shared_body::attach(&mut command);
         #[cfg(target_os = "linux")]
@@ -987,7 +1013,7 @@ impl PhpWorker {
                 "PHP worker bulk socket could not be registered: {error}"
             ))
         })?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let (stdin, mut stdout) = {
             let stdin = child.stdin.take().ok_or_else(|| {
                 PhpWorkerError::Startup("PHP worker stdin was not piped".to_owned())
@@ -997,11 +1023,19 @@ impl PhpWorker {
             })?;
             (WorkerInput::Pipe(stdin), WorkerOutput::Pipe(stdout))
         };
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| PhpWorkerError::Startup("PHP worker stderr was not piped".to_owned()))?;
-        let stderr_task = spawn_stderr_drain(stderr, Arc::clone(&self.label));
+        #[cfg(windows)]
+        let (stdin, mut stdout, stderr_task) = (
+            WorkerInput::NamedPipe(pipes.stdin),
+            WorkerOutput::NamedPipe(pipes.stdout),
+            spawn_stderr_drain(pipes.stderr, Arc::clone(&self.label)),
+        );
+        #[cfg(not(windows))]
+        let stderr_task = {
+            let stderr = child.stderr.take().ok_or_else(|| {
+                PhpWorkerError::Startup("PHP worker stderr was not piped".to_owned())
+            })?;
+            spawn_stderr_drain(stderr, Arc::clone(&self.label))
+        };
 
         let handshake = match shutdown_phase {
             Some(shutdown_phase) => {
@@ -1885,6 +1919,114 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
         }
     }
     command
+}
+
+/// A spawned worker's stdin, stdout and stderr on Windows: overlapped named
+/// pipes instead of `Stdio::piped()`.
+///
+/// Tokio has no completion-port path for a child's anonymous pipes on
+/// Windows: it wraps each in a blocking file, so every read and write of a
+/// worker's stdio is a job on the blocking pool, and a read waiting for the
+/// next response holds a pool thread the whole time. At about ten thousand
+/// PHP requests a second that kept all 512 blocking threads busy, and a
+/// static file not yet kept queued behind them (doc/SOAK.md, 2026-12-22;
+/// doc/BENCHMARKS.md, 2026-12-23). The parent's end of each pipe here is a
+/// [`NamedPipeServer`], driven by the I/O completion port like a socket. The
+/// child's end is an ordinary synchronous handle, opened from the same name
+/// and passed as its stdio, so PHP sees a pipe exactly as before (`GetFileType`
+/// is `FILE_TYPE_PIPE`, reads block, `PeekNamedPipe` works).
+///
+/// Each pipe is one instance (`first_pipe_instance`, one instance at most),
+/// refuses remote clients, and is opened by this process right after it is
+/// created; the server then checks that its one client is this process, so
+/// no other local process can take a worker's stdio in between.
+#[cfg(windows)]
+mod windows_pipes {
+    use std::{
+        io,
+        os::windows::io::AsRawHandle,
+        process::Stdio,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use tokio::{
+        net::windows::named_pipe::{NamedPipeServer, ServerOptions},
+        process::Command,
+    };
+
+    /// The parent's ends, connected.
+    pub(super) struct Pipes {
+        pub(super) stdin: NamedPipeServer,
+        pub(super) stdout: NamedPipeServer,
+        pub(super) stderr: NamedPipeServer,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetNamedPipeClientProcessId(pipe: std::os::windows::io::RawHandle, pid: *mut u32)
+        -> i32;
+    }
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// One pipe: `outbound` when the parent writes (the child's stdin).
+    async fn pair(outbound: bool) -> io::Result<(NamedPipeServer, std::fs::File)> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        let name = format!(
+            r"\\.\pipe\hamster-wheel-{}-{}-{nonce:08x}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .max_instances(1)
+            .reject_remote_clients(true)
+            .access_inbound(!outbound)
+            .access_outbound(outbound)
+            .create(&name)?;
+        // Synchronous, as the child expects: no FILE_FLAG_OVERLAPPED.
+        let client = std::fs::OpenOptions::new()
+            .read(outbound)
+            .write(!outbound)
+            .open(&name)?;
+        server.connect().await?;
+        let mut client_pid = 0_u32;
+        // SAFETY: the handle is owned by `server` and outlives the call, and
+        // `client_pid` is a writable u32.
+        let found =
+            unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &raw mut client_pid) };
+        if found == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if client_pid != std::process::id() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("worker pipe {name} was opened by process {client_pid}"),
+            ));
+        }
+        Ok((server, client))
+    }
+
+    /// Gives `command` the child's ends of three new pipes and returns the
+    /// parent's. The child's ends live in `command` until it is dropped, as
+    /// `Stdio::piped()` ends did.
+    pub(super) async fn attach(command: &mut Command) -> io::Result<Pipes> {
+        let (stdin, child_stdin) = pair(true).await?;
+        let (stdout, child_stdout) = pair(false).await?;
+        let (stderr, child_stderr) = pair(false).await?;
+        command
+            .stdin(Stdio::from(child_stdin))
+            .stdout(Stdio::from(child_stdout))
+            .stderr(Stdio::from(child_stderr));
+        Ok(Pipes {
+            stdin,
+            stdout,
+            stderr,
+        })
+    }
 }
 
 pub struct PhpWorkerPool {
@@ -4296,7 +4438,7 @@ async fn startup_io_context(child: &mut Child, error: ProtocolError) -> String {
 }
 
 pub(crate) fn spawn_stderr_drain(
-    mut stderr: tokio::process::ChildStderr,
+    mut stderr: impl AsyncRead + Unpin + Send + 'static,
     label: Arc<str>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {

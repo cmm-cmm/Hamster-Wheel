@@ -82,6 +82,37 @@ jobs:
           cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
           cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
 
+  windows-php:
+    # The PHP worker suite against the official PHP 8.5 NTS build on Windows,
+    # where a worker's stdio are overlapped named pipes (doc/PHP_WORKER.md).
+    name: PHP Worker Tests (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP 8.5 NTS
+        shell: pwsh
+        run: |
+          # The newest 8.5 NTS x64 build from windows.php.net, 8.5.12 or later
+          # (AGENTS.md), checked against the listing's SHA-256.
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5 | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          php/8.5/php.exe -v
+
+      - name: Run ignored PHP worker suite
+        run: cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
+
   laravel:
     # The Laravel and PMS suites against a freshly built Laravel 12 + Octane
     # scratch application, once with Octane's listeners resolved at boot (the
