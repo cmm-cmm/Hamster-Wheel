@@ -5475,3 +5475,56 @@ with FFI, C16, server and workers measured separately, two alternated runs:
   in the PHP path is the workers' 123-132 µs, worth about 5% at most. The cell
   would separate the servers more over a real network, where the receiving
   side's work is not charged to the server.
+
+## Lessons from mature servers: LTO and resolved Octane listeners (Linux, 2026-12-22)
+
+Asked for: more performance, learning from mature servers. Research notes:
+`doc/research/MATURE_SERVERS_20261222.md`. Two changes on branch
+`claude/perf-mature-servers`: a release profile with thin LTO and one codegen
+unit, and Octane's own listeners resolved once at boot in
+`laravel_worker.php`. Before: `dev` at `a14b925`, default profile. After: the
+branch at `998fa78`. FrankenPHP 1.14.1 with PHP 8.5.13 (ZTS) from the official
+image; Hamster's worker cells on PHP 8.3.6, its Laravel pool on the official
+`php:8.5.13-cli` (NTS); classic cells on PHP-FPM 8.3 over a Unix socket; oha
+1.17.0; 4 vCPU VM, 15 GiB, shared CPUs. `benchmarks/frankenphp_linux.py --fpm
+static worker stream classic compress` and `... --laravel laravel`, three runs
+per server alternated, medians; the whole before suite, then the whole after
+suite. Raw rows: `benchmarks/results/mature_{before,after}_{main,laravel}_20261222.jsonl`.
+
+| Cell | Before RPS H / F | Ratio | After RPS H / F | Ratio | Hamster CPU µs before → after |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1 | 24,303 / 10,959 | 2.22x | 25,352 / 11,160 | 2.27x | 23 → 21 |
+| static 22 B C32 | 136,584 / 58,141 | 2.35x | 138,734 / 59,934 | 2.31x | 14 → 13 |
+| worker hello W1 C1 | 12,752 / 6,726 | 1.90x | 12,739 / 6,633 | 1.92x | 62 → 61 |
+| worker json W1 C1 | 12,270 / 6,658 | 1.84x | 13,130 / 6,773 | 1.94x | 65 → 60 |
+| worker echo 12 B W1 C1 | 10,209 / 6,016 | 1.70x | 10,844 / 6,238 | 1.74x | 96 → 90 |
+| worker hello W4 C4 | 33,632 / 18,879 | 1.78x | 35,046 / 19,388 | 1.81x | 59 → 56 |
+| worker hello W4 C32 | 49,197 / 23,216 | 2.12x | 52,955 / 23,713 | 2.23x | 54 → 47 |
+| stream sse 20 events W4 C16 | 22,256 / 10,323 | 2.16x | 24,273 / 10,927 | 2.22x | 114 → 112 |
+| stream sse 20 events W4 C64 | 22,573 / 11,848 | 1.91x | 23,625 / 10,813 | 2.18x | 117 → 113 |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 6,684 / 5,223 | 1.28x | 6,819 / 5,110 | 1.33x | 387 → 380 |
+| classic hello 4 C1 | 10,787 / 6,203 | 1.74x | 10,875 / 6,216 | 1.75x | 78 → 76 |
+| classic json 4 C16 | 36,158 / 19,764 | 1.83x | 36,887 / 20,866 | 1.77x | 69 → 67 |
+| compress html 32 KiB zstd C1 | 21,917 / 1,531 | 14.32x | 24,276 / 1,612 | 15.06x | 27 → 24 |
+| compress html 32 KiB zstd C32 | 112,980 / 9,008 | 12.54x | 117,314 / 9,641 | 12.17x | 18 → 17 |
+| laravel /login W4 C1 | 877 / 765 | 1.15x | 988 / 828 | 1.19x | 1,207 → 1,080 |
+| laravel /login W4 C16 | 3,252 / 2,606 | 1.25x | 3,588 / 2,797 | 1.28x | 1,135 → 1,022 |
+| laravel welcome W4 C1 | 710 / 618 | 1.15x | 815 / 676 | 1.21x | 1,480 → 1,275 |
+| laravel welcome W4 C16 | 2,554 / 2,039 | 1.25x | 2,976 / 2,203 | 1.35x | 1,420 → 1,226 |
+
+- FACT: Hamster's CPU per request (server and workers) is 2-13% lower on every
+  non-Laravel cell and 10-14% lower on the Laravel cells.
+- FACT, noise: FrankenPHP, unchanged between the suites, moved by up to 8%
+  (`/login` C1 765 then 828 RPS); ratios move by that much on their own, the
+  CPU per request is the steadier measure.
+- FACT: in one PHP process (`/login`, 10,000 requests, three alternated runs on
+  one CPU) dispatching `RequestReceived` took 139-141 µs through Laravel's
+  dispatcher and 95-97 µs with Octane's listeners resolved.
+- FACT: still under 1.5x FrankenPHP: the four Laravel cells (1.19-1.35x) and
+  the 1 MiB stream (1.33x).
+- Profile A/B, five alternated runs per cell with `linux_http.py` (rows
+  `mature_lto_ab_20261222.jsonl`): thin LTO with one codegen unit against the
+  default profile lowered server CPU per request by 3-14% on the PHP cells
+  (hello W4 C32 37.0 → 31.8 µs) and was within noise on the static cells.
+  mimalloc on top (`mature_mimalloc_ab_20261222.jsonl`) gave -4% to +7% RPS and
+  doubled the server's RSS (8 → 18 MiB); not adopted.
