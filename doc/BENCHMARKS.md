@@ -5528,3 +5528,56 @@ suite. Raw rows: `benchmarks/results/mature_{before,after}_{main,laravel}_202612
   (hello W4 C32 37.0 → 31.8 µs) and was within noise on the static cells.
   mimalloc on top (`mature_mimalloc_ab_20261222.jsonl`) gave -4% to +7% RPS and
   doubled the server's RSS (8 → 18 MiB); not adopted.
+
+### 2026-12-22 — RoadRunner again, and one runtime thread against two (Linux)
+
+Asked for: RoadRunner measured again after the LTO and Octane listener
+changes, and a test of whether a thread-per-core runtime (as Actix, or
+Pingora without work stealing) is worth building. Build: release of `dev` at
+`348f35e` (PR #99). RoadRunner 3.5.0, the official release archive, workers on
+PHP 8.3.6 with `ext-protobuf` 5.37.1 built from the `v37.1` tag; FrankenPHP
+1.14.1 with PHP 8.5.13 (ZTS); oha 1.17.0; same 4 vCPU VM.
+`benchmarks/frankenphp_linux.py --roadrunner … static worker compress`, once
+with shared CPUs and once with `--pin`, three runs per server alternated,
+medians. Raw rows: `benchmarks/results/mature_rr_{shared,pinned}_20261222.jsonl`.
+
+| Cell | H/F shared | H/F pinned | H/R shared | H/R pinned | CPU µs H / F / R, shared |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1 | 2.26x | 2.13x | 1.75x | 1.62x | 21 / 107 / 82 |
+| static 22 B C32 | 2.04x | 4.08x | 1.32x | 2.63x | 14 / 53 / 29 |
+| worker hello W1 C1 | 2.07x | 2.13x | 1.89x | 2.00x | 64 / 208 / 196 |
+| worker json W1 C1 | 1.96x | 2.10x | 2.00x | 1.92x | 58 / 184 / 190 |
+| worker echo 12 B W1 C1 | 1.75x | 1.89x | 1.82x | 2.00x | 84 / 161 / 194 |
+| worker hello W4 C4 | 1.76x | 2.39x | 1.87x | 1.86x | 54 / 119 / 125 |
+| worker hello W4 C32 | 2.16x | 2.81x | 1.98x | 1.96x | 46 / 102 / 98 |
+| compress html 32 KiB zstd C1 | 14.27x | 13.02x | 9.27x | 8.51x | 23 / 623 / 442 |
+| compress html 32 KiB zstd C32 | 12.02x | 19.61x | 8.34x | 13.74x | 16 / 379 / 257 |
+
+- FACT: against RoadRunner one cell is under 1.5x: static 22 B C32 with shared
+  CPUs, 1.32x (110,590 / 83,528 RPS; 1.20x on 2026-12-21). Hamster spent 14
+  µs of CPU a request there, RoadRunner 29; pinned the same cell is 2.63x.
+  Every other cell against either server is 1.62x or more.
+- FACT, `perf` and `strace -c -f` on that cell (C32, 20,000 requests): three
+  system calls a request (`recvfrom`, `statx`, `writev`); the largest user-space
+  items are `malloc`/`free` (about 5%), `memmove` (4%) and the timers of the
+  header read and write progress deadlines (about 3%); the rest is the kernel.
+- INFERENCE: with the client on the same four vCPUs, the shared-CPU static
+  cells are bound by the client; the CPU per request (2.1x less than
+  RoadRunner) is the server's own margin.
+
+**One runtime thread against two.** `server.threads` 1 against the default
+(2 on this host with four PHP workers), same build, three alternated runs of a
+fixed duration, CPU of the whole process tree per request:
+
+| Cell | 1 thread RPS | 2 threads RPS | 1 thread CPU µs | 2 threads CPU µs |
+|---|---:|---:|---:|---:|
+| worker hello W4 C32 | 36,876 | 56,610 | 44.4 | 46.3 |
+| laravel /login W4 C16 (PHP 8.5.13) | 3,548 | 3,551 | 1,007 | 1,043 |
+| laravel /login W4 C1 (PHP 8.5.13) | 975 | 951 | 1,088 | 1,116 |
+
+- FACT: one thread saves 3-4% of CPU per request, which bounds what avoiding
+  wake-ups between runtime threads can give; it cannot serve the hello cell
+  at C32 (35% fewer requests per second).
+- INFERENCE: a thread-per-core runtime would save at most about that 3-4%,
+  under the 10% this change would need to be worth its load-balancing risk.
+  Not built.
