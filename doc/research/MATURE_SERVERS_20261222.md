@@ -128,10 +128,12 @@ còn system call nào của Hamster để cắt.
 ## 5. Đề xuất tiếp
 
 1. **Runtime một thread mỗi lõi (như Actix, hoặc Pingora khi tắt work
-   stealing) cho kết nối HTTP/1.** `perf` cho thấy đánh thức là phần lớn chi phí;
-   tokio đa luồng đôi khi đánh thức thêm một luồng để "steal". Cần thử: chia pool
-   PHP theo runtime để kết nối và worker cùng một luồng. Rủi ro: cân bằng tải
-   kém khi một runtime bận. Chỉ làm nếu thử nghiệm cho thấy lợi ≥ 10%.
+   stealing): đã thử gián tiếp, không làm.** Chạy server với một luồng runtime
+   thay vì hai (mặc định trên máy này) loại bỏ hoàn toàn việc đánh thức giữa
+   các luồng runtime: CPU mỗi request chỉ giảm 3–4% (hello W4 C32 46,3 → 44,4
+   µs; Laravel `/login` C16 1.043 → 1.007 µs), trong khi một luồng không phục
+   vụ nổi ô hello C32 (ít hơn 35% request). Mô hình một thread mỗi lõi vì thế
+   lợi tối đa khoảng 3–4%, dưới ngưỡng 10% đặt ra, mà thêm rủi ro cân bằng tải.
 2. **Đo ô stream 1 MiB với client ở máy khác** (hoặc ít nhất ở CPU riêng và
    network namespace riêng). Trên loopback, phần việc nhận của client bị tính
    vào server, nên ô này đo giới hạn của host hơn là của server.
@@ -140,7 +142,10 @@ còn system call nào của Hamster để cắt.
    có thể làm là tài liệu hướng dẫn người dùng bật `route:cache`, `config:cache`,
    `view:cache` và bỏ listener Octane không dùng; cả hai server đều hưởng lợi
    như nhau nên không đổi tỉ lệ.
-4. RoadRunner chưa được đo lại trong đợt này.
+4. **RoadRunner (đo lại 22/12, sau PR #99):** mọi ô từ 1,62x trở lên, trừ
+   static 22 B C32 khi dùng chung CPU: 1,32x (ngày 21/12: 1,20x). Ở ô đó
+   Hamster tốn 14 µs CPU mỗi request, RoadRunner 29; khi chia CPU riêng là
+   2,63x. INFERENCE: ô này bị giới hạn bởi client chạy chung bốn vCPU.
 
 Câu hỏi về `GET /index.html/` trả 404 không liên quan đến đợt này và vẫn để
 nguyên.
