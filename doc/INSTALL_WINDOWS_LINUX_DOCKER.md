@@ -1,6 +1,6 @@
 # Hướng dẫn Cài đặt & Vận hành Hamster Wheel (Windows, Linux, Docker)
 
-Tài liệu này là tổng quan nhanh cho cả 3 nền tảng của **Hamster Wheel v1.0.1** (sản phẩm của [KonexForge](https://konexforge.com)). Hướng dẫn chuyên sâu từng bước cho từng môi trường nằm ở 3 tài liệu riêng:
+Tài liệu này là tổng quan nhanh cho cả 3 nền tảng của **Hamster Wheel v1.1.0** (sản phẩm của [KonexForge](https://konexforge.com)). Hướng dẫn chuyên sâu từng bước cho từng môi trường nằm ở 3 tài liệu riêng:
 
 - **Windows (ZIP `+crt-static`, PHP 8.5 NTS, FastCGI, WinSW Service, `--control`):** [`GUIDE_WINDOWS.md`](GUIDE_WINDOWS.md)
 - **Linux (`.deb`, `.tar.gz`, systemd hardening, PHP `prefork`, PHP-FPM Unix socket, signals):** [`GUIDE_LINUX.md`](GUIDE_LINUX.md)
@@ -14,34 +14,34 @@ Tài liệu này là tổng quan nhanh cho cả 3 nền tảng của **Hamster W
 
 | Nền tảng | Tên gói | Yêu cầu hệ thống |
 | --- | --- | --- |
-| **Windows (x86_64)** | `hamster-wheel-1.0.1-windows-x86_64.zip` | Windows 10/11 / Server 2019+ x64. Liên kết tĩnh CRT (`+crt-static`), **không cần cài thêm VC++ Redistributable** |
-| **Debian / Ubuntu (x86_64)** | `hamster-wheel_1.0.1-1_amd64.deb` | Debian 12+, Ubuntu 22.04+ (`libc6 >= 2.34`), systemd |
-| **Linux khác (x86_64)** | `hamster-wheel-1.0.1-linux-x86_64.tar.gz` | Mọi bản Linux glibc >= 2.34; giải nén là chạy |
-| **Docker (linux/amd64)** | `cmmcmm/hamster-wheel:1.0.1` (Docker Hub) / `hamster-wheel-1.0.1-docker-linux-amd64.tar.gz` | Docker / containerd / Podman (chạy non-root `uid 10001`) |
+| **Windows (x86_64)** | `hamster-wheel-1.1.0-windows-x86_64.zip` | Windows 10/11 / Server 2019+ x64. Liên kết tĩnh CRT (`+crt-static`), **không cần cài thêm VC++ Redistributable** |
+| **Debian / Ubuntu (x86_64)** | `hamster-wheel_1.1.0-1_amd64.deb` | Debian 12+, Ubuntu 22.04+ (`libc6 >= 2.34`), systemd |
+| **Linux khác (x86_64)** | `hamster-wheel-1.1.0-linux-x86_64.tar.gz` | Mọi bản Linux glibc >= 2.34; giải nén là chạy |
+| **Docker (linux/amd64)** | `cmmcmm/hamster-wheel:1.1.0` (Docker Hub) / `hamster-wheel-1.1.0-docker-linux-amd64.tar.gz` | Docker / containerd / Podman (chạy non-root `uid 10001`) |
 
 ### Xác minh toàn vẹn trước khi cài
 
 **Windows (PowerShell):**
 ```powershell
-Get-FileHash .\hamster-wheel-1.0.1-windows-x86_64.zip -Algorithm SHA256
-Get-Content .\hamster-wheel-1.0.1-windows-x86_64.zip.sha256
+Get-FileHash .\hamster-wheel-1.1.0-windows-x86_64.zip -Algorithm SHA256
+Get-Content .\hamster-wheel-1.1.0-windows-x86_64.zip.sha256
 ```
 
 **Linux / macOS:**
 ```sh
-sha256sum -c hamster-wheel_1.0.1-1_amd64.deb.sha256
-sha256sum -c hamster-wheel-1.0.1-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel_1.1.0-1_amd64.deb.sha256
+sha256sum -c hamster-wheel-1.1.0-linux-x86_64.tar.gz.sha256
 ```
 
 ---
 
-## 2. Windows (`hamster-wheel-1.0.1-windows-x86_64.zip`)
+## 2. Windows (`hamster-wheel-1.1.0-windows-x86_64.zip`)
 
 ### 2.1. Giải nén và chạy nhanh
 
 ```powershell
-Expand-Archive .\hamster-wheel-1.0.1-windows-x86_64.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.0.1-windows-x86_64
+Expand-Archive .\hamster-wheel-1.1.0-windows-x86_64.zip -DestinationPath C:\
+cd C:\hamster-wheel-1.1.0-windows-x86_64
 
 # Kiểm tra cấu hình (không mở port, không spawn worker)
 .\hamster-wheel.exe --config .\hamster.toml --validate
@@ -74,7 +74,7 @@ compress = ["zstd", "br", "gzip"]
 
 [hosts.locations.php]
 executable = "C:/php/8.5/php.exe"
-script = "C:/hamster-wheel-1.0.1-windows-x86_64/php-worker/laravel_worker.php"
+script = "C:/hamster-wheel-1.1.0-windows-x86_64/php-worker/laravel_worker.php"
 workers = 4
 queue_capacity = 32
 request_timeout = 30
@@ -127,7 +127,7 @@ C:\hamster\hamster-wheel.exe --config C:\hamster\hamster.toml --validate
 ### 3.1. Cài trên Debian / Ubuntu bằng `.deb`
 
 ```sh
-sudo dpkg -i hamster-wheel_1.0.1-1_amd64.deb
+sudo dpkg -i hamster-wheel_1.1.0-1_amd64.deb
 ```
 
 Gói `.deb` cài đặt sẵn:
@@ -167,8 +167,8 @@ journalctl -u hamster-wheel -f
 ### 3.2. Cài trên các bản Linux khác bằng `.tar.gz`
 
 ```sh
-tar xzf hamster-wheel-1.0.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.0.1-linux-x86_64
+tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.0-linux-x86_64
 
 ./bin/hamster-wheel --config hamster.toml --validate
 ./bin/hamster-wheel --config hamster.toml
@@ -210,12 +210,12 @@ File unit mẫu nằm sẵn tại `systemd/hamster-wheel.service` (chỉnh lại
 
 **Nạp từ file đóng gói offline:**
 ```sh
-docker load -i hamster-wheel-1.0.1-docker-linux-amd64.tar.gz
+docker load -i hamster-wheel-1.1.0-docker-linux-amd64.tar.gz
 ```
 
 **Hoặc build trực tiếp từ mã nguồn:**
 ```sh
-docker build -f packaging/docker/Dockerfile -t hamster-wheel:1.0.1 \
+docker build -f packaging/docker/Dockerfile -t hamster-wheel:1.1.0 \
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" .
 ```
 
@@ -223,10 +223,10 @@ docker build -f packaging/docker/Dockerfile -t hamster-wheel:1.0.1 \
 
 ```sh
 # Kiểm tra cấu hình mặc định trong image
-docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --validate
+docker run --rm hamster-wheel:1.1.0 --config /etc/hamster-wheel/hamster.toml --validate
 
 # Khởi chạy (dùng --init để quản lý tiến trình sạch, dừng êm qua SIGTERM)
-docker run -d --init --name hamster -p 8080:8080 hamster-wheel:1.0.1
+docker run -d --init --name hamster -p 8080:8080 hamster-wheel:1.1.0
 curl -i http://127.0.0.1:8080/
 
 # Dừng gọn (cho thời gian drain phù hợp timeout request của bạn)
@@ -243,7 +243,7 @@ docker run -d --init --name hamster \
   -v "$PWD/hamster.toml:/etc/hamster-wheel/hamster.toml:ro" \
   -v "$PWD/public:/srv/public:ro" \
   -v "$PWD/certs:/etc/hamster-wheel/tls:ro" \
-  hamster-wheel:1.0.1
+  hamster-wheel:1.1.0
 ```
 
 Reload cấu hình không cần khởi động lại container:
@@ -258,7 +258,7 @@ docker kill --signal=SIGUSR2 hamster   # Nạp code PHP mới được mount t�
 Image mặc định không nhúng PHP để giữ kích thước nhỏ và tách biệt chu kỳ cập nhật PHP. Để chạy ứng dụng PHP/Laravel trong một container gọn nhẹ (số worker và bộ nhớ đặt bằng `-e HAMSTER_PHP_WORKERS=auto -e HAMSTER_PHP_MEMORY_LIMIT=256M`, xem [`GUIDE_DOCKER.md`](GUIDE_DOCKER.md) mục 5):
 
 ```dockerfile
-FROM hamster-wheel:1.0.1 AS hamster
+FROM hamster-wheel:1.1.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel

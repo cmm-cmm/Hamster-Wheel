@@ -4,7 +4,7 @@ How many requests PHP handles at once, how much memory each may use, and how to
 load new code. For anyone running a `php_worker` location, in Docker or not.
 
 `"auto"`, `memory_limit`, the two environment variables and `reload-workers`
-came after 1.0.1. That version accepts only a number for `workers`, ignores the
+came in 1.1.0. Version 1.0.1 accepts only a number for `workers`, ignores the
 variables, and **stops on SIGUSR2**: restart it to load new code.
 
 ## The short answer

@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel bằng Docker
 
-Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.0.1 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
+Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.1.0 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
 
 ---
 
@@ -26,18 +26,18 @@ Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Do
 ### Cách A: Kéo trực tiếp từ Docker Hub (Khuyến nghị)
 
 ```sh
-docker pull cmmcmm/hamster-wheel:1.0.1
+docker pull cmmcmm/hamster-wheel:1.1.0
 # Hoặc bản ổn định mới nhất:
 docker pull cmmcmm/hamster-wheel:latest
 ```
 
-(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.1`.)
+(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.1.0`.)
 
 ### Cách B: Nạp từ gói đóng gói offline
 
 ```sh
-sha256sum -c hamster-wheel-1.0.1-docker-linux-amd64.tar.gz.sha256
-docker load -i hamster-wheel-1.0.1-docker-linux-amd64.tar.gz
+sha256sum -c hamster-wheel-1.1.0-docker-linux-amd64.tar.gz.sha256
+docker load -i hamster-wheel-1.1.0-docker-linux-amd64.tar.gz
 docker images hamster-wheel
 ```
 
@@ -46,7 +46,7 @@ docker images hamster-wheel
 **Linux / macOS:**
 ```sh
 docker build -f packaging/docker/Dockerfile \
-  -t hamster-wheel:1.0.1 \
+  -t hamster-wheel:1.1.0 \
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" \
   .
 ```
@@ -54,15 +54,15 @@ docker build -f packaging/docker/Dockerfile \
 **Windows (PowerShell):**
 ```powershell
 docker build -f packaging/docker/Dockerfile `
-  -t hamster-wheel:1.0.1 `
+  -t hamster-wheel:1.1.0 `
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" `
   .
 ```
 
 Kiểm tra nhãn OCI và cấu hình mặc định:
 ```sh
-docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.0.1
-docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --validate
+docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.1.0
+docker run --rm hamster-wheel:1.1.0 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 ---
@@ -74,7 +74,7 @@ docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --v
 docker run -d --init \
   --name hamster \
   -p 8080:8080 \
-  hamster-wheel:1.0.1
+  hamster-wheel:1.1.0
 
 curl -i http://127.0.0.1:8080/
 
@@ -144,7 +144,7 @@ X-Content-Type-Options = "nosniff"
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.1
+    image: hamster-wheel:1.1.0
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -179,7 +179,7 @@ Có 2 mô hình triển khai PHP chuẩn với Hamster Wheel trong Docker:
 Ưu điểm: không cần build PHP ZTS tùy biến, cập nhật bản vá PHP trực tiếp từ image chính thức `php:8.5-cli-bookworm`, dùng được `prefork = true` trên Linux.
 
 ```dockerfile
-FROM hamster-wheel:1.0.1 AS hamster
+FROM hamster-wheel:1.1.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 
@@ -352,7 +352,7 @@ Hai container chia sẻ chung volume chứa mã nguồn `/var/www/site` và (tù
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.1
+    image: hamster-wheel:1.1.0
     init: true
     ports:
       - "8080:8080"
