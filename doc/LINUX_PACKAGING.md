@@ -126,6 +126,7 @@ and it was not tried.
 | `KillMode=mixed` | `systemctl stop` sends SIGTERM to Hamster only (measured below) |
 | `TimeoutStopSec=90` | the drain's budget before SIGKILL |
 | `Restart=on-failure` | a crash or SIGKILL restarts the server |
+| `FileDescriptorStoreMax=8` | the listening sockets stay open across a restart or a crash ("Restarts without refused connections" below) |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE` | ports 80 and 443 without root; the only capability kept |
 | `LogsDirectory=`, `StateDirectory=` | `/var/log/hamster-wheel` and `/var/lib/hamster-wheel`, owned by the service user, for an access log or application state |
 | `ProtectSystem=strict`, `ProtectHome=`, `PrivateTmp=`, `NoNewPrivileges=`, ... | the rest of the file system is read-only to the service |
@@ -329,6 +330,62 @@ socket (a path and an abstract name), starts the binary and checks
 `READY=1` with `MAINPID`, a watchdog ping, `RELOADING=1` with
 `MONOTONIC_USEC` and `READY=1` for generation 2 on SIGUSR1, `STOPPING=1` on
 SIGTERM and a clean exit. With the `READY=1` call removed, it fails.
+
+## Restarts without refused connections (23/12/2026)
+
+A restart used to close the listening sockets with the old process. Until the
+new one had booted its PHP workers and bound them again, a second or more for
+a Laravel pool, every new connection was refused. Now the sockets outlive the
+process:
+
+1. After binding, Hamster sends systemd a duplicate of each TCP listener
+   (`FDSTORE=1`, `FDNAME=hamster-listener`, `src/listen_fds.rs`).
+2. While no process accepts, the kernel completes new connections and queues
+   them on that socket, 1,024 of them.
+3. systemd passes the socket to the next process (`LISTEN_FDS`), which takes
+   it over by its address instead of binding, and answers what waited.
+
+It works for `systemctl restart`, a package upgrade (`try-restart`) and a
+crash or SIGKILL that `Restart=on-failure` recovers from. It needs only
+`FileDescriptorStoreMax=` in the unit, which the package sets. An installation
+with its own copy of the unit adds that line and runs `systemctl daemon-reload`,
+then restarts twice: the first restart starts the process that stores.
+
+What to know:
+
+- `systemctl stop` empties the store, so a stopped service refuses connections
+  as before. So does one that systemd gave up on.
+- A restart first drains the old process. A download or an event stream that
+  is still running holds the restart up, for `TimeoutStopSec` at most, and new
+  clients wait as long. Before, they were refused for that time.
+- When `server.listen` or `server.tls.listen` changed, the old socket is closed
+  and the new address bound.
+- HTTP/3 (UDP) and the admin listener are not kept. Browsers fall back to
+  HTTP/2 while HTTP/3 does not answer.
+- Sockets from a systemd `.socket` unit are adopted the same way when their
+  address is the configured one.
+- Docker has no such store. There, start the new container beside the old one
+  behind a proxy, as with any other server.
+
+Verified in a privileged `ubuntu:24.04` container (systemd 255) with the `.deb`
+built from this tree and a two-worker pool that takes 1 s to boot. A client
+opened 100 new connections a second for 6 s, each with one request, and the
+event came after 2 s; three runs of each, the unit differing only in
+`FileDescriptorStoreMax`:
+
+| Event | `FileDescriptorStoreMax=0`, as before | `FileDescriptorStoreMax=8` |
+|---|---|---|
+| `systemctl restart` | 102-104 of 580 refused | none refused, longest answer 1.1 s |
+| SIGKILL of the main process, `RestartSec=1` | 213-221 of 580 refused | none refused, longest answer 2.1-2.2 s |
+
+Also checked there: moving `server.listen` from `0.0.0.0:8080` to
+`127.0.0.1:8080` closed the old socket and served the new one; after
+`systemctl stop` the store was empty and a client was refused. The `LISTEN_*`
+variables are removed from every PHP worker's environment (unit test).
+
+`tests/sd_notify.rs` plays systemd's part in `cargo test`: it receives the
+socket, kills the server, connects a client while none runs, passes the socket
+to a second server and checks that the client is answered.
 
 ## Not verified
 
