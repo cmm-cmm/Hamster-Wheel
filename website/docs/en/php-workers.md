@@ -105,13 +105,15 @@ OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts
 **In Docker,** add this to your `Dockerfile`, above the `USER` line, and build the image again:
 
 ```dockerfile Dockerfile
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 ```
 
 **On Debian and Ubuntu,** with your PHP's version in the path:
 
 ```sh
-printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel
 ```

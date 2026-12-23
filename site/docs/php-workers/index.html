@@ -172,9 +172,11 @@ hamster-wheel --version            # Linux and Windows</pre></div>
 <h2 id="opcache">OPcache and JIT<a class="anchor" href="#opcache" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. <strong>PHP leaves both off for workers</strong>, because a worker is a command-line program, and the official PHP images do not change that. Your application works without them, only slower.</p>
 <p><strong>In Docker,</strong> add this to your <code>Dockerfile</code>, above the <code>USER</code> line, and build the image again:</p>
-<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
 <p><strong>On Debian and Ubuntu,</strong> with your PHP's version in the path:</p>
-<div class="cmd"><pre tabindex="0">printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+<div class="cmd"><pre tabindex="0">printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel</pre></div>
 <p><strong>On Windows,</strong> write these two lines in the <code>php.ini</code> next to <code>php.exe</code>, and restart the server:</p>

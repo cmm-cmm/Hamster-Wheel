@@ -172,9 +172,11 @@ hamster-wheel --version            # Linux và Windows</pre></div>
 <h2 id="opcache">OPcache và JIT<a class="anchor" href="#opcache" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. <strong>PHP tắt cả hai với worker</strong>, vì worker là chương trình dòng lệnh, và image PHP chính thức cũng để nguyên như vậy. Ứng dụng vẫn chạy khi không có chúng, chỉ chậm hơn.</p>
 <p><strong>Trong Docker,</strong> thêm dòng này vào <code>Dockerfile</code>, phía trên dòng <code>USER</code>, rồi build lại image:</p>
-<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
 <p><strong>Trên Debian và Ubuntu,</strong> đổi đường dẫn theo phiên bản PHP của bạn:</p>
-<div class="cmd"><pre tabindex="0">printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+<div class="cmd"><pre tabindex="0">printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel</pre></div>
 <p><strong>Trên Windows,</strong> ghi hai dòng này vào file <code>php.ini</code> nằm cạnh <code>php.exe</code>, rồi khởi động lại máy chủ:</p>

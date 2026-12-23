@@ -187,7 +187,8 @@ FROM php:8.5-cli-bookworm
 RUN docker-php-ext-install pcntl pdo_mysql
 
 # OPcache và JIT: PHP tắt cả hai với worker nếu không có dòng này. JIT cần PHP 8.5.14 trở lên
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
@@ -337,7 +338,8 @@ PHP worker pool localhost/: 4 workers (HAMSTER_PHP_WORKERS=auto, from 2 CPUs and
 OPcache giữ lại code PHP đã biên dịch và tối ưu; JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, nên image `php` chính thức chạy worker **không có OPcache** nếu bạn không đặt gì. Dockerfile ở trên đã bật cả hai:
 
 ```dockerfile
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 ```
 
 Đặt dòng này phía trên dòng `USER`. Chạy `docker pull php:8.5-cli-bookworm` trước khi build để có bản PHP mới nhất. Muốn dùng OPcache mà không dùng JIT thì bỏ `opcache.jit=tracing\n`.

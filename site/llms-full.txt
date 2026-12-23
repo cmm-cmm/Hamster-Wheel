@@ -540,7 +540,8 @@ COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel
 RUN docker-php-ext-install pdo_mysql \
  && useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
 # PHP leaves OPcache and JIT off for workers unless told otherwise
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 
 WORKDIR /var/www/app
 COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
@@ -1273,13 +1274,15 @@ OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts
 **In Docker,** add this to your `Dockerfile`, above the `USER` line, and build the image again:
 
 ```dockerfile Dockerfile
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 ```
 
 **On Debian and Ubuntu,** with your PHP's version in the path:
 
 ```sh
-printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel
 ```

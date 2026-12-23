@@ -266,7 +266,8 @@ COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel
 COPY --from=hamster /usr/share/doc/hamster-wheel /usr/share/doc/hamster-wheel
 
 # OPcache và JIT: PHP tắt cả hai với worker nếu không có dòng này. JIT cần PHP 8.5.14 trở lên
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
 
 RUN groupadd --system --gid 10001 hamster-wheel \
  && useradd --system --uid 10001 --gid hamster-wheel --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin hamster-wheel

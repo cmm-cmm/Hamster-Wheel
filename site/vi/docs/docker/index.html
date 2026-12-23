@@ -220,7 +220,8 @@ COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel
 RUN docker-php-ext-install pdo_mysql \
  &amp;&amp; useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
 <span class="c"># PHP tắt OPcache và JIT với worker nếu bạn không đặt gì</span>
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' &gt; "$PHP_INI_DIR/conf.d/hamster.ini"
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  &gt; "$PHP_INI_DIR/conf.d/hamster.ini"
 
 WORKDIR /var/www/app
 COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
