@@ -1311,7 +1311,8 @@ enum ValidatedHandler {
     PhpWorker {
         executable: PathBuf,
         script: PathBuf,
-        sizing: PoolSizing,
+        /// Boxed only to keep the variants of similar size.
+        sizing: Box<PoolSizing>,
         queue_capacity: usize,
         /// Whether `queue_capacity` follows the worker count.
         queue_follows_workers: bool,
@@ -1984,7 +1985,7 @@ pub(crate) fn validate_raw(
                     ValidatedHandler::PhpWorker {
                         executable: resolve_path(base_directory, php.executable),
                         script: resolve_path(base_directory, php.script),
-                        sizing,
+                        sizing: Box::new(sizing),
                         queue_capacity,
                         queue_follows_workers: php.queue_capacity.is_none(),
                         request_timeout,
@@ -2887,7 +2888,7 @@ pub(crate) fn compile_validated_from(
                         })),
                     };
                     php_pools.push(Arc::clone(&pool));
-                    php_sizing.push(sizing);
+                    php_sizing.push(*sizing);
                     Handler::php_worker_with_sendfile(pool, sendfile)
                 }
                 ValidatedHandler::Proxy {
