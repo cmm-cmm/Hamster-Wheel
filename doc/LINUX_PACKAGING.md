@@ -380,8 +380,8 @@ event came after 2 s; three runs of each, the unit differing only in
 
 Also checked there: moving `server.listen` from `0.0.0.0:8080` to
 `127.0.0.1:8080` closed the old socket and served the new one; after
-`systemctl stop` the store was empty and a client was refused; a worker's
-environment held no `LISTEN_*` variable.
+`systemctl stop` the store was empty and a client was refused. The `LISTEN_*`
+variables are removed from every PHP worker's environment (unit test).
 
 `tests/sd_notify.rs` plays systemd's part in `cargo test`: it receives the
 socket, kills the server, connects a client while none runs, passes the socket
