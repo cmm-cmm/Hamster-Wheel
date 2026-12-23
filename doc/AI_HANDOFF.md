@@ -20,6 +20,11 @@
   release whose tag the workflow made. Linux and Windows CI passed on that commit; the
   published tarball, `.deb` and both registries' images print `1.1.0 (v1.1.0)` and match
   `SHA256SUMS`. NOT VERIFIED by hand on Windows.
+- FACT: 1.1.1, a security release, was published on 2026-12-23 from `main` at `1c0d6c8`
+  (#121): 1.1.0 plus the header fix of #118, and none of the other work on `dev`. Linux and
+  Windows CI passed on that commit; the published tarball, `.deb` and both registries'
+  images print `1.1.1 (v1.1.1)` and match `SHA256SUMS`, and the image drops the headers
+  1.1.0 let through. NOT VERIFIED by hand on Windows.
 - Releases (since 1.1.0): merging a version without a tag into `main` publishes it; the
   workflow makes the tag. Set `RELEASE` in `website/build.py` only afterwards, so that no
   download link on the site points at files that do not exist yet. Steps and rules:

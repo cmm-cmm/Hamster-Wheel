@@ -91,7 +91,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.0</span>
+      <span class="ver">v1.1.1</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
@@ -194,7 +194,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN echo "memory_limit = 256M" &gt; /usr/local/etc/php/conf.d/memory-limit.ini</pre></div>
 <p>Nếu không dùng Docker, sửa <code>memory_limit</code> trong file <code>php.ini</code> mà lệnh <code>php --ini</code> chỉ ra. Sau đó build lại image và chạy container mới, hoặc khởi động lại máy chủ.</p>
 <div class="pager"><a class="prev" href="/vi/docs/laravel-symfony/"><small>Trang trước</small>Laravel và Symfony</a><a class="next" href="/vi/docs/php-fpm/"><small>Trang sau</small>PHP truyền thống (PHP-FPM)</a></div>
-<p class="doc-meta">Dành cho Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/php-workers.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+<p class="doc-meta">Dành cho Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/php-workers.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
 <aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#default">Khi bạn không đặt gì</a></li><li><a href="#version">Xem phiên bản trước</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Không dùng Docker</a></li><li><a href="#settings">Hai thiết lập</a></li><li><a href="#sizes">Chọn giá trị theo cỡ máy</a></li><li><a href="#check">Kiểm tra giá trị đang chạy</a></li><li><a href="#signs">Các dấu hiệu thường gặp</a></li><li><a href="#older">Cách đặt cho bản 1.0.1</a></li></ul></nav></aside>
 </div>
@@ -207,7 +207,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Ghi chú phát hành v1.1.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Ghi chú phát hành v1.1.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

@@ -1,6 +1,6 @@
 # Hamster Wheel
 
-> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.1.0 (2026-12-23), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.1.1 (2026-12-23), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
 
 Key facts:
 
@@ -40,11 +40,11 @@ Key facts:
 
 ## Download
 
-- [Release 1.1.0](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0)
-- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-windows-x86_64.zip)
-- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb)
-- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz)
-- [Docker Hub: cmmcmm/hamster-wheel:1.1.0](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+- [Release 1.1.1](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1)
+- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip)
+- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb)
+- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz)
+- [Docker Hub: cmmcmm/hamster-wheel:1.1.1](https://hub.docker.com/r/cmmcmm/hamster-wheel)
 
 ## Source
 
@@ -111,25 +111,25 @@ Pick one. Each serves a welcome page on port 8080.
 In PowerShell:
 
 ```powershell
-Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-windows-x86_64.zip -OutFile hamster-wheel.zip
+Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.1.0-windows-x86_64
+cd C:\hamster-wheel-1.1.1-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml
 ```
 
 ### Linux
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.0-linux-x86_64
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.1-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml
 ```
 
 ### Docker
 
 ```sh
-docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.0
+docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.1
 ```
 
 Now open <http://localhost:8080>. To stop the server, press `Ctrl+C`.
@@ -211,15 +211,15 @@ Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, ad
 You need 64-bit Windows. There is no installer, and no Visual C++ runtime to add.
 
 ```powershell
-$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0"
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1"
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
 
 # Should print True
 (Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
 
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.1.0-windows-x86_64 C:\hamster
+Rename-Item C:\hamster-wheel-1.1.1-windows-x86_64 C:\hamster
 ```
 
 The rest of this page assumes `C:\hamster`. It holds:
@@ -313,10 +313,10 @@ You need a 64-bit (x86-64) system with glibc 2.34 or later: Debian 12, Ubuntu 22
 ## Debian and Ubuntu
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb.sha256
-sha256sum -c hamster-wheel_1.1.0-1_amd64.deb.sha256
-sudo dpkg -i hamster-wheel_1.1.0-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_1.1.1-1_amd64.deb.sha256
+sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
 ```
 
 The package does not start the server, so you can edit the configuration first. When you are ready:
@@ -337,11 +337,11 @@ curl -i http://127.0.0.1:8080/
 ## Other distributions
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz.sha256
-sha256sum -c hamster-wheel-1.1.0-linux-x86_64.tar.gz.sha256
-tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.0-linux-x86_64
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
+tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.1-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml
 ```
 
@@ -413,7 +413,7 @@ The image is `cmmcmm/hamster-wheel` on [Docker Hub](https://hub.docker.com/r/cmm
 ## First run
 
 ```sh
-docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.0
+docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.1
 curl -i http://127.0.0.1:8080/
 ```
 
@@ -424,7 +424,7 @@ Always pass `--init`, or `init: true` in Compose, so stop and reload signals arr
 ```yaml compose.yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.0
+    image: cmmcmm/hamster-wheel:1.1.1
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -478,7 +478,7 @@ For WordPress and other traditional applications, run PHP-FPM in a second contai
 ```yaml compose.yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.0
+    image: cmmcmm/hamster-wheel:1.1.1
     init: true
     ports:
       - "8080:8080"
@@ -532,7 +532,7 @@ concurrency = 5
 The Hamster Wheel image has no PHP, so copy the server into the official PHP image. The application needs [Laravel Octane](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel).
 
 ```dockerfile Dockerfile
-FROM cmmcmm/hamster-wheel:1.1.0 AS hamster
+FROM cmmcmm/hamster-wheel:1.1.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
