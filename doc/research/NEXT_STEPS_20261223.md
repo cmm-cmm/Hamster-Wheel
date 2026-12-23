@@ -14,20 +14,27 @@ Phần của server chỉ còn khoảng 10% CPU của một request Laravel (115
 
 | Thứ tự | Hướng | Lợi đo được | Rủi ro | Công sức |
 |---|---|---|---|---|
-| 1 | Bật OPcache và tracing JIT bằng một thiết lập, tùy chọn | Laravel +14% đến +31% RPS | Thấp; JIT cần PHP 8.5.14 trở lên | Nhỏ, đang làm |
+| 1 | Bật OPcache và tracing JIT bằng một thiết lập, tùy chọn | Laravel +14% đến +31% RPS | Thấp; JIT cần PHP 8.5.14 trở lên | Nhỏ, đã vào `dev` (PR #114) |
 | 2 | Tự tăng giảm số worker, giới hạn thời gian đợi, số liệu hàng đợi | Trang đợi DB 20 ms: 8,2 lần với 32 worker, 15,4 lần với 64 | Vừa; đụng vào DB nếu không có trần | Vừa |
 | 3 | Bộ nhớ đệm trang công khai theo `Cache-Control`, tùy chọn | 22 lần trên trang đệm được | Vừa; đệm nhầm trang riêng tư là lỗi nặng | Vừa |
 | 4 | Build PGO cho PHP trong image Docker và cho chính Hamster | PHP: thêm 6–8% Laravel, cộng dồn với JIT; Hamster: bớt 12% CPU của server | Vừa; phải build lại mỗi bản vá PHP | Vừa, tốn công lâu dài |
 | 5 | Log request chậm và kiểm thử giao thức trong CI | Không tăng tốc; tìm lỗi trước người dùng | Thấp | Nhỏ đến vừa |
 
 Đã xong trong đợt này, vào `dev`: khởi động lại dưới systemd không từ chối kết nối
-(PR #115). Bản cập nhật hyper và Tokio là PR #116.
+(PR #115), hyper 1.12.0 và Tokio 1.54.2 (PR #116).
 
 So với FrankenPHP 1.14.1 trên Laravel, bốn worker, JIT bật ở cả hai bên:
 1,22–1,30 lần; thêm PHP build PGO cho Hamster: 1,32–1,47 lần. INFERENCE: hướng 1
 và 4 cộng lại đưa Laravel tới sát mốc 1,5 lần nhưng chưa qua; hướng 2 và 3 không
 thay đổi các ô đó mà giúp những trang thật, vốn đợi DB hoặc giống nhau cho mọi
 khách.
+
+**Quyết định ngày 23/12/2026.** Không làm hướng 2: chịu tải database là việc của
+người thiết kế database, không phải của Hamster. Số worker vẫn cố định như người
+dùng đặt; không có `workers_max` và giới hạn hàng đợi mới. Làm tiếp: build PGO cho
+chính Hamster (một phần của hướng 4), rồi hướng 5. PHP build PGO và bộ nhớ đệm
+trang công khai chưa quyết. Mục 2.2 giữ lại làm số đo tham khảo, ví dụ khi chọn
+số worker với `prefork`.
 
 ## 2. Hiệu suất
 
@@ -53,10 +60,10 @@ khách.
   và 8.2.37 ([Debian](https://security-tracker.debian.org/CVE-2026-150691)).
   JIT chỉ nên bật từ các bản đó.
 - Linux, Docker và Windows đều dùng được; `prefork` chỉ có trên Linux. Khóa mới,
-  không đặt thì không đổi gì, nên hợp với cam kết 1.x. Phần này đang được làm
-  riêng (PR #114).
+  không đặt thì không đổi gì, nên hợp với cam kết 1.x. Đã vào `dev`
+  (`HAMSTER_PHP_OPCACHE`, PR #114).
 
-### 2.2 Tự tăng giảm worker (hướng 2)
+### 2.2 Tự tăng giảm worker (hướng 2, không làm)
 
 - **Vấn đề.** Một worker PHP phục vụ một request mỗi lúc. Trang đợi DB 20 ms giữ
   worker mà không dùng CPU. Bốn worker như vậy chỉ được khoảng 200 request mỗi
@@ -169,8 +176,7 @@ khách.
   server với nhau.
 - **Mô phỏng tất định** (chạy server với đồng hồ, mạng và lỗi giả, tái lập theo
   một số ngẫu nhiên), như [S2 làm với Tokio](https://s2.dev/blog/dst). Hợp với
-  phần quản lý worker, nơi lỗi thường do thứ tự sự kiện. Công sức vừa; làm sau
-  hướng 2 vì hướng đó đụng nhiều nhất vào phần này.
+  phần quản lý worker, nơi lỗi thường do thứ tự sự kiện. Công sức vừa.
 
 ## 4. PHP nên dùng
 
@@ -194,7 +200,7 @@ khách.
 | Dựng sẵn sandbox Octane lúc rảnh | INFERENCE: tối đa 10%, chỉ ở C1, rủi ro lẫn trạng thái giữa request |
 | Một thread mỗi lõi, mimalloc, splice, ghi gộp | Đã đo ngày 22/12, không đủ lợi (`doc/research/MATURE_SERVERS_20261222.md`) |
 
-## 6. Vì sao thứ tự này
+## 6. Vì sao thứ tự này (trước quyết định ở mục 1)
 
 1. Hướng 1 gần xong và có lợi cho mọi trang.
 2. Hướng 2 trước hướng 3 vì giúp mọi app có DB mà không phải sửa code, và sửa
