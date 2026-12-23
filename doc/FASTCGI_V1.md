@@ -163,7 +163,8 @@ without `\\?\`), `SCRIPT_NAME`, `PATH_INFO`/`PATH_TRANSLATED` when present,
 over TLS (from the listener, never a header), `REDIRECT_STATUS=200` (php-cgi
 refuses to run without it by default), `CONTENT_TYPE`, `CONTENT_LENGTH`, and
 one `HTTP_*` per request header field, repeated fields joined with `", "`
-(Cookie with `"; "`). A `Proxy` request header is never passed:
+(Cookie with `"; "`). When a request has both `X-Name` and `X_Name`, which would
+be one variable, only `X-Name` is passed. A `Proxy` request header is never passed:
 `HTTP_PROXY` is read as the outgoing proxy by many HTTP clients (httpoxy,
 CVE-2016-5385).
 

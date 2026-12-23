@@ -20,6 +20,7 @@ pub mod fastcgi_profile;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 mod handler;
+mod header_names;
 mod host_limits;
 mod http2;
 mod http3;

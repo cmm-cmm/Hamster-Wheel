@@ -128,6 +128,11 @@ function hamster_request_parts(array $decoded, callable $makeFile): array
             // authenticated user, and every POST rejected as a CSRF failure.
             $cookies += hamster_parse_cookies($value);
         }
+        if ($key === 'PROXY') {
+            // HTTP_PROXY is an outgoing proxy to many HTTP clients (httpoxy,
+            // CVE-2016-5385). FastCGI leaves the header out too.
+            continue;
+        }
         if ($key === 'CONTENT_TYPE' || $key === 'CONTENT_LENGTH') {
             $server[$key] = $value;
             continue;

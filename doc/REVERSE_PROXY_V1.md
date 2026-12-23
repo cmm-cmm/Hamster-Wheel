@@ -295,7 +295,11 @@ and `X-Real-IP` are removed, and three fields are set from local facts:
 | `X-Forwarded-Proto` | the trusted scheme of the client's connection: `https` when Hamster's TLS listener accepted it, otherwise `http` (TLS v1) |
 | `X-Forwarded-Host` | the effective authority the router selected |
 
-They replace, never append. `Host` is the effective authority when
+They replace, never append. Other spellings of these names, such as an
+underscore for a hyphen, are removed as well, because an application may read
+them as the same header (`src/header_names.rs`; every handler, not only the
+proxy). A header with an unusual name and no counterpart, like `api_key`, is
+passed on. `Host` is the effective authority when
 `preserve_host = true` (the default) and the configured upstream authority when
 it is `false`. `Forwarded` and `Via` are not generated.
 
