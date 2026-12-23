@@ -48,6 +48,8 @@ PHP 8.4 or newer). The FastCGI tests look for `php/8.5/php-cgi`, a symlink to th
   The Laravel tests need `HAMSTER_LARAVEL_TEST_PATH` and the application tests `HAMSTER_PHP_APPS`;
   both workspaces are built by scripts described in `doc/LOCAL_TEST_APPLICATIONS.md`.
 - `cargo test --test static_files` or `cargo test rejects_path_traversal` runs one file or one test.
+- `python3 tests/h2spec.py target/debug/hamster-wheel php/8.5/php` runs the HTTP/2 conformance suite
+  (Linux, Docker).
 - `cargo fmt --all -- --check` verifies standard Rust formatting.
 - `cargo clippy --all-targets --all-features -- -D warnings` rejects lint warnings.
 - `cargo bench --target x86_64-pc-windows-msvc --bench <name> --features profiling -- <suite>` runs a

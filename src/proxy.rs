@@ -1002,7 +1002,7 @@ pub(crate) async fn serve(
     let is_head = request.method() == Method::HEAD;
     let (mut request, progress) = match rewrite_request(&upstream.config, request, connection) {
         Ok(prepared) => prepared,
-        Err((status, message)) => return simple_response(status, message),
+        Err((status, message)) => return malformed_request(status, message),
     };
     lease.request.clone_from(&progress);
 
@@ -1140,7 +1140,7 @@ async fn serve_websocket<'a>(
     lease.poolable = false;
     let mut request = match rewrite_request(&upstream.config, request, connection) {
         Ok((request, _)) => request,
-        Err((status, message)) => return simple_response(status, message),
+        Err((status, message)) => return malformed_request(status, message),
     };
     // `rewrite_request` stripped both as hop-by-hop; this hop asks again.
     let headers = request.headers_mut();
@@ -1394,6 +1394,17 @@ fn into_downstream_response(
         finished: false,
     };
     Response::from_parts(parts, ResponseBody::proxy(body))
+}
+
+/// Refuses a request that cannot be passed on, and ends its connection: a
+/// server in front may have read the same bytes differently, so what follows
+/// them is not taken as another request. HTTP/2 and HTTP/3 drop the header.
+fn malformed_request(status: StatusCode, message: &'static str) -> HandlerResponse {
+    let mut response = simple_response(status, message);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 /// The request to send upstream, and its body progress when it has a body.
