@@ -87,6 +87,11 @@ jobs:
           cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
           cargo test --locked --test php_opcache -- --ignored
 
+      - name: HTTP/2 conformance (h2spec)
+        run: |
+          cargo build --locked
+          python3 tests/h2spec.py target/debug/hamster-wheel php/8.5/php
+
   windows-php:
     # The PHP worker suite against the official PHP 8.5 NTS build on Windows,
     # where a worker's stdio are overlapped named pipes (doc/PHP_WORKER.md).

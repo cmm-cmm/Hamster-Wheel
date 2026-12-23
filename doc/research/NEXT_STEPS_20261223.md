@@ -17,7 +17,7 @@ Phần của server chỉ còn khoảng 10% CPU của một request Laravel (115
 | 1 | Bật OPcache và tracing JIT bằng một thiết lập, tùy chọn | Laravel +14% đến +31% RPS | Thấp; JIT cần PHP 8.5.14 trở lên | Nhỏ, đã vào `dev` (PR #114) |
 | 2 | Tự tăng giảm số worker, giới hạn thời gian đợi, số liệu hàng đợi | Trang đợi DB 20 ms: 8,2 lần với 32 worker, 15,4 lần với 64 | Vừa; đụng vào DB nếu không có trần | Vừa |
 | 3 | Bộ nhớ đệm trang công khai theo `Cache-Control`, tùy chọn | 22 lần trên trang đệm được | Vừa; đệm nhầm trang riêng tư là lỗi nặng | Vừa |
-| 4 | Build PGO cho PHP trong image Docker và cho chính Hamster | PHP: thêm 6–8% Laravel, cộng dồn với JIT; Hamster: bớt 12% CPU của server | Vừa; phải build lại mỗi bản vá PHP | Vừa, tốn công lâu dài |
+| 4 | Build PGO cho PHP trong image Docker và cho chính Hamster | PHP: thêm 6–8% Laravel, cộng dồn với JIT; Hamster: không giữ (mục 2.5) | Vừa; phải build lại mỗi bản vá PHP | Vừa, tốn công lâu dài |
 | 5 | Log request chậm và kiểm thử giao thức trong CI | Không tăng tốc; tìm lỗi trước người dùng | Thấp | Nhỏ đến vừa |
 
 Đã xong trong đợt này, vào `dev`: khởi động lại dưới systemd không từ chối kết nối
@@ -32,7 +32,8 @@ khách.
 **Quyết định ngày 23/12/2026.** Không làm hướng 2: chịu tải database là việc của
 người thiết kế database, không phải của Hamster. Số worker vẫn cố định như người
 dùng đặt; không có `workers_max` và giới hạn hàng đợi mới. Làm tiếp: build PGO cho
-chính Hamster (một phần của hướng 4), rồi hướng 5. PHP build PGO và bộ nhớ đệm
+chính Hamster (một phần của hướng 4; đã đo lại và **không giữ**, xem mục 2.5), rồi
+hướng 5 (log request chậm và kiểm thử giao thức trong CI: đã làm). PHP build PGO và bộ nhớ đệm
 trang công khai chưa quyết. Mục 2.2 giữ lại làm số đo tham khảo, ví dụ khi chọn
 số worker với `prefork`.
 
@@ -134,12 +135,14 @@ số worker với `prefork`.
 
 ### 2.5 Phần của chính server
 
-- **Build Hamster bằng PGO.** FACT, luyện và đo trên cùng các loại trang: CPU của
-  server giảm khoảng 12% ở `/hello`, static và `/login`; RPS `/hello` +9%,
-  `/login` +5%, static C32 không đổi trong nhiễu 20%, stream 1 MiB không đổi.
-  File chạy nhỏ hơn 7%. Đổi lại, mỗi bản phát hành phải build hai lần và chạy tải
-  luyện trên từng nền tảng. INFERENCE: lợi trên trang không luyện sẽ ít hơn. Nên
-  làm chung với hướng 4.
+- **Build Hamster bằng PGO: không giữ.** Lần đo đầu dùng đúng các trang đã luyện:
+  CPU của server giảm 12%, RPS `/login` +5%. FACT, đo lại trên trang không luyện:
+  trang Laravel không nhanh hơn ngoài mức nhiễu (`/login` 0,997 lần RPS, welcome
+  1,026), và giao thức không có trong bộ luyện chậm đi (HTTP/2 tốn thêm 5–10% CPU).
+  Luyện đủ mọi giao thức thì static và PHP đơn giản bớt 6–16% CPU của server,
+  nhưng mỗi bản phát hành phải build hai lần và chạy tải luyện trên ba nền tảng,
+  gói Linux không còn build lại được giống hệt, và tính năng nào bị bỏ sót khi
+  luyện sẽ chậm đi mà không ai biết.
 - **hyper.** Bản 1.13 sửa một lỗi treo khi kết nối HTTP/2 đóng đúng lúc có request
   mới, nhưng cũng bỏ `Content-Length` của response có cả `Transfer-Encoding` trước
   khi proxy nhìn thấy. Hamster dựa vào dấu hiệu đó để đóng kết nối mơ hồ, và test
@@ -165,13 +168,13 @@ số worker với `prefork`.
 ### 3.2 Tìm chỗ chậm và lỗi trước người dùng (hướng 5)
 
 - **Log request chậm.** php-fpm có `request_slowlog_timeout`, ghi lại PHP đang
-  đứng ở đâu. Hamster chỉ biết request quá hạn, không biết vì sao. Đề xuất: quá
-  ngưỡng thì ghi đường dẫn, worker, thời gian đợi, thời gian chạy; trên Linux có
-  thể thêm vị trí trong PHP.
+  đứng ở đâu. Hamster chỉ biết request quá hạn, không biết vì sao. Đã làm
+  (PR #119): `slow_request_ms` ghi đường dẫn, worker, thời gian đợi và thời gian
+  PHP chạy của mỗi request quá ngưỡng.
 - **Kiểm thử giao thức trong CI.** FACT: h2spec 2.6.0 ở chế độ chặt đạt 145/147
   với PHP và 142/147 với static; phần trượt là trả 400 thay vì đóng stream, mức
   thấp. FACT: 34 kiểu request HTTP/1.1 mơ hồ (nhập nhằng `Content-Length` và
-  `Transfer-Encoding`) đều được xử lý đúng. Đưa cả hai vào CI để không lùi;
+  `Transfer-Encoding`) đều được xử lý đúng. Cả hai đã vào CI (`tests/h2spec.py` và test của proxy);
   [HTTP Garden](https://github.com/narfindustries/http-garden) so sánh nhiều
   server với nhau.
 - **Mô phỏng tất định** (chạy server với đồng hồ, mạng và lỗi giả, tái lập theo

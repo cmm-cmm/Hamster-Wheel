@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 
 ### Changed
+- **The proxy closes a connection whose request it could not pass on**: a request with a transfer coding Hamster does not support was refused with `400` and the connection stayed open.
+- **Protocol tests in CI**: HTTP/1.1 requests with an ambiguous end, and HTTP/2 conformance with h2spec (`tests/h2spec.py`).
 - **hyper 1.12.0, Tokio 1.54.2, bytes 1.12.2**: among hyper's fixes, a `Connection: close` wins over a later `keep-alive`, and hop-by-hop headers survive when hyper sets one of the two. hyper stays below 1.13, which hides from the reverse proxy that an upstream sent both `Content-Length` and `Transfer-Encoding`; Hamster closes such a connection instead of reusing it.
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
 

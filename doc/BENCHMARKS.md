@@ -5785,3 +5785,41 @@ connections):
 **Shared response cache, prototype** (`response_cache_prototype`): a Laravel
 page with `Cache-Control: public, max-age=60` goes from 3,657 to 81,938 RPS,
 CPU per request from 968 to 24 µs, p99 from 7.8 to 0.39 ms. Not in the product.
+
+## PGO build of Hamster: held-out loads (Linux, 2026-12-23, not kept)
+
+The gain in "PGO-built Hamster" above was measured on the pages the profile was
+made from. Here the profile and the measured loads differ. Raw rows:
+`benchmarks/results/server_pgo_holdout_20261223.jsonl`.
+
+- Same host as above, `dev` at e41d33a, rustc 1.97.0. Base and PGO binaries
+  alternate, five rounds for the first profile and seven for the second; medians
+  of the server's own CPU per request, PGO over base. Spread within one arm
+  4-27% (one arm 49%).
+- Profile A: static 22 B and PHP `/hello` over HTTP/1.1. Profile B: these two, the
+  proxy, a 1 KB PHP POST, static over TLS, and both pages over HTTP/2.
+
+| Load | Profile A | Profile B |
+|---|---:|---:|
+| PHP `/hello` | 0.88 (trained) | 0.88 (trained) |
+| static 22 B | 0.87 (trained) | 0.94 (trained) |
+| static 200 KB | 0.94 | 0.99 |
+| static page, zstd | 0.89 | 0.87 |
+| static, 304 | 0.85 | 0.93 |
+| proxy | 0.97 | 0.89 (trained) |
+| PHP POST | 0.89 | 0.87 (trained) |
+| static over TLS, HTTP/1.1 | 0.97 | 0.87 (trained) |
+| static over TLS, HTTP/2 | **1.10** | 0.84 (trained) |
+| PHP over TLS, HTTP/2 | **1.05** | 0.84 (trained) |
+
+Laravel, never in a profile, with profile B, server and PHP together, seven
+runs: `/login` 1.005 CPU and 0.997 RPS, welcome 0.986 and 1.026, inside the
+noise.
+
+- FACT: a protocol the profile leaves out gets slower, because the compiler
+  treats its code as cold.
+- Decision: not kept. A Laravel page, where the server is a tenth of the CPU,
+  does not get measurably faster. Against that, every release would build twice
+  and run a training load on three platforms, the packages would no longer be
+  reproducible (`doc/LINUX_PACKAGING.md`), and each feature missing from the
+  training load could get slower unnoticed.
