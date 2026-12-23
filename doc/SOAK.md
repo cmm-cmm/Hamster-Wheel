@@ -643,3 +643,35 @@ main thread, reached in the first minute of both runs, where Min's machine
 had 85-116 (2026-12-14). Something holds hundreds of blocking jobs at once
 even when small static files no longer use the pool; which one is not yet
 found.
+
+# Windows, four hours with the worker's stdio on named pipes (2026-12-23)
+
+`dev` at c6ce616 (#106: a PHP worker's stdin, stdout and stderr as
+overlapped named pipes on Windows, on top of #103's kept small files), the
+same `soak.yml` job and runner type as the runs above,
+`benchmarks/soak_windows.py --minutes 240`. Raw rows:
+[`soak_windows_pipes240_20261223.jsonl`](../benchmarks/results/soak_windows_pipes240_20261223.jsonl).
+
+FACT: 240 cycles, **127,635,649 requests, 0 non-proxy errors or non-200**;
+proxy 236 non-200, equal to `hamster_proxy_upstream_failures_total`, all in
+the origin-kill cycles (80 kills); 48 configuration and 48 certificate
+reloads; graceful stop with exit code 0. The Linux job beside it (30 minutes,
+`--full --stream --proxy`): 42,559,779 requests, 0 errors, 16 proxy non-200
+in kill cycles.
+
+| Server, Windows | Kept files only (bf70074) | Named pipes (c6ce616) |
+|---|---:|---:|
+| Requests in 240 minutes | 98,662,206 | 127,635,649 |
+| Threads | 517 throughout | 36-38 |
+| Private bytes, first and last sixth (MiB) | 32.5 / 34.4 | 9.1 / 10.1 |
+| Handles | 654-661 | 150-181 |
+| h1_static RPS / p99 ms (medians) | 2,362 / 13.2 | 3,203 / 9.7 |
+| worker RPS / p99 ms | 1,166 / 13.4 | 1,236 / 12.0 |
+| proxy RPS / p99 ms | 930 / 16.7 | 1,217 / 12.3 |
+
+INFERENCE: the 517 threads were the blocking pool filled by the workers'
+pipe I/O, as the probe on 2026-12-22 showed; with that gone the server keeps
+under 40 threads and a quarter of the private memory and handles under the
+same mixed load, and private bytes still grow more slowly each hour (about
+0.3 MiB in the last two hours). The OPEN item of the 2026-12-22 runs is
+closed.
