@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **OPcache and JIT with one setting**: `HAMSTER_PHP_OPCACHE=on|jit|off`, or `opcache` under `[hosts.locations.php]`. Both are recommended and optional. PHP leaves OPcache off for command-line programs, and workers are command-line programs, so a pool on the official PHP images ran without it. `on` is OPcache alone, `jit` adds the tracing JIT, and both win over `php.ini`. A small Laravel application on PHP 8.5.14 answered 3-18% more requests per second with `on` and 14-31% more with `jit`. Without the setting nothing changes. Where workers share a cache (`prefork`, or Windows) on a PHP without the fix for CVE-2026-150691, `jit` runs OPcache without the JIT and says why (doc/PHP_SIZING.md, "OPcache and JIT").
+- **The server says whether OPcache and JIT run**: at start and in `--validate` (`php_opcache=` and `warning=` lines) each pool reports PHP's version, OPcache and JIT as PHP really runs them, and recommends OPcache when it is off and nobody chose that. It warns when a JIT turned on in `php.ini` shares its cache on a PHP without that fix. It refuses nothing. `--validate` now runs each pool's PHP for a moment to ask.
 - **Restarts and crashes no longer refuse connections under systemd**: Hamster hands its TCP listeners to systemd's file descriptor store and takes them over again after a restart, so clients that connect while the new process boots its PHP workers wait and are answered. The packaged unit turns it on with `FileDescriptorStoreMax=8`; sockets from a `.socket` unit are adopted too. Nothing changes without that line, on Windows or in Docker (doc/LINUX_PACKAGING.md, "Restarts without refused connections").
+
+### Fixed
+- **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 
 ### Changed
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.

@@ -103,7 +103,7 @@ docker run -d --init -p 8080:8080 --cpus 2 --memory 2g \
 docker logs <container> 2>&1 | grep "worker pool"   # the values in use and where they come from
 ```
 
-Which values fit which server: **[PHP workers and memory](doc/PHP_SIZING.md)**.
+Which values fit which server, and how to turn on OPcache and JIT, which are recommended, optional, and off in PHP for workers (`HAMSTER_PHP_OPCACHE=jit` after 1.1.0): **[PHP workers and memory](doc/PHP_SIZING.md)**.
 
 Detailed setup (TLS mounts, multi-stage PHP Worker image, Compose + PHP-FPM sidecar, live signal reloads): **[Docker Guide (VI)](doc/GUIDE_DOCKER.md)**.
 

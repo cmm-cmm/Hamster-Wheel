@@ -191,7 +191,7 @@ index = "index.php"
 
 ## Laravel with Persistent Workers
 
-The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.12 or later.
+The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.14 or later (`docker build --pull` fetches the newest).
 
 `Dockerfile`:
 
@@ -254,7 +254,7 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 
 One worker handles **one request at a time**, and `memory_limit` is what one request may use before PHP stops it. When nothing sets them, you get **1 worker with 128 MB**: 1 is Hamster Wheel's default, and 128 MB is PHP's own, because the official PHP image has no `php.ini`. That is enough for a first try and too little for real traffic.
 
-Set both when you start the container. They win over `hamster.toml`:
+Set them when you start the container, together with [OPcache and JIT](#opcache-and-jit). They win over `hamster.toml`:
 
 ```sh
 docker build -t my-app .
@@ -262,6 +262,7 @@ docker run -d --init --name my-app -p 8080:8080 \
   --cpus 2 --memory 2g \
   -e HAMSTER_PHP_WORKERS=auto \
   -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  -e HAMSTER_PHP_OPCACHE=jit \
   my-app
 ```
 
@@ -281,12 +282,14 @@ services:
     environment:
       HAMSTER_PHP_WORKERS: auto
       HAMSTER_PHP_MEMORY_LIMIT: 256M
+      HAMSTER_PHP_OPCACHE: jit
 ```
 
 | Variable | In `hamster.toml` | Values |
 | --- | --- | --- |
 | `HAMSTER_PHP_WORKERS` | `workers` | `1` to `64`, or `auto`: two per CPU, as far as memory allows |
 | `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` to `1024G`, or `-1` for no limit |
+| `HAMSTER_PHP_OPCACHE` (after 1.1.0) | `opcache` | `on`, `jit` or `off`, see [OPcache and JIT](#opcache-and-jit) |
 
 `auto` reads the container's `--cpus` and `--memory`; without them it counts the whole machine. Some starting points:
 
@@ -309,6 +312,30 @@ docker stats --no-stream my-app
 ```
 
 More on choosing values: [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md).
+
+### OPcache and JIT
+
+PHP keeps both off for command-line programs, and a worker is one, so the official PHP image runs workers **without OPcache** unless you turn it on. **Both are recommended and optional:** everything runs without them. `HAMSTER_PHP_OPCACHE` turns them on, in versions after 1.1.0:
+
+| Value | OPcache | JIT |
+| --- | --- | --- |
+| `on` | on | off |
+| `jit` | on | tracing |
+| `off` | off, and no message about it | off |
+| not set | PHP's own settings, usually off | PHP's own settings, usually off |
+
+- **Speed:** a small Laravel 12 application on PHP 8.5.14 answered 3 to 18% more requests per second with OPcache, and 14 to 31% more with the JIT as well. A database-heavy application was not measured.
+- **Memory:** each worker has its own cache outside `memory_limit`; four workers went from 146 to 228 MiB with both on. `prefork = true` (needs PHP's `pcntl`) shares one: 100 MiB.
+- **PHP version:** where workers share a cache, as with `prefork = true`, the JIT needs PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1 or later (CVE-2026-150691). With an older one, `jit` runs OPcache without the JIT and the log says why.
+- **Check it:** `docker logs my-app 2>&1 | grep OPcache`.
+- **Changed templates** show only after the workers are replaced, as below.
+
+With 1.1.0, or to set it in the image, add this above the `USER` line of the `Dockerfile`:
+
+```dockerfile
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
+```
 
 ### New Code
 

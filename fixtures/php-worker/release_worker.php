@@ -5,7 +5,8 @@ declare(strict_types=1);
 /**
  * Test-only worker for reload and sizing tests. It loads HAMSTER_TEST_RELEASE
  * once while it boots, as a framework loads an application, and answers every
- * request with what that file returned, its PID and its memory_limit.
+ * request with what that file returned, its PID and its memory_limit, or on
+ * /opcache with how OPcache runs in it.
  */
 
 require __DIR__ . '/protocol.php';
@@ -27,10 +28,19 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         ini_set('display_errors', '0');
         $data = str_repeat('x', 4 * 1024 * 1024 * 1024);
     }
+    $body = $release . ' ' . getmypid() . ' ' . ini_get('memory_limit');
+    if ($request['path'] === '/opcache') {
+        $status = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
+        $body = match (true) {
+            ! is_array($status) || ! $status['opcache_enabled'] => 'off',
+            $status['jit']['on'] => 'jit ' . ini_get('opcache.jit'),
+            default => 'on',
+        };
+    }
     hamster_write_frame($stdout, hamster_encode_response([
         'id' => $request['id'],
         'status' => 200,
         'headers' => [['Content-Type', 'text/plain']],
-        'body' => $release . ' ' . getmypid() . ' ' . ini_get('memory_limit'),
+        'body' => $body,
     ]));
 }
