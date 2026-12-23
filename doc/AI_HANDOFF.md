@@ -16,6 +16,10 @@
 - FACT: 1.0.1, a documentation release, was tagged on 2026-12-22 from `main` at `f68068d`
   (#93). Linux and Windows CI passed; `cargo test --locked` on Windows: 490 passed, 0 failed.
   The ignored suites were not run: no server code changed since 1.0.0.
+- FACT: 1.1.0 was released on 2026-12-23 from `main` at `35926ea` (#110, #111), the first
+  release whose tag the workflow made. Linux and Windows CI passed on that commit; the
+  published tarball, `.deb` and both registries' images print `1.1.0 (v1.1.0)` and match
+  `SHA256SUMS`. NOT VERIFIED by hand on Windows.
 - Releases (since 1.1.0): merging a version without a tag into `main` publishes it; the
   workflow makes the tag. Set `RELEASE` in `website/build.py` only afterwards, so that no
   download link on the site points at files that do not exist yet. Steps and rules:

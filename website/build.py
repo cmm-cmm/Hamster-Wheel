@@ -34,11 +34,11 @@ REPO = "https://github.com/cmm-cmm/Hamster-Wheel"
 
 # Sizes are the GitHub release assets', in decimal megabytes.
 RELEASE = {
-    "VERSION": "1.0.1",
-    "RELEASE_DATE": "2026-12-22",
-    "ZIP_SIZE": "5.3 MB",
-    "DEB_SIZE": "4.0 MB",
-    "TGZ_SIZE": "5.9 MB",
+    "VERSION": "1.1.0",
+    "RELEASE_DATE": "2026-12-23",
+    "ZIP_SIZE": "5.0 MB",
+    "DEB_SIZE": "3.7 MB",
+    "TGZ_SIZE": "5.1 MB",
 }
 _year, _month, _day = (int(part) for part in RELEASE["RELEASE_DATE"].split("-"))
 _months = "January February March April May June July August September October November December".split()

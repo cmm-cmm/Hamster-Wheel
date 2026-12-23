@@ -91,7 +91,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.0.1</span>
+      <span class="ver">v1.1.0</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
@@ -128,17 +128,17 @@
 <p>Chọn một cách. Cách nào cũng cho ra trang chào mừng ở cổng 8080.</p>
 <h3 id="start-windows">Windows<a class="anchor" href="#start-windows" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>Trong PowerShell:</p>
-<div class="cmd"><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.1/hamster-wheel-1.0.1-windows-x86_64.zip -OutFile hamster-wheel.zip
+<div class="cmd"><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.0.1-windows-x86_64
+cd C:\hamster-wheel-1.1.0-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml</pre></div>
 <h3 id="start-linux">Linux<a class="anchor" href="#start-linux" aria-hidden="true" tabindex="-1">#</a></h3>
-<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.1/hamster-wheel-1.0.1-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.0.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.0.1-linux-x86_64
+<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.0-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml</pre></div>
 <h3 id="start-docker">Docker<a class="anchor" href="#start-docker" aria-hidden="true" tabindex="-1">#</a></h3>
-<div class="cmd"><pre tabindex="0">docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.0.1</pre></div>
+<div class="cmd"><pre tabindex="0">docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.0</pre></div>
 <p>Mở &lt;http://localhost:8080&gt;. Muốn dừng máy chủ, nhấn <code>Ctrl+C</code>.</p>
 <h2 id="your-files">2. Phục vụ file của bạn<a class="anchor" href="#your-files" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Tạo một thư mục có file <code>index.html</code>, ví dụ <code>my-site/public/index.html</code>. Bên cạnh <code>public</code>, tạo file <code>my-site/hamster.toml</code>:</p>
@@ -176,7 +176,7 @@ hamster-wheel --config my-site/hamster.toml</pre></div>
 <h2 id="next">Bước tiếp theo<a class="anchor" href="#next" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li>Cài đặt đầy đủ để máy chủ tự chạy cùng hệ thống: <a href="/vi/docs/windows/">Windows</a>, <a href="/vi/docs/linux/">Linux</a> hoặc <a href="/vi/docs/docker/">Docker</a>.</li><li>Bật <a href="/vi/docs/https/">HTTPS</a>.</li><li>Chạy <a href="/vi/docs/laravel-symfony/">ứng dụng Laravel hoặc Symfony</a>, hoặc <a href="/vi/docs/php-fpm/">PHP truyền thống</a>.</li></ul>
 <div class="pager"><a class="prev" href="/vi/docs/"><small>Trang trước</small>Tổng quan</a><a class="next" href="/vi/docs/windows/"><small>Trang sau</small>Windows</a></div>
-<p class="doc-meta">Dành cho Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/quick-start.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+<p class="doc-meta">Dành cho Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/quick-start.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
 <aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#start">1. Khởi động máy chủ</a></li><li><a href="#your-files">2. Phục vụ file của bạn</a></li><li><a href="#check">3. Kiểm tra file rồi chạy</a></li><li><a href="#public">4. Cho người khác truy cập</a></li><li><a href="#next">Bước tiếp theo</a></li></ul></nav></aside>
 </div>
@@ -189,7 +189,7 @@ hamster-wheel --config my-site/hamster.toml</pre></div>
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Ghi chú phát hành v1.1.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
