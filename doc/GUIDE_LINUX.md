@@ -164,10 +164,10 @@ Chọn giá trị theo cỡ máy và cách kiểm tra: [`PHP_SIZING.md`](PHP_SIZ
 journalctl -u hamster-wheel -b | grep 'worker pool'
 ```
 
-**OPcache và JIT:** PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, kể cả khi PHP-FPM trên cùng máy đang dùng OPcache. Từ bản sau 1.1.0, thêm vào `[hosts.locations.php]` rồi khởi động lại dịch vụ:
+**OPcache và JIT:** PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, kể cả khi PHP-FPM trên cùng máy đang dùng OPcache. Cả hai là tùy chọn được đề xuất, không bắt buộc. Từ bản sau 1.1.0, thêm vào `[hosts.locations.php]` rồi khởi động lại dịch vụ:
 
 ```toml
-opcache = "jit"               # hoặc "on": chỉ OPcache, "off": tắt hẳn và không cảnh báo
+opcache = "jit"               # hoặc "on": chỉ OPcache, "off": tắt hẳn và không nhắc
 ```
 
 Với bản 1.1.0 trở về trước, hoặc nếu bạn muốn đặt trong PHP (đổi `8.5` theo bản PHP của bạn):
@@ -178,7 +178,7 @@ printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing opcache.jit_buffer_size=6
 sudo systemctl restart hamster-wheel
 ```
 
-PHP 8.4 trở xuống cần gói `php8.4-opcache`. Các bản sau 1.1.0 ghi vào log OPcache và JIT đang bật hay tắt (`journalctl -u hamster-wheel -b | grep OPcache`), và cảnh báo khi OPcache tắt mà bạn chưa chọn gì; máy chủ vẫn chạy bình thường. JIT cần PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên (CVE-2026-150691) khi dùng `prefork = true`; với PHP cũ hơn, `opcache = "jit"` chỉ bật OPcache. Khi OPcache bật, sau mỗi lần sửa code hoặc template hãy gửi `SIGUSR2` để thay worker. Mức tăng tốc, bộ nhớ và chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
+PHP 8.4 trở xuống cần gói `php8.4-opcache`. Các bản sau 1.1.0 ghi vào log OPcache và JIT đang bật hay tắt (`journalctl -u hamster-wheel -b | grep OPcache`), và đề xuất bật khi OPcache tắt mà bạn chưa chọn gì; máy chủ vẫn chạy bình thường. JIT cần PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên (CVE-2026-150691) khi dùng `prefork = true`; với PHP cũ hơn, `opcache = "jit"` chỉ bật OPcache. Khi OPcache bật, sau mỗi lần sửa code hoặc template hãy gửi `SIGUSR2` để thay worker. Mức tăng tốc, bộ nhớ và chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
 
 Muốn đặt bằng biến môi trường thay cho file, thêm `Environment=HAMSTER_PHP_WORKERS=auto HAMSTER_PHP_MEMORY_LIMIT=256M HAMSTER_PHP_OPCACHE=jit` vào `[Service]` trong override unit bên dưới.
 

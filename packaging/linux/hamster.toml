@@ -46,8 +46,8 @@ root = "/usr/share/hamster-wheel/public"
 # script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
 # workers = "auto"          # two per CPU, as far as memory allows; 1 when not set
 # memory_limit = "256M"     # for each worker; PHP's own setting when not set
-# opcache = "jit"           # OPcache and JIT; "on" without the JIT. PHP's own
-#                           # setting when not set, which is usually off
+# opcache = "jit"           # recommended, optional: OPcache and JIT; "on" without
+#                           # the JIT. When not set PHP decides, usually off
 # request_timeout = 30
 # startup_timeout = 30
 # # Boot the application once and fork the workers from it, so they share its

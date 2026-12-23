@@ -163,7 +163,7 @@ fn a_php_without_opcache_is_warned_about_and_still_serves() {
         1,
         "{log:?}"
     );
-    assert_eq!(said("runs PHP without OPcache"), 1, "{log:?}");
+    assert_eq!(said("runs without OPcache"), 1, "{log:?}");
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn a_php_with_opcache_is_not_warned_about() {
         1,
         "{log:?}"
     );
-    assert_eq!(said("runs PHP without OPcache"), 0, "{log:?}");
+    assert_eq!(said("runs without OPcache"), 0, "{log:?}");
 }
 
 /// On Windows all of a user's PHP processes share one cache, so there the

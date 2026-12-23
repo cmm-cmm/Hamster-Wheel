@@ -334,6 +334,8 @@ PHP worker pool localhost/: 4 workers (HAMSTER_PHP_WORKERS=auto, from 2 CPUs and
 
 OPcache giữ lại code PHP đã biên dịch và tối ưu; JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, nên image `php` chính thức chạy worker **không có OPcache** nếu bạn không đặt gì.
 
+**Cả hai là tùy chọn được đề xuất, không bắt buộc:** Hamster Wheel và ứng dụng của bạn vẫn chạy khi không có chúng.
+
 **Bật bằng một biến môi trường** (cần bản sau 1.1.0), không phải sửa Dockerfile hay build lại image:
 
 ```sh
@@ -348,7 +350,7 @@ docker run -d --init --name my-app -p 8080:8080 \
 | --- | --- | --- |
 | `on` | bật | tắt |
 | `jit` | bật | bật, kiểu tracing |
-| `off` | tắt, và không cảnh báo nữa | tắt |
+| `off` | tắt, và không nhắc nữa | tắt |
 | không đặt | theo thiết lập của PHP, như trước | theo thiết lập của PHP |
 
 Trong `hamster.toml` là `opcache = "jit"` ở `[hosts.locations.php]`. Biến thắng file, và cả hai thắng `php.ini`. Bản 1.1.0 trở về trước bỏ qua biến này và từ chối khóa `opcache`.
@@ -367,7 +369,7 @@ docker logs my-app 2>&1 | grep OPcache
 # PHP worker pool localhost/: PHP 8.5.14, OPcache on, JIT on (tracing); from HAMSTER_PHP_OPCACHE=jit
 ```
 
-Khi OPcache tắt mà bạn chưa chọn gì, máy chủ ghi một cảnh báo và vẫn chạy bình thường. `--validate` in cùng nội dung ở dòng `php_opcache=` và `warning=`.
+Khi OPcache tắt mà bạn chưa chọn gì, log có một dòng đề xuất bật nó; máy chủ vẫn chạy bình thường. `--validate` in cùng nội dung ở dòng `php_opcache=` và `warning=`.
 
 - **Tốc độ:** đo với một ứng dụng Laravel 12 nhỏ, PHP 8.5.14, 4 worker, OPcache nhanh hơn 3 tới 18%, thêm JIT thì 14 tới 31%. Chưa đo với ứng dụng có cơ sở dữ liệu.
 - **Bộ nhớ:** mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`. Với 4 worker, tổng tăng từ 146 lên 228 MiB khi bật cả hai. `prefork = true` dùng chung một bộ đệm nên chỉ còn 100 MiB.
@@ -469,7 +471,7 @@ docker logs -f --tail 100 hamster
 | Không kết nối được qua `-p 8080:8080` | Kiểm tra `server.listen` trong `hamster.toml` đã là `0.0.0.0:8080` chưa (không dùng `127.0.0.1`). |
 | Trang PHP chậm khi có vài người cùng mở, hoặc `503 PHP Worker Queue Full` | Container chạy 1 worker vì chưa đặt gì. Xem `docker logs … \| grep "worker pool"`, rồi đặt `HAMSTER_PHP_WORKERS` (mục 5). |
 | `Allowed memory size of … bytes exhausted`, trang trả `502` hoặc `500` | Một request chạm `memory_limit`. Tăng `HAMSTER_PHP_MEMORY_LIMIT` (mục 5). |
-| Log có `runs PHP without OPcache` | PHP chưa bật OPcache cho worker. Đặt `HAMSTER_PHP_OPCACHE=on` hoặc `jit` (mục 5). Không bật thì vẫn chạy; `off` để tắt cảnh báo. |
+| Log có `runs without OPcache, which is recommended but optional` | Đây là đề xuất, không phải lỗi. Đặt `HAMSTER_PHP_OPCACHE=jit` hoặc `on` để PHP chạy nhanh hơn (mục 5), hoặc `off` để không nhắc nữa. |
 | Log có `out of memory`, worker bị `SIGKILL` | Container hết bộ nhớ. Giảm số worker hoặc `memory_limit`, hoặc tăng `--memory`. |
 | `404 Not Found`, nội dung `Unknown Host` | Mở bằng tên hoặc IP không có trong `name`/`aliases`. Thêm vào `aliases`, hoặc đặt `default = true` cho host đó. |
 | Sửa code PHP mà trang không đổi | Worker giữ code cũ. Gửi `SIGUSR2`, hoặc build lại image (mục 5). |

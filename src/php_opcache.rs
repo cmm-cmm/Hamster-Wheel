@@ -4,7 +4,7 @@
 //! A worker is a command-line PHP process, and there PHP leaves OPcache off
 //! unless `opcache.enable_cli` is set, also where the extension is loaded and
 //! on for a web server. Nothing else shows it: the application works, only
-//! slower. So the server asks PHP at start and warns. Without `opcache` or
+//! slower. So the server asks PHP at start and recommends it. Without `opcache` or
 //! `HAMSTER_PHP_OPCACHE` it changes nothing itself, and running without
 //! OPcache stays supported (`doc/PHP_SIZING.md`, *OPcache and JIT*).
 
@@ -22,6 +22,10 @@ use crate::php_sizing::{OPCACHE_ENV, Origin, PROBE_TIMEOUT};
 
 /// Where the guide on this is, for the end of a warning.
 const GUIDE: &str = "(doc/PHP_SIZING.md, OPcache and JIT)";
+
+/// Both are the project's recommendation and never a requirement (owner
+/// decision of 2026-12-23), so this is worded as advice and not as a fault.
+const RECOMMENDED: &str = "runs without OPcache, which is recommended but optional";
 
 /// `opcache`: how PHP's OPcache runs in the workers of a pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,15 +326,15 @@ impl Opcache {
         let warning = match (setting, &self.state) {
             (Some(OpcacheSetting::Off), _) => return None,
             (_, State::Missing) => {
-                "runs PHP without OPcache, so it is slower than it can be: this PHP does not load \
-                 the extension. Install the OPcache package for this PHP, or add \
-                 zend_extension=opcache to its php.ini"
-                    .to_owned()
+                format!(
+                    "{RECOMMENDED}: this PHP does not load the extension. For faster PHP install \
+                     its OPcache package, or add zend_extension=opcache to its php.ini; \
+                     {OPCACHE_ENV}=off ends this message"
+                )
             }
             (None, State::Off(off)) => format!(
-                "runs PHP without OPcache, so it is slower than it can be: {}. \
-                 Set {OPCACHE_ENV}=on, or jit to add PHP's JIT, or opcache = \"on\" in the file; \
-                 off keeps it off without this warning",
+                "{RECOMMENDED}: {}. For faster PHP set {OPCACHE_ENV}=jit (OPcache and JIT) or on \
+                 (OPcache alone), or opcache = \"jit\" in the file; off ends this message",
                 off.iter()
                     .map(|Off { name, file }| match file {
                         Some(file) => format!("{name} is 0 in {file}"),
@@ -340,8 +344,7 @@ impl Opcache {
                     .join(" and ")
             ),
             (_, State::Off(_) | State::NotStarted) => {
-                "runs PHP without OPcache: it is turned on, but this PHP did not start it"
-                    .to_owned()
+                "runs without OPcache: it is turned on, but this PHP did not start it".to_owned()
             }
             (Some(OpcacheSetting::Jit), State::On(Jit::Off(reason))) => match unfixed {
                 Some(fixed) => format!(
@@ -436,10 +439,10 @@ mod tests {
         assert_eq!(shipped.fields(), "php=8.5.14 opcache=off jit=off");
         assert_eq!(
             shipped.warning(None, false).unwrap(),
-            "runs PHP without OPcache, so it is slower than it can be: opcache.enable_cli is 0, \
-             PHP's default for the command line. Set HAMSTER_PHP_OPCACHE=on, or jit to add PHP's \
-             JIT, or opcache = \"on\" in the file; off keeps it off without this warning \
-             (doc/PHP_SIZING.md, OPcache and JIT)"
+            "runs without OPcache, which is recommended but optional: opcache.enable_cli is 0, \
+             PHP's default for the command line. For faster PHP set HAMSTER_PHP_OPCACHE=jit \
+             (OPcache and JIT) or on (OPcache alone), or opcache = \"jit\" in the file; off ends \
+             this message (doc/PHP_SIZING.md, OPcache and JIT)"
         );
         assert_eq!(shipped.warning(Some(OpcacheSetting::Off), false), None);
 

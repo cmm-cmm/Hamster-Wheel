@@ -100,7 +100,9 @@ Start there, then adjust:
 
 ## OPcache and JIT {#opcache}
 
-OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. **PHP leaves both off for workers**, because a worker is a command-line program, and the official PHP images do not change that. Your application works without them, only slower.
+OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. **PHP leaves both off for workers**, because a worker is a command-line program, and the official PHP images do not change that.
+
+**Both are recommended, and optional.** Your application and Hamster Wheel run without them; with them, PHP is faster.
 
 **In Docker,** set one more environment variable:
 
@@ -124,7 +126,7 @@ opcache = "jit"
 | --- | --- |
 | `on` | OPcache |
 | `jit` | OPcache and JIT |
-| `off` | Neither, and no warning about it |
+| `off` | Neither, and no message about it |
 | Not set | What PHP's own settings say, usually neither |
 
 > **This setting needs a version after 1.1.0.** Version 1.1.0 ignores the variable and refuses `opcache` in the file. With it, use [PHP's own settings](#opcache-ini).
@@ -146,7 +148,7 @@ Each worker keeps its own cache, on top of `memory_limit`: the four workers toge
 
 ### Check it {#opcache-check}
 
-The server says in its log and in `--validate` what PHP really does, and warns when OPcache is off and you did not choose that. It starts either way.
+The server says in its log and in `--validate` what PHP really does, and recommends OPcache when it is off and you did not choose that. It starts either way.
 
 ```sh
 docker logs my-app 2>&1 | grep OPcache
@@ -219,7 +221,7 @@ docker stats --no-stream my-app
 | Pages load one after the other | One worker | Set `workers` |
 | `503` with `PHP Worker Queue Full`, and `is full` in the log | Every worker is busy and the queue is full | Look for slow pages, then add workers |
 | `502` with `PHP Worker Unavailable`, or a `500` page, and `Allowed memory size of ... bytes exhausted` in the log | One request needed more than its memory | Raise the memory, or make the page use less |
-| `runs PHP without OPcache` in the log | PHP has OPcache off for workers | [Turn it on](#opcache), or set `off` to end the warning |
+| `runs without OPcache, which is recommended but optional` in the log | A recommendation, not a fault | [Turn it on](#opcache) for faster PHP, or set `off` to end the message |
 | `out of memory` and `SIGKILL` in the log | The container or server ran out of memory | Fewer workers, less memory for each, or a larger container |
 | `may need more memory than there is` at the start | Workers × memory is more than the limit | Lower one of the two before it happens |
 | `504` with `PHP Worker Execution Timeout` | A page took longer than `request_timeout` | Not a memory problem. See [useful settings](docs:laravel-symfony#settings) |

@@ -668,7 +668,7 @@ reported on stderr with exit 1. It starts nothing: no listener is bound, no PHP
 worker is spawned, no log file is created, so it is safe to run on the machine
 that is currently serving. It does run each pool's PHP for a moment, without the
 application, to report its settings: `php_opcache=localhost/
-opcache_setting=php opcache_from=default php=8.5.14 opcache=off jit=off`, and a `warning=` line when OPcache is off
+opcache_setting=php opcache_from=default php=8.5.14 opcache=off jit=off`, and a `warning=` line that recommends OPcache when it is off
 (`doc/PHP_SIZING.md`). A PHP that does not answer is `unknown` there, not an
 error. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.

@@ -315,13 +315,13 @@ More on choosing values: [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Whee
 
 ### OPcache and JIT
 
-PHP keeps both off for command-line programs, and a worker is one, so the official PHP image runs workers **without OPcache** unless you turn it on. `HAMSTER_PHP_OPCACHE` does it, in versions after 1.1.0:
+PHP keeps both off for command-line programs, and a worker is one, so the official PHP image runs workers **without OPcache** unless you turn it on. **Both are recommended and optional:** everything runs without them. `HAMSTER_PHP_OPCACHE` turns them on, in versions after 1.1.0:
 
 | Value | OPcache | JIT |
 | --- | --- | --- |
 | `on` | on | off |
 | `jit` | on | tracing |
-| `off` | off, without a warning | off |
+| `off` | off, and no message about it | off |
 | not set | PHP's own settings, usually off | PHP's own settings, usually off |
 
 - **Speed:** a small Laravel 12 application on PHP 8.5.14 answered 3 to 18% more requests per second with OPcache, and 14 to 31% more with the JIT as well. A database-heavy application was not measured.

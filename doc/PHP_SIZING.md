@@ -118,6 +118,9 @@ of it into machine code. **PHP leaves both off for command-line programs, and a
 worker is one**, also when `php --version` names Zend OPcache and the same PHP
 uses it behind Apache or PHP-FPM. The official `php` images set nothing either.
 
+**Both are recommended and optional.** Hamster runs without them, and any
+application does too.
+
 ### Turn them on
 
 After 1.1.0, one setting does it, with no `php.ini` and no new image:
@@ -135,7 +138,7 @@ opcache = "jit"
 |---|---|---|
 | `on` | on | off |
 | `jit` | on | tracing |
-| `off` | off, and no warning about it | off |
+| `off` | off, and no message about it | off |
 | not set | what PHP's own settings say, as before | the same |
 
 The variable wins over the file for every `php_worker` location, and either wins
@@ -176,15 +179,15 @@ same (`php_opcache=` and `warning=` lines):
 PHP worker pool localhost/: PHP 8.5.14, OPcache on, JIT on (tracing); from HAMSTER_PHP_OPCACHE=jit
 ```
 
-It warns when OPcache is off and nobody chose that. It never refuses to start
-over it:
+When OPcache is off and nobody chose that, it recommends it once, and starts as
+always:
 
 ```text
-PHP worker pool localhost/ runs PHP without OPcache, so it is slower than it can be: opcache.enable_cli is 0, PHP's default for the command line. Set HAMSTER_PHP_OPCACHE=on, or jit to add PHP's JIT, or opcache = "on" in the file; off keeps it off without this warning (doc/PHP_SIZING.md, OPcache and JIT)
+PHP worker pool localhost/ runs without OPcache, which is recommended but optional: opcache.enable_cli is 0, PHP's default for the command line. For faster PHP set HAMSTER_PHP_OPCACHE=jit (OPcache and JIT) or on (OPcache alone), or opcache = "jit" in the file; off ends this message (doc/PHP_SIZING.md, OPcache and JIT)
 ```
 
-JIT off is how PHP ships, so it is reported and not warned about, unless
-`opcache = "jit"` asked for it.
+JIT off is how PHP ships, so it is only reported, unless `opcache = "jit"` asked
+for it.
 
 ### What to expect
 
@@ -308,7 +311,7 @@ What it does not cover:
 |---|---|---|
 | `runs 1 worker because workers is not set` | One request at a time | Set `workers` |
 | `may need more memory than there is` | `workers x memory_limit` is above the limit | Lower one of them, or allow more memory |
-| `runs PHP without OPcache` | Workers run PHP code without its optimizer | Set `HAMSTER_PHP_OPCACHE=on` or `jit`; `off` ends the warning |
+| `runs without OPcache, which is recommended but optional` | A recommendation, not a fault | Set `HAMSTER_PHP_OPCACHE=jit` or `on` for faster PHP; `off` ends the message |
 | `CVE-2026-150691` | The JIT is unsafe with this PHP where workers share a cache | Update PHP; without the JIT nothing is at risk |
 | `Allowed memory size of ... bytes exhausted`, page answers `502` or `500` | One request reached `memory_limit` | Raise `memory_limit`, or make the page use less |
 | `out of memory` with `SIGKILL` | The container or machine ran out, and the kernel killed a worker | Fewer workers, a lower `memory_limit`, or more memory |

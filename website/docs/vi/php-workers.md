@@ -74,7 +74,9 @@ Bắt đầu từ đó rồi điều chỉnh:
 
 ## OPcache và JIT {#opcache}
 
-OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. **PHP tắt cả hai với worker**, vì worker là chương trình dòng lệnh, và image PHP chính thức cũng để nguyên như vậy. Ứng dụng vẫn chạy khi không có chúng, chỉ chậm hơn.
+OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. **PHP tắt cả hai với worker**, vì worker là chương trình dòng lệnh, và image PHP chính thức cũng để nguyên như vậy.
+
+**Cả hai là tùy chọn được đề xuất, không bắt buộc.** Ứng dụng của bạn và Hamster Wheel vẫn chạy khi không có chúng; có chúng thì PHP nhanh hơn.
 
 **Trong Docker,** đặt thêm một biến môi trường:
 
@@ -88,7 +90,7 @@ OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịc
 | --- | --- |
 | `on` | OPcache |
 | `jit` | OPcache và JIT |
-| `off` | Không có cả hai, và không cảnh báo nữa |
+| `off` | Không có cả hai, và không nhắc nữa |
 | Không đặt | Theo thiết lập của PHP, thường là không có cả hai |
 
 > **Thiết lập này cần bản sau 1.1.0.** Bản 1.1.0 bỏ qua biến và từ chối `opcache` trong file. Với bản đó, hãy dùng [thiết lập của PHP](#opcache-ini).
@@ -110,7 +112,7 @@ Mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`: bốn worker c
 
 ### Kiểm tra {#opcache-check}
 
-Máy chủ ghi rõ PHP đang chạy thế nào trong log và trong `--validate`, và cảnh báo khi OPcache tắt mà bạn chưa chọn gì. Nó vẫn khởi động trong mọi trường hợp.
+Máy chủ ghi rõ PHP đang chạy thế nào trong log và trong `--validate`, và đề xuất bật OPcache khi nó tắt mà bạn chưa chọn gì. Nó vẫn khởi động trong mọi trường hợp.
 
 @@code
 
@@ -156,7 +158,7 @@ Xem container thực sự dùng bao nhiêu bộ nhớ:
 | Các trang tải lần lượt từng trang | Chỉ có một worker | Đặt `workers` |
 | `503` kèm `PHP Worker Queue Full`, log có `is full` | Mọi worker đều bận và hàng đợi đã đầy | Tìm trang chậm, rồi tăng số worker |
 | `502` kèm `PHP Worker Unavailable`, hoặc trang `500`, và log có `Allowed memory size of ... bytes exhausted` | Một request cần nhiều hơn phần bộ nhớ của nó | Tăng bộ nhớ, hoặc để trang dùng ít hơn |
-| Log có `runs PHP without OPcache` | PHP tắt OPcache với worker | [Bật lên](#opcache), hoặc đặt `off` để tắt cảnh báo |
+| Log có `runs without OPcache, which is recommended but optional` | Đây là đề xuất, không phải lỗi | [Bật lên](#opcache) để PHP nhanh hơn, hoặc đặt `off` để không nhắc nữa |
 | Log có `out of memory` và `SIGKILL` | Container hoặc máy chủ hết bộ nhớ | Giảm số worker, giảm bộ nhớ mỗi worker, hoặc dùng container lớn hơn |
 | `may need more memory than there is` lúc khởi động | Số worker × bộ nhớ lớn hơn giới hạn | Giảm một trong hai trước khi sự cố xảy ra |
 | `504` kèm `PHP Worker Execution Timeout` | Trang chạy lâu hơn `request_timeout` | Không phải do bộ nhớ. Xem [các thiết lập hữu ích](docs:laravel-symfony#settings) |

@@ -280,7 +280,7 @@ fn php_runtime_with_env_options(
 fn assert_no_unexpected(diagnostics: &[String]) {
     let unexpected: Vec<_> = diagnostics
         .iter()
-        .filter(|line| !line.contains("runs PHP without OPcache"))
+        .filter(|line| !line.contains("runs without OPcache"))
         .collect();
     assert!(
         unexpected.is_empty(),
@@ -6136,11 +6136,26 @@ async fn the_jit_runs_unless_it_is_unsafe(options: &str, shared: bool) {
     } else {
         "jit tracing"
     };
-    let pool = ReleasePool::start("opcache-jit", 1, &format!("opcache = \"jit\"\n{options}")).await;
+    // Without the distribution's own files: Xdebug in one of them, as on
+    // GitHub's runners, keeps the JIT off.
+    let settings = marker_path("opcache-jit-ini");
+    std::fs::create_dir(&settings).unwrap();
+    if version < 80_500 {
+        std::fs::write(settings.join("opcache.ini"), "zend_extension=opcache\n").unwrap();
+    }
+    let scanned = settings.to_str().unwrap().replace('\\', "\\\\");
+    let pool = ReleasePool::start_with_env(
+        "opcache-jit",
+        1,
+        &format!("opcache = \"jit\"\n{options}"),
+        &[("PHP_INI_SCAN_DIR", &scanned)],
+    )
+    .await;
     assert_eq!(pool.opcache().await, expected, "PHP {version}");
     assert_eq!(pool.server.runtime.reload_workers().await[0].1, Ok(1));
     assert_eq!(pool.opcache().await, expected, "PHP {version}, reloaded");
     pool.stop().await;
+    std::fs::remove_dir_all(&settings).unwrap();
 }
 
 #[tokio::test]
