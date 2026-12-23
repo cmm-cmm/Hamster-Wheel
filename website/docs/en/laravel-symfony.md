@@ -144,7 +144,7 @@ These go in `[hosts.locations.php]`:
 | --- | --- | --- |
 | `workers` | 1 | Handle more requests at once: a number, or `"auto"` |
 | `memory_limit` | PHP's own, often 128 MB | Set what one request may use, such as `"256M"` |
-| `opcache` | PHP's own, usually off | `"jit"` for [OPcache and JIT](docs:php-workers#opcache). Needs a version after 1.1.0 |
+| `opcache` | PHP's own, usually off | `"jit"` for [OPcache and JIT](docs:php-workers#opcache). Needs a version after 1.1.1 |
 | `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
 | `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
 | `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |

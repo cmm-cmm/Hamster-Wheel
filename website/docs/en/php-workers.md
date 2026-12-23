@@ -129,7 +129,7 @@ opcache = "jit"
 | `off` | Neither, and no message about it |
 | Not set | What PHP's own settings say, usually neither |
 
-> **This setting needs a version after 1.1.0.** Version 1.1.0 ignores the variable and refuses `opcache` in the file. With it, use [PHP's own settings](#opcache-ini).
+> **This setting needs a version after 1.1.1.** Version 1.1.1 and older ignore the variable and refuse `opcache` in the file. With those, use [PHP's own settings](#opcache-ini).
 
 **The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork` and on Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). There, `jit` gives you OPcache without the JIT, and the log says why.
 

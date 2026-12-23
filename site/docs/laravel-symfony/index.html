@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.0</span>
+      <span class="ver">v1.1.1</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -221,7 +221,7 @@ return [
 <p>When all workers are busy, requests wait in a queue: <code>queue_capacity</code>, eight per worker by default. When the queue is full, visitors get <code>503</code>. <a href="/docs/php-workers/">PHP workers and memory</a> has a table by server size, how to check what is running, and the settings for version 1.0.1.</p>
 <h2 id="settings">Useful settings<a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>These go in <code>[hosts.locations.php]</code>:</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Use it to</th></tr></thead><tbody><tr><td><code>workers</code></td><td>1</td><td>Handle more requests at once: a number, or <code>"auto"</code></td></tr><tr><td><code>memory_limit</code></td><td>PHP's own, often 128 MB</td><td>Set what one request may use, such as <code>"256M"</code></td></tr><tr><td><code>opcache</code></td><td>PHP's own, usually off</td><td><code>"jit"</code> for <a href="/docs/php-workers/#opcache">OPcache and JIT</a>. Needs a version after 1.1.0</td></tr><tr><td><code>request_timeout</code></td><td>5 seconds</td><td>Stop a request that takes too long. The visitor gets <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 seconds</td><td>Allow a slow first start. Use 30 or more for Laravel</td></tr><tr><td><code>max_requests</code></td><td>never</td><td>Replace a worker after this many requests, against slow memory leaks</td></tr><tr><td><code>max_worker_memory</code></td><td>never</td><td>Replace a worker whose process is larger than this many bytes</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Accept larger requests, up to 6 MiB</td></tr><tr><td><code>prefork</code></td><td>off</td><td>Linux only: share memory between workers. Needs PHP's <code>pcntl</code> extension</td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Use it to</th></tr></thead><tbody><tr><td><code>workers</code></td><td>1</td><td>Handle more requests at once: a number, or <code>"auto"</code></td></tr><tr><td><code>memory_limit</code></td><td>PHP's own, often 128 MB</td><td>Set what one request may use, such as <code>"256M"</code></td></tr><tr><td><code>opcache</code></td><td>PHP's own, usually off</td><td><code>"jit"</code> for <a href="/docs/php-workers/#opcache">OPcache and JIT</a>. Needs a version after 1.1.1</td></tr><tr><td><code>request_timeout</code></td><td>5 seconds</td><td>Stop a request that takes too long. The visitor gets <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 seconds</td><td>Allow a slow first start. Use 30 or more for Laravel</td></tr><tr><td><code>max_requests</code></td><td>never</td><td>Replace a worker after this many requests, against slow memory leaks</td></tr><tr><td><code>max_worker_memory</code></td><td>never</td><td>Replace a worker whose process is larger than this many bytes</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Accept larger requests, up to 6 MiB</td></tr><tr><td><code>prefork</code></td><td>off</td><td>Linux only: share memory between workers. Needs PHP's <code>pcntl</code> extension</td></tr></tbody></table></div>
 <p>A worker is replaced only between requests. If one crashes, a new one takes its place and the others keep working.</p>
 <h2 id="uploads">Uploads larger than 6 MB<a class="anchor" href="#uploads" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>A request to a PHP worker can be at most 6 MiB. For larger files, upload straight to object storage such as S3, or handle that one path with <a href="/docs/php-fpm/">PHP-FPM</a>, which has no such limit.</p>
@@ -241,7 +241,7 @@ sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel</pre></div>
 <h2 id="errors">See PHP errors<a class="anchor" href="#errors" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Your framework's own log works as always. Anything PHP writes to its error output appears in the <a href="/docs/operations/#logs">server log</a>. Do not <code>echo</code> for debugging: with workers it does not reach the page.</p>
 <div class="pager"><a class="prev" href="/docs/https/"><small>Previous</small>HTTPS and HTTP/3</a><a class="next" href="/docs/php-workers/"><small>Next</small>PHP workers and memory</a></div>
-<p class="doc-meta">For Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/laravel-symfony.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/laravel-symfony.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#how">How it works</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim and other PSR-15 applications</a></li><li><a href="#workers">How many workers, how much memory</a></li><li><a href="#settings">Useful settings</a></li><li><a href="#uploads">Uploads larger than 6 MB</a></li><li><a href="#streaming">Live updates and large downloads</a></li><li><a href="#deploy">After you deploy new code</a></li><li><a href="#errors">See PHP errors</a></li></ul></nav></aside>
 </div>
@@ -254,7 +254,7 @@ sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel</pre></div>
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Release notes v1.1.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

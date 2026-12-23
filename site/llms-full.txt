@@ -1,6 +1,6 @@
 # Hamster Wheel
 
-> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.1.0 (2026-12-23), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
+> Hamster Wheel (`hamster-wheel`) is a free, open-source (MIT) web and PHP application server in one program, written in Rust by KonexForge. It speaks HTTP/1.1, HTTP/2 and HTTP/3, serves static files, keeps Laravel, Symfony and PSR-15 applications loaded in persistent PHP workers, runs classic PHP through FastCGI (PHP-FPM, php-cgi), and works as a reverse proxy with WebSocket. Current version: 1.1.1 (2026-12-23), for Windows x86_64, Linux x86_64 and Docker (`linux/amd64`).
 
 Key facts:
 
@@ -8,7 +8,7 @@ Key facts:
 - Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
 - New PHP code: a configuration reload does not load it. `SIGUSR2` (`docker kill -s USR2`), or `--control reload-workers` on Windows, replaces the workers without dropping a request.
 - PHP workers: `workers` is 1 unless set; one worker handles one request at a time. `workers = "auto"` or `HAMSTER_PHP_WORKERS=auto` gives two per CPU as far as memory allows. `memory_limit` or `HAMSTER_PHP_MEMORY_LIMIT` sets PHP's limit per worker (PHP's own 128M otherwise). The environment wins over the file; the server log shows the values and their origin.
-- OPcache and JIT are recommended and optional; PHP leaves both off for workers. After 1.1.0, `HAMSTER_PHP_OPCACHE=jit` (or `on`, `off`), or `opcache = "jit"` in the file, sets them; with any version, `opcache.enable_cli=1` and `opcache.jit=tracing` in a `php.ini` do.
+- OPcache and JIT are recommended and optional; PHP leaves both off for workers. After 1.1.1, `HAMSTER_PHP_OPCACHE=jit` (or `on`, `off`), or `opcache = "jit"` in the file, sets them; with any version, `opcache.enable_cli=1` and `opcache.jit=tracing` in a `php.ini` do.
 - TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
 - A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
 - Hosts are matched exactly, without wildcards; an unknown Host gets 404 unless one host has `default = true`. Locations are longest-prefix, without regular expressions.
@@ -41,11 +41,11 @@ Key facts:
 
 ## Download
 
-- [Release 1.1.0](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0)
-- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-windows-x86_64.zip)
-- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb)
-- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz)
-- [Docker Hub: cmmcmm/hamster-wheel:1.1.0](https://hub.docker.com/r/cmmcmm/hamster-wheel)
+- [Release 1.1.1](https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1)
+- [Windows ZIP](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip)
+- [Debian and Ubuntu .deb](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb)
+- [Linux .tar.gz](https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz)
+- [Docker Hub: cmmcmm/hamster-wheel:1.1.1](https://hub.docker.com/r/cmmcmm/hamster-wheel)
 
 ## Source
 
@@ -112,25 +112,25 @@ Pick one. Each serves a welcome page on port 8080.
 In PowerShell:
 
 ```powershell
-Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-windows-x86_64.zip -OutFile hamster-wheel.zip
+Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.1.0-windows-x86_64
+cd C:\hamster-wheel-1.1.1-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml
 ```
 
 ### Linux
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.0-linux-x86_64
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.1-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml
 ```
 
 ### Docker
 
 ```sh
-docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.0
+docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.1
 ```
 
 Now open <http://localhost:8080>. To stop the server, press `Ctrl+C`.
@@ -212,15 +212,15 @@ Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, ad
 You need 64-bit Windows. There is no installer, and no Visual C++ runtime to add.
 
 ```powershell
-$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0"
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1"
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
 
 # Should print True
 (Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
 
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.1.0-windows-x86_64 C:\hamster
+Rename-Item C:\hamster-wheel-1.1.1-windows-x86_64 C:\hamster
 ```
 
 The rest of this page assumes `C:\hamster`. It holds:
@@ -314,10 +314,10 @@ You need a 64-bit (x86-64) system with glibc 2.34 or later: Debian 12, Ubuntu 22
 ## Debian and Ubuntu
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel_1.1.0-1_amd64.deb.sha256
-sha256sum -c hamster-wheel_1.1.0-1_amd64.deb.sha256
-sudo dpkg -i hamster-wheel_1.1.0-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_1.1.1-1_amd64.deb.sha256
+sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
 ```
 
 The package does not start the server, so you can edit the configuration first. When you are ready:
@@ -338,11 +338,11 @@ curl -i http://127.0.0.1:8080/
 ## Other distributions
 
 ```sh
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz
-curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0/hamster-wheel-1.1.0-linux-x86_64.tar.gz.sha256
-sha256sum -c hamster-wheel-1.1.0-linux-x86_64.tar.gz.sha256
-tar xzf hamster-wheel-1.1.0-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.0-linux-x86_64
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
+curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
+tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
+cd hamster-wheel-1.1.1-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml
 ```
 
@@ -414,7 +414,7 @@ The image is `cmmcmm/hamster-wheel` on [Docker Hub](https://hub.docker.com/r/cmm
 ## First run
 
 ```sh
-docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.0
+docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.1
 curl -i http://127.0.0.1:8080/
 ```
 
@@ -425,7 +425,7 @@ Always pass `--init`, or `init: true` in Compose, so stop and reload signals arr
 ```yaml compose.yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.0
+    image: cmmcmm/hamster-wheel:1.1.1
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -479,7 +479,7 @@ For WordPress and other traditional applications, run PHP-FPM in a second contai
 ```yaml compose.yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.0
+    image: cmmcmm/hamster-wheel:1.1.1
     init: true
     ports:
       - "8080:8080"
@@ -533,7 +533,7 @@ concurrency = 5
 The Hamster Wheel image has no PHP, so copy the server into the official PHP image. The application needs [Laravel Octane](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel).
 
 ```dockerfile Dockerfile
-FROM cmmcmm/hamster-wheel:1.1.0 AS hamster
+FROM cmmcmm/hamster-wheel:1.1.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
@@ -1115,7 +1115,7 @@ These go in `[hosts.locations.php]`:
 | --- | --- | --- |
 | `workers` | 1 | Handle more requests at once: a number, or `"auto"` |
 | `memory_limit` | PHP's own, often 128 MB | Set what one request may use, such as `"256M"` |
-| `opcache` | PHP's own, usually off | `"jit"` for [OPcache and JIT](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache). Needs a version after 1.1.0 |
+| `opcache` | PHP's own, usually off | `"jit"` for [OPcache and JIT](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache). Needs a version after 1.1.1 |
 | `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
 | `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
 | `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |
@@ -1295,7 +1295,7 @@ opcache = "jit"
 | `off` | Neither, and no message about it |
 | Not set | What PHP's own settings say, usually neither |
 
-> **This setting needs a version after 1.1.0.** Version 1.1.0 ignores the variable and refuses `opcache` in the file. With it, use [PHP's own settings](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache-ini).
+> **This setting needs a version after 1.1.1.** Version 1.1.1 and older ignore the variable and refuse `opcache` in the file. With those, use [PHP's own settings](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache-ini).
 
 **The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork` and on Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). There, `jit` gives you OPcache without the JIT, and the log says why.
 
