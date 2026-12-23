@@ -232,7 +232,7 @@ memory_limit = "256M"         # PHP's memory_limit for each worker, 16M-1024G or
                               # Absent: php.ini, or PHP's own 128M without one.
 opcache = "jit"               # PHP's OPcache: "on", "jit" (with the tracing JIT) or "off".
                               # Recommended, optional. Absent: php.ini, or off
-                              # without one. After 1.1.0.
+                              # without one. After 1.1.1.
 queue_capacity = 32           # requests waiting for a worker, 1-128. Default workers x 8.
 request_timeout = 30          # seconds, 1-3600. Default 5.
 startup_timeout = 30          # seconds, 1-300. Default 5.
@@ -241,7 +241,7 @@ max_worker_age = 3600         # recycle a worker after this many seconds; absent
 max_worker_memory = 268435456 # bytes, 16 MiB-1 TiB, Linux and Windows: recycle above this resident size
 max_idle_time = 900           # seconds: recycle a worker idle this long after serving; absent: never
 slow_request_ms = 1000        # log a request answered later than this, 1-3600000; absent: off.
-                              # doc/PHP_WORKER.md, "Slow requests". After 1.1.0.
+                              # doc/PHP_WORKER.md, "Slow requests". After 1.1.1.
 respond_before_cleanup = false  # needs a worker script that supports it
 max_response_size = 536870912   # bytes, 8 MiB-4 GiB
 max_request_body = 1048576       # bytes, 1 KiB-6 MiB; larger bodies get 413

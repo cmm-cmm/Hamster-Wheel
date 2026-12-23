@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.0</span>
+      <span class="ver">v1.1.1</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -183,7 +183,7 @@ hamster-wheel --version            # Linux and Windows</pre></div>
 <div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
 <span class="k">opcache</span> = <span class="v">"jit"</span></pre></div>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Value</th><th scope="col">What you get</th></tr></thead><tbody><tr><td><code>on</code></td><td>OPcache</td></tr><tr><td><code>jit</code></td><td>OPcache and JIT</td></tr><tr><td><code>off</code></td><td>Neither, and no message about it</td></tr><tr><td>Not set</td><td>What PHP's own settings say, usually neither</td></tr></tbody></table></div>
-<div class="note"><p><strong>This setting needs a version after 1.1.0.</strong> Version 1.1.0 ignores the variable and refuses <code>opcache</code> in the file. With it, use <a href="#opcache-ini">PHP's own settings</a>.</p></div>
+<div class="note"><p><strong>This setting needs a version after 1.1.1.</strong> Version 1.1.1 and older ignore the variable and refuse <code>opcache</code> in the file. With those, use <a href="#opcache-ini">PHP's own settings</a>.</p></div>
 <p><strong>The JIT needs a PHP with a security fix:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with <code>prefork</code> and on Windows (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>). There, <code>jit</code> gives you OPcache without the JIT, and the log says why.</p>
 <h3 id="opcache-gain">What you gain<a class="anchor" href="#opcache-gain" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>Requests per second compared with OPcache off, for a small Laravel 12 application on Linux with PHP 8.5.14, 4 workers and 16 connections:</p>
@@ -234,7 +234,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN echo "memory_limit = 256M" &gt; /usr/local/etc/php/conf.d/memory-limit.ini</pre></div>
 <p>Without Docker, change <code>memory_limit</code> in the <code>php.ini</code> that <code>php --ini</code> names. Then build the image again and start a new container, or restart the server.</p>
 <div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
-<p class="doc-meta">For Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#opcache">OPcache and JIT</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
 </div>
@@ -247,7 +247,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Release notes v1.1.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

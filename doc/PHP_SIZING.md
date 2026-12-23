@@ -5,7 +5,7 @@ runs with OPcache and JIT, and how to load new code. For anyone running a `php_w
 
 `"auto"`, `memory_limit`, `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
 `reload-workers` came in 1.1.0; `opcache` and `HAMSTER_PHP_OPCACHE` come in the
-version after it. Version 1.0.1 accepts only a number for `workers`, ignores the
+version after 1.1.1. Version 1.0.1 accepts only a number for `workers`, ignores the
 variables, and **stops on SIGUSR2**: restart it to load new code.
 
 ## The short answer
@@ -123,7 +123,7 @@ application does too.
 
 ### Turn them on
 
-After 1.1.0, one setting does it, with no `php.ini` and no new image:
+After 1.1.1, one setting does it, with no `php.ini` and no new image:
 
 ```sh
 docker run -e HAMSTER_PHP_OPCACHE=jit ...
@@ -142,7 +142,7 @@ opcache = "jit"
 | not set | what PHP's own settings say, as before | the same |
 
 The variable wins over the file for every `php_worker` location, and either wins
-over `php.ini`. A change needs a restart. Version 1.1.0 and older ignore the
+over `php.ini`. A change needs a restart. Version 1.1.1 and older ignore the
 variable and refuse the key.
 
 **With any version, through PHP's own settings:**
@@ -172,7 +172,7 @@ add `zend_extension=opcache` to `php.ini` on Windows.
 
 ### See what PHP really does
 
-After 1.1.0 the server asks each pool's PHP at start, and `--validate` does the
+After 1.1.1 the server asks each pool's PHP at start, and `--validate` does the
 same (`php_opcache=` and `warning=` lines):
 
 ```text

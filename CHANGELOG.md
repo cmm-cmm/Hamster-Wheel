@@ -13,10 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server says whether OPcache and JIT run**: at start and in `--validate` (`php_opcache=` and `warning=` lines) each pool reports PHP's version, OPcache and JIT as PHP really runs them, and recommends OPcache when it is off and nobody chose that. It warns when a JIT turned on in `php.ini` shares its cache on a PHP without that fix. It refuses nothing. `--validate` now runs each pool's PHP for a moment to ask.
 - **Restarts and crashes no longer refuse connections under systemd**: Hamster hands its TCP listeners to systemd's file descriptor store and takes them over again after a restart, so clients that connect while the new process boots its PHP workers wait and are answered. The packaged unit turns it on with `FileDescriptorStoreMax=8`; sockets from a `.socket` unit are adopted too. Nothing changes without that line, on Windows or in Docker (doc/LINUX_PACKAGING.md, "Restarts without refused connections").
 
-### Security
-- **Header names spelled with other punctuation**: a request header that an application would read as one Hamster sets or removes, such as `X_Forwarded_For` beside `X-Forwarded-For`, is now dropped before routing, for the reverse proxy, FastCGI and PHP workers. When a request has both spellings of any other header, only the one with hyphens is passed on. Names with an underscore and no counterpart, like `api_key`, still reach the application. Affects 1.1.0 and earlier.
-- **PHP workers no longer pass on a `Proxy` request header**, as FastCGI already did not (httpoxy, CVE-2016-5385).
-
 ### Fixed
 - **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 
@@ -24,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The proxy closes a connection whose request it could not pass on**: a request with a transfer coding Hamster does not support was refused with `400` and the connection stayed open.
 - **Protocol tests in CI**: HTTP/1.1 requests with an ambiguous end, and HTTP/2 conformance with h2spec (`tests/h2spec.py`).
 - **hyper 1.12.0, Tokio 1.54.2, bytes 1.12.2**: among hyper's fixes, a `Connection: close` wins over a later `keep-alive`, and hop-by-hop headers survive when hyper sets one of the two. hyper stays below 1.13, which hides from the reverse proxy that an upstream sent both `Content-Length` and `Transfer-Encoding`; Hamster closes such a connection instead of reusing it.
+
+## [1.1.1] - 2026-12-23
+
+A security release. **Upgrade if Hamster runs as a reverse proxy in front of an application that trusts the client address, scheme or host in the `X-Forwarded-*` headers**, for example to limit logins, allow an address or write an audit log: up to 1.1.0 a client could get a value of its own past Hamster to an application that reads `_` and `-` in header names as the same. Nothing else changed since 1.1.0, and no configuration has to.
+
+### Security
+- **Header names spelled with other punctuation**: a request header that an application would read as one Hamster sets or removes, such as one with an underscore where `X-Forwarded-For` has a hyphen, is now dropped before routing, for the reverse proxy, FastCGI and PHP workers. When a request has both spellings of any other header, only the one with hyphens is passed on. Names with an underscore and no counterpart, like `api_key`, still reach the application. Affects 1.1.0 and earlier.
+- **PHP workers no longer pass on a `Proxy` request header**, as FastCGI already did not (httpoxy, CVE-2016-5385).
+
+### Changed
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
 
 ## [1.1.0] - 2026-12-23

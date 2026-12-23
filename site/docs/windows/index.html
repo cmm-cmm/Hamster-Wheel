@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.0</span>
+      <span class="ver">v1.1.1</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -126,15 +126,15 @@
 <p class="lead">Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.</p>
 <h2 id="install">Download and unpack<a class="anchor" href="#install" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>You need 64-bit Windows. There is no installer, and no Visual C++ runtime to add.</p>
-<div class="cmd"><pre tabindex="0">$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0"
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
-Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+<div class="cmd"><pre tabindex="0">$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1"
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.1.1-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
 
 <span class="c"># Should print True</span>
 (Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
 
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.1.0-windows-x86_64 C:\hamster</pre></div>
+Rename-Item C:\hamster-wheel-1.1.1-windows-x86_64 C:\hamster</pre></div>
 <p>The rest of this page assumes <code>C:\hamster</code>. It holds:</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Item</th><th scope="col">What it is</th></tr></thead><tbody><tr><td><code>hamster-wheel.exe</code></td><td>The server</td></tr><tr><td><code>hamster.toml</code></td><td>A starter configuration</td></tr><tr><td><code>public\</code></td><td>The welcome page</td></tr><tr><td><code>php-worker\</code></td><td>Scripts that run Laravel, Symfony and PSR-15 applications</td></tr><tr><td><code>winsw\</code></td><td>Files for running as a Windows service</td></tr></tbody></table></div>
 <h2 id="run">Run it<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
@@ -169,7 +169,7 @@ icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Admini
 <ol><li>Unpack the new version into another folder, such as <code>C:\hamster-new</code>.</li><li>Check your configuration with the new program: <code>C:\hamster-new\hamster-wheel.exe --config C:\hamster\hamster.toml --validate</code>.</li><li>Stop the server.</li><li>Keep copies of the old <code>hamster-wheel.exe</code> and <code>php-worker</code>, then replace both with the new ones. They must come from the same version.</li><li>Start the server.</li></ol>
 <p>To go back, stop the server and restore the two copies.</p>
 <div class="pager"><a class="prev" href="/docs/quick-start/"><small>Previous</small>Quick start</a><a class="next" href="/docs/linux/"><small>Next</small>Linux</a></div>
-<p class="doc-meta">For Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/windows.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/windows.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#install">Download and unpack</a></li><li><a href="#run">Run it</a></li><li><a href="#php">Add PHP</a></li><li><a href="#control">Control a running server</a></li><li><a href="#service">Start with Windows</a></li><li><a href="#security">Protect your files and ports</a></li><li><a href="#upgrade">Upgrade</a></li></ul></nav></aside>
 </div>
@@ -182,7 +182,7 @@ icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Admini
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Release notes v1.1.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
