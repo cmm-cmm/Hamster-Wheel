@@ -12,7 +12,8 @@ for name,extra in [('validate_timestamps=1 (default)',[]),('validate_timestamps=
     open(f,'w').write("<?php return 'old';\n"); os.utime(f,(time.time()-7200,)*2)
     a,ra=start(opts,f)
     open(f,'w').write("<?php return 'NEW_CODE';\n"); os.utime(f,(time.time()-3600,)*2)
+    b0,rb0=start(opts,f); stop(b0); time.sleep(4)
     b,rb=start(opts,f)          # a new process while the first still lives
     stop(a); c,rc=start(opts,f) # another, as in a rolling replacement
     stop(b); stop(c); d,rd=start(opts,f); stop(d)
-    print(f'== {name}\n first          {ra}\n beside it      {rb}\n first gone     {rc}\n all gone before {rd}',flush=True)
+    print(f'== {name}\n first          {ra}\n beside it, at once {rb0}\n beside it, 4 s later {rb}\n first gone     {rc}\n all gone before {rd}',flush=True)
