@@ -12,12 +12,16 @@
 //! default. The default stays 1 worker for all of 1.x
 //! (`doc/PACKAGING_UPGRADE_ROLLBACK.md`, *Compatibility*).
 
-use std::{fmt, path::Path, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, fmt, process::Stdio, time::Duration};
 
 use serde::{Deserialize, Deserializer, de};
 
+use tokio::task::JoinSet;
+
 use crate::{
+    config::RuntimeConfig,
     host_limits::{HostLimits, MemoryLimit},
+    php_opcache::{self, Opcache},
     php_worker::MAX_WORKERS,
 };
 
@@ -398,37 +402,62 @@ fn auto_workers(
     by_cpu.min(by_memory).clamp(1, MAX_WORKERS)
 }
 
-/// What the PHP binary reports about itself.
+/// What PHP reports about itself when it is started as a pool starts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpSettings {
     pub memory_limit: String,
     /// The file that sets it, or `None` when none does.
     pub ini_file: Option<String>,
+    /// `None` when PHP stopped before it came to that.
+    pub opcache: Option<Opcache>,
 }
 
-/// Prints `memory_limit` and, on a second line, the last of PHP's files that
-/// sets it: later files win.
+/// Starts every line of the probe's answer. PHP can write its own messages to
+/// the same output before it, such as an extension it cannot load.
+const PROBE_LINE: &str = "hamster-probe ";
+
+/// Prints one `name=value` line per fact. A setting's file is the last of
+/// PHP's files that sets it: later files win.
 const PROBE: &str = r#"
-$from = '';
+$say = function ($name, $value) { echo "\nhamster-probe $name=$value\n"; };
+$from = [];
 $files = explode(',', (string) php_ini_loaded_file() . ',' . (string) php_ini_scanned_files());
 foreach (array_filter(array_map('trim', $files)) as $file) {
     $settings = @parse_ini_file($file, false, INI_SCANNER_RAW);
-    if (is_array($settings) && isset($settings['memory_limit'])) {
-        $from = $file;
+    foreach (is_array($settings) ? $settings : [] as $name => $value) {
+        $from[$name] = $file;
     }
 }
-echo ini_get('memory_limit'), "\n", $from, "\n";
+$say('memory_limit', ini_get('memory_limit'));
+$say('memory_limit.file', $from['memory_limit'] ?? '');
 "#;
 
-/// Asks a PHP binary for its `memory_limit` and where it read it.
+/// Asks each pool's PHP about its settings, by the pool's label. Each pool on
+/// its own, since `php.env` can name another `php.ini`.
 ///
-/// Only for the start-up report, so a binary that cannot answer, or not in
-/// time, costs nothing but the detail.
-pub async fn probe(executable: &Path) -> Option<PhpSettings> {
-    let mut command = tokio::process::Command::new(executable);
+/// Only for the report at start and in `--validate`, so a PHP that cannot
+/// answer, or not in time, costs nothing but the detail.
+pub async fn ask_php(config: &RuntimeConfig) -> BTreeMap<String, PhpSettings> {
+    let mut probes = JoinSet::new();
+    for pool in config.php_workers() {
+        let label = pool.label().to_owned();
+        let command = pool.php_command();
+        probes.spawn(async move { (label, probe(command).await) });
+    }
+    let mut settings = BTreeMap::new();
+    while let Some(answer) = probes.join_next().await {
+        if let Ok((label, Some(answer))) = answer {
+            settings.insert(label, answer);
+        }
+    }
+    settings
+}
+
+async fn probe(mut command: tokio::process::Command) -> Option<PhpSettings> {
     command
-        .arg("-r")
-        .arg(PROBE)
+        // The application's preload script is not run a second time for this.
+        .args(["-d", "opcache.preload=", "-r"])
+        .arg([PROBE, php_opcache::PROBE].concat())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -443,17 +472,21 @@ pub async fn probe(executable: &Path) -> Option<PhpSettings> {
 }
 
 fn parse_probe(answer: &str) -> Option<PhpSettings> {
-    let mut lines = answer.lines().map(str::trim);
-    let memory_limit = lines.next().filter(|value| !value.is_empty())?.to_owned();
-    if memory_limit != "-1" && php_bytes(&memory_limit).is_none() {
+    let answer: BTreeMap<_, _> = answer
+        .lines()
+        .filter_map(|line| line.strip_prefix(PROBE_LINE)?.trim_end().split_once('='))
+        .collect();
+    let memory_limit = *answer.get("memory_limit")?;
+    if memory_limit != "-1" && php_bytes(memory_limit).is_none() {
         return None;
     }
     Some(PhpSettings {
-        memory_limit,
-        ini_file: lines
-            .next()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
+        memory_limit: memory_limit.to_owned(),
+        ini_file: answer
+            .get("memory_limit.file")
+            .filter(|file| !file.is_empty())
+            .map(|file| (*file).to_owned()),
+        opcache: Opcache::read(&answer),
     })
 }
 
@@ -598,6 +631,7 @@ mod tests {
         let php = PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: None,
         };
         assert_eq!(
             sizing.summary(Some(&php)),
@@ -622,6 +656,7 @@ mod tests {
             auto.summary(Some(&PhpSettings {
                 memory_limit: "-1".to_owned(),
                 ini_file: Some("/etc/php/8.5/cli/php.ini".to_owned()),
+                opcache: None,
             })),
             "4 workers (workers = \"auto\", from 2 CPUs and a 1024 MiB memory limit); \
              memory_limit per worker -1 (from /etc/php/8.5/cli/php.ini)"
@@ -642,6 +677,7 @@ mod tests {
         let warnings = sizing.warnings(Some(&PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: None,
         }));
         assert_eq!(warnings.len(), 1);
         assert!(
@@ -652,22 +688,33 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_answer_is_two_lines() {
+    fn the_probe_answer_is_read_past_what_else_php_prints() {
+        let answer = |lines: &str| parse_probe(lines);
         assert_eq!(
-            parse_probe("128M\n\n"),
+            answer("\nhamster-probe memory_limit=128M\n\nhamster-probe memory_limit.file=\n"),
             Some(PhpSettings {
                 memory_limit: "128M".to_owned(),
-                ini_file: None
+                ini_file: None,
+                opcache: None,
             })
         );
+        // display_startup_errors writes to standard output on the command line.
+        let settings = answer(
+            "PHP Warning:  PHP Startup: Unable to load dynamic library 'nope'\r\n\
+             hamster-probe memory_limit=-1\r\n\
+             hamster-probe memory_limit.file=/etc/a=b/php.ini\r\n\
+             hamster-probe php=8.3.6\r\nhamster-probe php_id=80306\r\n\
+             hamster-probe opcache=0\r\nhamster-probe place=/etc/php.ini\r\n",
+        )
+        .unwrap();
+        assert_eq!(settings.memory_limit, "-1");
+        assert_eq!(settings.ini_file.as_deref(), Some("/etc/a=b/php.ini"));
         assert_eq!(
-            parse_probe("-1\n/etc/php.ini\n")
-                .unwrap()
-                .ini_file
-                .as_deref(),
-            Some("/etc/php.ini")
+            settings.opcache.unwrap().fields(),
+            "php=8.3.6 opcache=missing jit=off"
         );
-        assert_eq!(parse_probe(""), None);
-        assert_eq!(parse_probe("PHP Warning: something\n128M\n"), None);
+        assert_eq!(answer(""), None);
+        assert_eq!(answer("PHP Warning: something\n128M\n"), None);
+        assert_eq!(answer("hamster-probe memory_limit=lots\n"), None);
     }
 }

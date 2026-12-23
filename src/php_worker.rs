@@ -1946,18 +1946,24 @@ impl PhpWorker {
     }
 }
 
-/// The command that starts a worker: its script, environment, pipes and
-/// process settings. A prefork parent is the same command with
-/// [`PREFORK_ENV`] added.
-pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
+/// PHP with a pool's settings and environment, and no script yet.
+fn php_command(config: &PhpWorkerConfig) -> Command {
     let mut command = Command::new(&config.executable);
     if let Some(limit) = &config.memory_limit {
         // Before the script, so PHP takes it and the script never sees it.
         command.arg("-d").arg(format!("memory_limit={limit}"));
     }
+    command.envs(&config.env);
+    command
+}
+
+/// The command that starts a worker: its script, environment, pipes and
+/// process settings. A prefork parent is the same command with
+/// [`PREFORK_ENV`] added.
+pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
+    let mut command = php_command(config);
     command
         .arg(&config.script)
-        .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
@@ -2421,6 +2427,11 @@ impl PhpWorkerPool {
 
     pub fn executable(&self) -> &std::path::Path {
         &self.shared.config.worker.executable
+    }
+
+    /// PHP as this pool starts it, for asking it about its own settings.
+    pub(crate) fn php_command(&self) -> Command {
+        php_command(&self.shared.config.worker)
     }
 
     pub fn queue_capacity(&self) -> usize {

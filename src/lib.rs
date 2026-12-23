@@ -26,6 +26,7 @@ mod http3;
 mod lingering_close;
 pub mod metrics;
 pub mod oplog;
+pub mod php_opcache;
 #[cfg(target_os = "linux")]
 mod php_prefork;
 mod php_protocol;

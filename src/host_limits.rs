@@ -51,6 +51,16 @@ pub fn detect() -> HostLimits {
     }
 }
 
+/// Whether this process runs in a container made from an image, as far as
+/// Docker, Podman and Kubernetes show it. Only for the wording of advice.
+pub fn in_container() -> bool {
+    cfg!(target_os = "linux")
+        && (["/.dockerenv", "/run/.containerenv"]
+            .iter()
+            .any(|marker| std::path::Path::new(marker).exists())
+            || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some())
+}
+
 /// The smaller of the control group's limit and the machine's memory.
 fn memory_limit() -> Option<MemoryLimit> {
     effective(physical_memory(), control_group::memory_limit())

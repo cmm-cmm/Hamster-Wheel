@@ -1,10 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     future::{Future, poll_fn},
     io,
     net::SocketAddr,
-    path::PathBuf,
     sync::Arc,
     task::Poll,
 };
@@ -25,7 +24,8 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
-    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV},
+    php_opcache::Host,
+    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV, ask_php},
     request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
@@ -175,8 +175,8 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
 
     // Asked beside the boot, so the report costs no start-up time. Workers
     // come first: on Windows that is what contains every child process.
-    let (workers, php_settings) = tokio::join!(config.start_workers(), php_settings(&config));
-    report_php_sizing(&config, &php_settings);
+    let (workers, php_settings) = tokio::join!(config.start_workers(), ask_php(&config));
+    report_php_settings(&config, &php_settings);
     let workers = match workers {
         Ok(workers) => workers,
         Err(mut startup_error) => {
@@ -1502,44 +1502,33 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
     })
 }
 
-/// What each PHP binary of the configuration reports about itself.
-async fn php_settings(config: &RuntimeConfig) -> BTreeMap<PathBuf, PhpSettings> {
-    let mut probes = JoinSet::new();
-    let executables: BTreeSet<_> = config
-        .php_workers()
-        .iter()
-        .map(|pool| pool.executable().to_path_buf())
-        .collect();
-    for executable in executables {
-        probes.spawn(async move {
-            let settings = crate::php_sizing::probe(&executable).await;
-            (executable, settings)
-        });
-    }
-    let mut settings = BTreeMap::new();
-    while let Some(answer) = probes.join_next().await {
-        if let Ok((executable, Some(answer))) = answer {
-            settings.insert(executable, answer);
-        }
-    }
-    settings
-}
-
 /// Says how many workers each PHP pool runs, how much memory each may use,
-/// where both came from and how to change them.
-fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<PathBuf, PhpSettings>) {
+/// where both came from and how to change them, and whether PHP runs with
+/// OPcache and JIT.
+fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, PhpSettings>) {
+    let host = Host::current();
     let mut reported = false;
     for (pool, sizing) in config.php_sizing() {
-        let php = php_settings.get(pool.executable());
-        log_info!("PHP worker pool {}: {}", pool.label(), sizing.summary(php));
+        let label = pool.label();
+        let php = php_settings.get(label);
+        log_info!("PHP worker pool {label}: {}", sizing.summary(php));
         for warning in sizing.warnings(php) {
-            log_warn!("PHP worker pool {} {warning}", pool.label());
+            log_warn!("PHP worker pool {label} {warning}");
+        }
+        match php.and_then(|php| php.opcache.as_ref()) {
+            Some(opcache) => {
+                log_info!("PHP worker pool {label}: {}", opcache.summary());
+                if let Some(warning) = opcache.warning(host, pool.prefork()) {
+                    log_warn!("PHP worker pool {label} {warning}");
+                }
+            }
+            None => log_info!("PHP worker pool {label}: PHP did not say whether OPcache is on"),
         }
         reported = true;
     }
     if reported {
         log_info!(
-            "To change them: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
+            "To change workers and memory: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
         );
     }
 }
