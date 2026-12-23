@@ -3354,7 +3354,7 @@ async fn run_worker_generation(
     mut shutdown_rx: watch::Receiver<bool>,
     shared: Arc<PoolShared>,
     already_ready_at: Option<Instant>,
-    (epoch, mut epoch_rx): (u64, watch::Receiver<u64>),
+    (epoch, epoch_rx): (u64, watch::Receiver<u64>),
 ) -> GenerationExit {
     let spawned_at = already_ready_at.unwrap_or_else(Instant::now);
     if already_ready_at.is_none() {
@@ -3385,6 +3385,11 @@ async fn run_worker_generation(
     }
 
     let mut plan = RecyclePlan::new(&shared.config, spawned_at, worker.pid());
+    // One wait for the whole generation: a new one per request would register
+    // and drop a waiter on every idle turn.
+    let mut reload_rx = epoch_rx.clone();
+    let reload_requested = async move { reload_rx.changed().await };
+    tokio::pin!(reload_requested);
     // A job taken while the previous request cleaned up, and its request if
     // that was already written to PHP.
     let mut carried: Option<(PhpJob, Option<SentRequest>)> = None;
@@ -3411,7 +3416,7 @@ async fn run_worker_generation(
                     }
                 }
                 // The pool owns the sender, so this only resolves on a reload.
-                _ = epoch_rx.changed() => {
+                _ = &mut reload_requested, if !plan.reload => {
                     plan.reload();
                     continue;
                 }
@@ -3482,8 +3487,7 @@ async fn run_worker_generation(
                 {
                     return cleanup_failed(slot, generation, idle_tx, &shared, &error);
                 }
-                if epoch_rx.has_changed().unwrap_or(false) {
-                    epoch_rx.mark_unchanged();
+                if !plan.reload && epoch_rx.has_changed().unwrap_or(false) {
                     plan.reload();
                 }
                 let recycle_reason = plan.after_request(request_count, Instant::now());
