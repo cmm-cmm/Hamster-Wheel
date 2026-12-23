@@ -1,17 +1,26 @@
 name: Release
 
+# A push to main whose Cargo.toml version has no v<version> tag yet releases that
+# version: the packages and the image are built, CI has to pass on the same commit,
+# and only then the tag is made and everything is published, in this one run. Any
+# other push to main does nothing. Pushing a v* tag by hand still releases it, and
+# a manual run is a dry run that publishes nothing. If a release stops half way,
+# use "Re-run failed jobs". The rules are in packaging/release.sh.
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Dry-run version label (no GitHub Release or GHCR push on workflow_dispatch)"
-        required: false
-        default: "dry-run"
+
+# One run at a time per branch or tag, so that a later push to main sees the tag
+# of the release before it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   packages: write
   id-token: write
@@ -21,13 +30,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    name: Decide what to release
+    # A fork that syncs main has no tags of its own and must not release.
+    if: github.ref != 'refs/heads/main' || !github.event.repository.fork
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      create_tag: ${{ steps.plan.outputs.create_tag }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: packaging/release.sh plan | tee -a "$GITHUB_OUTPUT"
+
   windows-zip:
     name: Package Windows (x86_64)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # The tag is pushed only when everything is built; the build stamp needs it now.
+      - name: Name this commit by its coming tag
+        if: needs.plan.outputs.create_tag == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: git tag "$TAG"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -38,7 +77,7 @@ jobs:
         run: ./packaging/build-windows-zip.ps1
 
       - name: Attest Windows artifact
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: target/package/*.zip
@@ -52,11 +91,21 @@ jobs:
 
   linux-packages:
     name: Package Linux tarball & .deb (Debian 12 / x86_64)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # The tag is pushed only when everything is built; the build stamp needs it now.
+      - name: Name this commit by its coming tag
+        if: needs.plan.outputs.create_tag == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: git tag "$TAG"
 
       - name: Build Linux release binary on Debian 12 (bookworm) for glibc >= 2.34 compatibility
         run: |
@@ -74,7 +123,7 @@ jobs:
           packaging/build-deb.sh --binary target/bookworm/release/hamster-wheel
 
       - name: Attest Linux artifacts
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: needs.plan.outputs.publish == 'true'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
@@ -91,51 +140,106 @@ jobs:
             target/package/*.deb.sha256
 
   docker-image:
-    name: Build & Publish Docker Image (Docker Hub & GHCR)
+    name: Build Docker Image
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      stamp: ${{ steps.meta.outputs.stamp }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
+      # The tag is pushed only when everything is built; the build stamp needs it now.
+      - name: Name this commit by its coming tag
+        if: needs.plan.outputs.create_tag == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: git tag "$TAG"
+
       - uses: docker/setup-buildx-action@v4
 
-      - name: Compute tags and build stamp
+      - name: Compute the build stamp
+        id: meta
+        run: echo "stamp=$(git describe --tags --always --dirty --abbrev=12)" >> "$GITHUB_OUTPUT"
+
+      # Kept in the cache, from which the publish job pushes it.
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          load: true
+          tags: hamster-wheel:build
+          build-args: |
+            HAMSTER_BUILD_STAMP=${{ steps.meta.outputs.stamp }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the version the image reports
+        env:
+          EXPECTED: hamster-wheel ${{ needs.plan.outputs.version }} (${{ steps.meta.outputs.stamp }})
+        run: |
+          GOT="$(docker run --rm hamster-wheel:build --version)"
+          echo "$GOT"
+          [[ "$GOT" == "$EXPECTED" ]] || { echo "expected: $EXPECTED" >&2; exit 1; }
+
+  publish:
+    name: Tag and publish (GitHub Release, GHCR, Docker Hub)
+    if: needs.plan.outputs.publish == 'true'
+    needs: [plan, windows-zip, linux-packages, docker-image]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Outside the checkout, which is the image's build context.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-x86_64"
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          cat *.sha256 | sort > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Compute image tags
         id: meta
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
         run: |
-          STAMP="$(git describe --tags --always --dirty --abbrev=12)"
-          echo "stamp=$STAMP" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/v}"
-            TAGS="ghcr.io/${GITHUB_REPOSITORY,,}:${TAG}"
-            if [[ "$TAG" != *-* ]]; then
-              TAGS="${TAGS},ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          TAGS="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+          if [[ "$VERSION" != *-* ]]; then
+            TAGS="${TAGS},ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          fi
+          if [[ -n "${DOCKERHUB_USERNAME}" && -n "${DOCKERHUB_TOKEN}" ]]; then
+            DH_REPO="${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/hamster-wheel}"
+            DH_REPO="${DH_REPO,,}"
+            TAGS="${TAGS},${DH_REPO}:${VERSION}"
+            if [[ "$VERSION" != *-* ]]; then
+              TAGS="${TAGS},${DH_REPO}:latest"
             fi
-            if [[ -n "${DOCKERHUB_USERNAME}" && -n "${DOCKERHUB_TOKEN}" ]]; then
-              DH_REPO="${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/hamster-wheel}"
-              DH_REPO="${DH_REPO,,}"
-              TAGS="${TAGS},${DH_REPO}:${TAG}"
-              if [[ "$TAG" != *-* ]]; then
-                TAGS="${TAGS},${DH_REPO}:latest"
-              fi
-              echo "dockerhub_push=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "dockerhub_push=false" >> "$GITHUB_OUTPUT"
-            fi
-            echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
-            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "dockerhub_push=true" >> "$GITHUB_OUTPUT"
           else
-            echo "tags=hamster-wheel:dry-run" >> "$GITHUB_OUTPUT"
-            echo "push=false" >> "$GITHUB_OUTPUT"
             echo "dockerhub_push=false" >> "$GITHUB_OUTPUT"
           fi
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
-        if: steps.meta.outputs.push == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -149,47 +253,53 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build (and push on tag)
+      # Nobody looks at the commit between the merge and the release, so CI does.
+      - name: Wait for CI on this commit
+        if: needs.plan.outputs.create_tag == 'true'
+        timeout-minutes: 45
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          while :; do
+            STATE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')" || STATE="unknown"
+            echo "CI: $STATE"
+            case "$STATE" in
+              "completed success") break ;;
+              completed*) echo "CI did not pass on $GITHUB_SHA; nothing was published" >&2; exit 1 ;;
+            esac
+            sleep 20
+          done
+
+      # Everything below this line is public.
+      - name: Create the tag
+        if: needs.plan.outputs.create_tag == 'true'
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: packaging/release.sh tag
+
+      - name: Push the Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: packaging/docker/Dockerfile
-          push: ${{ steps.meta.outputs.push }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
-            HAMSTER_BUILD_STAMP=${{ steps.meta.outputs.stamp }}
+            HAMSTER_BUILD_STAMP=${{ needs.docker-image.outputs.stamp }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  github-release:
-    name: Create GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-zip, linux-packages, docker-image]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: "*-x86_64"
-          path: dist
-          merge-multiple: true
-
-      - name: Combine SHA256SUMS
-        working-directory: dist
-        run: |
-          cat *.sha256 | sort > SHA256SUMS
-          cat SHA256SUMS
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
           PRERELEASE=""
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$VERSION" == *-* ]]; then
             PRERELEASE="--prerelease"
           fi
-          gh release create "$TAG" dist/* \
+          gh release create "$TAG" "$RUNNER_TEMP"/dist/* \
             --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
             --title "Hamster Wheel $TAG" \
             --generate-notes \
             $PRERELEASE

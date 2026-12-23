@@ -227,6 +227,37 @@ The upgrade sequence above is built around that rule: the new binary is used
 for `--validate`, the **old** server is stopped with a client from its own
 build where one is still available, and only the new client is used afterwards.
 
+## Releasing
+
+`.github/workflows/release.yml` releases a version when it reaches `main`; nobody
+has to push a tag. `packaging/release.sh` holds the rules and
+`packaging/test-release.sh`, which CI runs, checks them.
+
+1. On `dev`: set the version in `Cargo.toml`, run `cargo metadata` (updates
+   `Cargo.lock`) and `python3 packaging/third-party-licenses.py`, give
+   `CHANGELOG.md` its section, and name the version in the install guides and
+   `packaging/docker/README.md`.
+2. Merge `dev` into `main`. **This publishes.** The run builds the Windows ZIP,
+   the tarball, the `.deb` and the image, checks that the image reports the new
+   version, and waits for CI to pass on the same commit. Only then does it make
+   the tag `v<version>`, push the image to GHCR and Docker Hub (`latest` too,
+   except for a pre-release such as `1.2.0-rc.1`) and create the GitHub Release.
+3. When the release files exist, set `RELEASE` in `website/build.py`, run it and
+   merge to `main`, which deploys the website. Its version is tagged by then, so
+   that merge publishes no release. Docker Hub's overview page is pasted by hand
+   from `packaging/docker/README.md`.
+
+| Event | Result |
+| --- | --- |
+| Push to `main`, version without a tag | Released, as above |
+| Push to `main`, version already tagged | Nothing |
+| Push of a `v*` tag | Released, without a second tag or the wait for CI; the tag must be `Cargo.toml`'s version |
+| Manual run (`workflow_dispatch`) | Every package and the image are built, nothing is published |
+
+Until the step "Create the tag" nothing is public. When a later step fails, use
+"Re-run failed jobs", which goes on with the tag it made; never move or delete a
+published tag.
+
 ## Not covered
 
 - No installer and no MSI on Windows, and no code signing on either platform.
@@ -234,7 +265,7 @@ build where one is still available, and only the new client is used afterwards.
   has a reproducible-layout ZIP packager (`packaging/build-windows-zip.ps1`,
   using `+crt-static` after the 2026-12-14 parity A/B in `doc/BENCHMARKS.md`),
   Linux has a tarball, a `.deb` and a container image (`doc/LINUX_PACKAGING.md`),
-  and `.github/workflows/release.yml` automates all three targets on `v*` tags.
+  and `.github/workflows/release.yml` builds and publishes all of them ("Releasing").
 - No automated upgrade: the sequences here are manual and were run by hand.
 - No side-by-side running of two versions against one listener, and no
   connection handoff between processes. An upgrade has a gap.
