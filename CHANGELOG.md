@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Restarts and crashes no longer refuse connections under systemd**: Hamster hands its TCP listeners to systemd's file descriptor store and takes them over again after a restart, so clients that connect while the new process boots its PHP workers wait and are answered. The packaged unit turns it on with `FileDescriptorStoreMax=8`; sockets from a `.socket` unit are adopted too. Nothing changes without that line, on Windows or in Docker (doc/LINUX_PACKAGING.md, "Restarts without refused connections").
 
 ### Changed
-- **hyper 1.13.1, Tokio 1.54.2, bytes 1.12.2**: hyper's fixes since 1.11.1 include a hang when an HTTP/2 connection shuts down while requests arrive, HTTP/1 requests in flight at shutdown, and HTTP/2 headers named in `Connection`. No configuration change; speed within noise (static, PHP worker and 1 MiB stream cells).
+- **hyper 1.12.0, Tokio 1.54.2, bytes 1.12.2**: among hyper's fixes, a `Connection: close` wins over a later `keep-alive`, and hop-by-hop headers survive when hyper sets one of the two. hyper stays below 1.13, which hides from the reverse proxy that an upstream sent both `Content-Length` and `Transfer-Encoding`; Hamster closes such a connection instead of reusing it.
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
 
 ## [1.1.0] - 2026-12-23
