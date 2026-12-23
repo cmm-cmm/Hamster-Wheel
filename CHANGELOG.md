@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
+
 ## [1.1.0] - 2026-12-23
 
 PHP workers and memory that can be set from the environment and say what they run with, new PHP code without a restart, and a faster server on Windows. Existing configurations keep working unchanged; the default stays one worker.
