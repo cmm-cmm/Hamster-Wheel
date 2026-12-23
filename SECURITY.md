@@ -6,8 +6,11 @@ Security updates are provided for the latest release line:
 
 | Version | Supported |
 | --- | --- |
-| `0.9.x` | Yes |
-| `< 0.9.0` | No |
+| `1.1.x` | Yes |
+| `< 1.1.0` | No, upgrade to the latest `1.1.x` |
+
+An existing 1.0 configuration keeps working on 1.1; see
+[Compatibility](doc/PACKAGING_UPGRADE_ROLLBACK.md#compatibility).
 
 ## Reporting a Vulnerability
 
