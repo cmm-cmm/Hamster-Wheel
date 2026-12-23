@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel trên Windows
 
-Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v1.0.1** (`hamster-wheel-1.0.1-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
+Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v1.1.0** (`hamster-wheel-1.1.0-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
 
 ---
 
@@ -10,10 +10,10 @@ Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster W
 - **Runtime C++:** **Không bắt buộc.** Binary phát hành trong ZIP được biên dịch với `+crt-static`, tự chạy độc lập mà không cần cài Microsoft Visual C++ Redistributable.
 - **PHP (chỉ cần khi chạy PHP):** Bản **PHP 8.5.13+ NTS x64 (VS17)** từ `windows.php.net` (tối thiểu `8.5.12-1` để tránh 2 lỗ hổng RCE Core; tuyệt đối không dùng bản Thread Safe / TS cho `php_worker`).
 
-Cấu trúc bên trong `hamster-wheel-1.0.1-windows-x86_64.zip`:
+Cấu trúc bên trong `hamster-wheel-1.1.0-windows-x86_64.zip`:
 
 ```text
-hamster-wheel-1.0.1-windows-x86_64/
+hamster-wheel-1.1.0-windows-x86_64/
   hamster-wheel.exe          Binary chính (đã nhúng icon & thông tin KonexForge)
   hamster.toml               Cấu hình mẫu khởi đầu (Static :8080 + Admin :9090)
   public/index.html          Trang tĩnh mẫu
@@ -31,16 +31,16 @@ hamster-wheel-1.0.1-windows-x86_64/
 ### Bước 1: Kiểm tra SHA-256
 
 ```powershell
-$actual = (Get-FileHash .\hamster-wheel-1.0.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
-$expected = (Get-Content .\hamster-wheel-1.0.1-windows-x86_64.zip.sha256).Split()[0].ToLower()
+$actual = (Get-FileHash .\hamster-wheel-1.1.0-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+$expected = (Get-Content .\hamster-wheel-1.1.0-windows-x86_64.zip.sha256).Split()[0].ToLower()
 if ($actual -ne $expected) { throw "SHA-256 mismatch!" } else { "SHA-256 OK: $actual" }
 ```
 
 ### Bước 2: Giải nén vào thư mục triển khai
 
 ```powershell
-Expand-Archive .\hamster-wheel-1.0.1-windows-x86_64.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.0.1-windows-x86_64 C:\hamster
+Expand-Archive .\hamster-wheel-1.1.0-windows-x86_64.zip -DestinationPath C:\
+Rename-Item C:\hamster-wheel-1.1.0-windows-x86_64 C:\hamster
 cd C:\hamster
 ```
 
@@ -150,8 +150,8 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "C:/php/8.5/php.exe"
 script = "C:/hamster/php-worker/laravel_worker.php"
-workers = 4                   # Thường bằng số nhân CPU vật lý hoặc nhỏ hơn
-queue_capacity = 32
+workers = "auto"              # Hai worker mỗi CPU, trong mức bộ nhớ cho phép. Không ghi thì chỉ có 1 worker
+memory_limit = "256M"         # Cho mỗi worker. Không ghi thì theo php.ini
 startup_timeout = 30          # Nên đặt >= 30s trên Windows có Defender quét file lần đầu
 request_timeout = 30
 max_requests = 10000          # Tự động thay mới worker định kỳ tránh rò rỉ bộ nhớ app
@@ -241,6 +241,9 @@ Named pipe được bảo vệ bằng Windows DACL `D:P(A;;GA;;;SY)(A;;GA;;;OW)`
 # Reload cấu hình transactional (lỗi sẽ giữ nguyên generation cũ)
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --validate
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload
+
+# Nạp code PHP mới: thay lần lượt từng PHP worker, không rớt request
+.\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload-workers
 
 # Reload chứng chỉ TLS sau khi thay file PEM
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload-certificates

@@ -23,6 +23,7 @@ ini_set('html_errors', '0');
 require __DIR__ . '/laravel_stdout.php';
 $stdout = hamster_open_protocol_stdout();
 require __DIR__ . '/protocol.php';
+hamster_report_fatal_errors();
 require __DIR__ . '/laravel_request.php';
 
 use Illuminate\Support\Once;
@@ -94,6 +95,7 @@ hamster_disable_application_stdout();
 $app = $worker->application();
 try {
     hamster_validate_octane_lifecycle($app);
+    hamster_resolve_octane_listeners($app);
     $lifecycle = new HamsterLaravelLifecycle($app);
     Once::flush();
 } catch (Throwable $error) {

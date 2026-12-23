@@ -863,6 +863,67 @@ async fn laravel_fresh_benchmark_baseline_serves_controller_requests() {
     server.stop().await;
 }
 
+/// The worker resolves Octane's own listeners at boot unless
+/// `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` (doc/LARAVEL_WORKER_0_4.md). CI runs
+/// the Laravel and PMS tests once each way; this proves which way the worker
+/// under test really ran, so a green "off" run is not the "on" path again.
+#[tokio::test]
+#[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
+async fn pms_worker_resolves_octane_listeners_only_when_enabled() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("fixtures/php-worker/laravel_worker.php");
+    let app = std::env::var("HAMSTER_LARAVEL_TEST_PATH")
+        .expect("HAMSTER_LARAVEL_TEST_PATH must identify the prepared scratch PMS")
+        .replace('\\', "/");
+    let php_ini = std::env::var("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .unwrap_or_else(|_| format!("{app}/php.ini"))
+        .replace('\\', "/");
+    let enabled = std::env::var("HAMSTER_LARAVEL_RESOLVE_LISTENERS").as_deref() != Ok("0");
+    let runtime = Arc::new(php_runtime_with_env(
+        1,
+        &script,
+        &[
+            ("HAMSTER_LARAVEL_PATH", app.as_str()),
+            ("PHPRC", php_ini.as_str()),
+            ("SESSION_DRIVER", "file"),
+            ("CACHE_STORE", "array"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("APP_ENV", "production"),
+            ("APP_DEBUG", "false"),
+            ("HAMSTER_PMS_PROBE", "1"),
+        ],
+    ));
+    let server = TestServer::start_runtime(runtime).await;
+    for _ in 0..3 {
+        let response = server.request(&close_request("/__hamster/listeners")).await;
+        let (headers, body) = split_response(&response);
+        assert!(
+            headers.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "listener probe failed: {}",
+            String::from_utf8_lossy(&response)
+        );
+        let total = json_number(body, "total");
+        let resolved = json_number(body, "resolved");
+        assert!(
+            total >= 30,
+            "Octane registers about forty listeners, saw {total}"
+        );
+        if enabled {
+            assert!(
+                resolved >= 30,
+                "Octane's listeners are resolved at boot, saw {resolved} of {total}"
+            );
+        } else {
+            assert_eq!(
+                resolved, 0,
+                "HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 resolves none"
+            );
+        }
+    }
+    server.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an Octane-enabled scratch PMS with HamsterPmsProbeServiceProvider"]
 async fn pms_w1_isolates_auth_and_retires_after_cleanup_failure() {
@@ -1155,11 +1216,18 @@ async fn without_the_option_an_early_response_is_neither_offered_nor_accepted() 
     let server = TestServer::start_runtime(runtime).await;
     let mode = server.request(&close_request("/early-mode")).await;
     assert!(split_response(&mode).1.ends_with(b"unset"));
-    // The fixture falls back to an ordinary RESPONSE after its delay.
+    // The fixture falls back to an ordinary RESPONSE after its delay. PHP's
+    // usleep on Windows waits on a relative timer, which counts from the last
+    // clock tick and so ends up to 16 ms early by this clock; an early response
+    // would arrive within a few.
     let started = std::time::Instant::now();
-    let response = server.request(&close_request("/early?ms=200")).await;
+    let response = server.request(&close_request("/early?ms=400")).await;
+    let elapsed = started.elapsed();
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
-    assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+    assert!(
+        elapsed >= std::time::Duration::from_millis(300),
+        "answered after {elapsed:?}"
+    );
     server.stop().await;
 }
 
@@ -4152,10 +4220,13 @@ async fn execution_timeouts_never_enter_the_infrastructure_backoff_ladder() {
         // and the supervisor records the timeout only when it joins the exit,
         // so a snapshot taken the moment the response arrives can precede it
         // (seen once in six parallel suite runs). Wait for the record, then
-        // require that it counted this timeout exactly once. The slot counter is
-        // written after the pool total, so waiting on it covers both.
+        // require that it counted this timeout exactly once. The pool total is
+        // written before the slot counter but a snapshot reads it first, so a
+        // snapshot taken between the two writes can show the slot's new count
+        // with the old total (seen on CI, 2026-12-22): wait on both.
         let snapshot = wait_for_pool(pool, |snapshot| {
             snapshot.workers[0].execution_timeouts >= u64::from(round)
+                && snapshot.total_execution_timeouts >= u64::from(round)
         })
         .await;
         assert_eq!(
@@ -4797,7 +4868,9 @@ async fn a_forked_worker_past_its_deadline_is_killed_and_forked_again() {
 #[tokio::test]
 #[ignore = "requires repository php/8.5/php with pcntl"]
 async fn a_prefork_parent_that_died_is_started_again_for_the_next_worker() {
-    let server = TestServer::start_runtime(Arc::new(prefork_runtime(1, "worker.php", ""))).await;
+    // Two workers: the one that lives on keeps the dead parent's standard
+    // error open, which must not hold up the new parent.
+    let server = TestServer::start_runtime(Arc::new(prefork_runtime(2, "worker.php", ""))).await;
     let (first, old_parent, _, _, _) = state_of(server.address, "/state").await;
 
     let killed = std::process::Command::new("kill")
@@ -4817,12 +4890,14 @@ async fn a_prefork_parent_that_died_is_started_again_for_the_next_worker() {
     );
     let pool = server.runtime.php_worker().unwrap();
     wait_for_pool(pool, |snapshot| {
-        snapshot.live_workers == 1
-            && snapshot.workers[0]
-                .pid
-                .is_some_and(|pid| u64::from(pid) != first)
+        snapshot.live_workers == 2
+            && snapshot
+                .workers
+                .iter()
+                .all(|worker| worker.pid.is_some_and(|pid| u64::from(pid) != first))
     })
     .await;
+    // The replacement was idle last, so it is the first to be asked.
     let (replacement, new_parent, parent, bootstrap, _) = state_of(server.address, "/state").await;
     assert_ne!(replacement, first);
     assert_ne!(new_parent, old_parent, "a new parent boots the application");
@@ -5251,7 +5326,8 @@ async fn a_streamed_response_reaches_the_client_as_it_is_written() {
         "the first event must not wait for the rest: {first:?}"
     );
     read_until(&mut stream, &mut received, b"data: event 2\n\n").await;
-    assert!(started.elapsed() >= Duration::from_millis(800));
+    // Two pauses of 400 ms, each up to one Windows timer tick shorter.
+    assert!(started.elapsed() >= Duration::from_millis(750));
     // The chunked body ends with its last-chunk marker, then the connection closes.
     read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
     let (_, body) = split_response(&received);
@@ -5754,4 +5830,214 @@ async fn laravel_streamed_responses_reach_the_client_as_they_are_printed() {
         (initial.generation, initial.pid)
     );
     server.stop().await;
+}
+
+/// A pool of `release_worker.php`, whose release file starts as `v1`.
+struct ReleasePool {
+    server: TestServer,
+    release: PathBuf,
+}
+
+impl ReleasePool {
+    async fn start(name: &str, workers: usize, options: &str) -> Self {
+        let release = marker_path(name).with_extension("php");
+        std::fs::write(&release, "<?php return 'v1';").unwrap();
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/php-worker/release_worker.php");
+        let path = release.to_str().unwrap().replace('\\', "\\\\");
+        let runtime = php_runtime_with_env_options(
+            workers,
+            &script,
+            &[("HAMSTER_TEST_RELEASE", path.as_str())],
+            false,
+            options,
+        );
+        Self {
+            server: TestServer::start_runtime(Arc::new(runtime)).await,
+            release,
+        }
+    }
+
+    fn deploy(&self, code: &str) {
+        std::fs::write(&self.release, code).unwrap();
+    }
+
+    /// The status line's code and the body.
+    async fn get(&self) -> (String, String) {
+        get_release(self.server.address).await
+    }
+
+    async fn stop(self) {
+        self.server.stop().await;
+        let _ = std::fs::remove_file(&self.release);
+    }
+}
+
+async fn get_release(address: SocketAddr) -> (String, String) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(&close_request("/")).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    (
+        head.split(' ').nth(1).unwrap_or_default().to_owned(),
+        body.to_owned(),
+    )
+}
+
+async fn a_reload_serves_new_code_and_loses_no_request(workers: usize, options: &str) {
+    let pool = ReleasePool::start("reload", workers, options).await;
+    assert!(pool.get().await.1.starts_with("v1 "));
+
+    // A deployment changes the files; running workers keep what they loaded.
+    pool.deploy("<?php return 'v2';");
+    assert!(pool.get().await.1.starts_with("v1 "));
+
+    let done = Arc::new(AtomicBool::new(false));
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        let (address, done) = (pool.server.address, Arc::clone(&done));
+        clients.push(tokio::spawn(async move {
+            let mut answers = Vec::new();
+            while !done.load(Ordering::Acquire) {
+                answers.push(get_release(address).await);
+            }
+            answers
+        }));
+    }
+    let results = pool.server.runtime.reload_workers().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].1, Ok(workers));
+    for _ in 0..workers * 3 {
+        let (status, body) = pool.get().await;
+        assert_eq!(status, "200");
+        assert!(body.starts_with("v2 "), "old code after the reload: {body}");
+    }
+    done.store(true, Ordering::Release);
+    let mut served = 0;
+    for client in clients {
+        for (status, body) in client.await.unwrap() {
+            assert_eq!(
+                status, "200",
+                "a request was lost during the reload: {body}"
+            );
+            served += 1;
+        }
+    }
+    assert!(served > 0);
+    let snapshot = pool.server.runtime.php_worker().unwrap().snapshot();
+    assert_eq!(snapshot.live_workers, workers);
+    for worker in &snapshot.workers {
+        assert_eq!(worker.spawn_reason, WorkerSpawnReason::Reload);
+        assert_eq!(worker.consecutive_failures, 0);
+    }
+    pool.stop().await;
+}
+
+async fn a_reload_of_broken_code_changes_nothing(options: &str) {
+    let pool = ReleasePool::start("broken", 2, options).await;
+    let before = pool.server.runtime.php_worker().unwrap().pids();
+    pool.deploy("<?php this is not PHP");
+    let results = pool.server.runtime.reload_workers().await;
+    let error = results[0].1.as_ref().unwrap_err();
+    assert!(error.contains("nothing was replaced"), "{error}");
+    assert_eq!(pool.server.runtime.php_worker().unwrap().pids(), before);
+    let (status, body) = pool.get().await;
+    assert_eq!(status, "200");
+    assert!(body.starts_with("v1 "), "{body}");
+
+    // The next deployment is not held up by the failed one.
+    pool.deploy("<?php return 'v3';");
+    assert_eq!(pool.server.runtime.reload_workers().await[0].1, Ok(2));
+    assert!(pool.get().await.1.starts_with("v3 "));
+    pool.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_worker_reload_serves_new_code_and_loses_no_request() {
+    a_reload_serves_new_code_and_loses_no_request(3, "").await;
+}
+
+/// With one worker nothing else can serve while it is replaced, so requests
+/// wait in the queue.
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_reload_of_the_only_worker_loses_no_request() {
+    a_reload_serves_new_code_and_loses_no_request(1, "").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with pcntl"]
+async fn a_reload_of_a_prefork_pool_boots_a_new_parent() {
+    a_reload_serves_new_code_and_loses_no_request(3, "prefork = true").await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_worker_reload_that_cannot_boot_keeps_the_running_workers() {
+    a_reload_of_broken_code_changes_nothing("").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with pcntl"]
+async fn a_prefork_reload_that_cannot_boot_keeps_the_running_workers() {
+    a_reload_of_broken_code_changes_nothing("prefork = true").await;
+}
+
+/// A planned recycle of the only worker used to refuse whatever arrived while
+/// its replacement booted.
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn requests_wait_while_the_only_worker_is_recycled() {
+    let pool = ReleasePool::start("recycle", 1, "max_requests = 1").await;
+    let mut pids = HashSet::new();
+    for delay in 0..30 {
+        // Swept, so that some requests arrive after the old process is gone
+        // and before the new one is ready.
+        tokio::time::sleep(Duration::from_millis(delay * 2)).await;
+        let (status, body) = pool.get().await;
+        assert_eq!(status, "200", "{delay}: {body}");
+        pids.insert(body);
+    }
+    assert!(pids.len() >= 5, "the worker was not recycled: {pids:?}");
+    pool.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn memory_limit_reaches_every_worker() {
+    let pool = ReleasePool::start("memory", 1, "memory_limit = \"192M\"\nmax_requests = 1").await;
+    for _ in 0..3 {
+        let (_, body) = pool.get().await;
+        assert!(body.ends_with(" 192M"), "{body}");
+    }
+    pool.stop().await;
+}
+
+/// Running out of `memory_limit` is the most common way a request kills its
+/// worker, and frameworks keep PHP's own message from standard error.
+#[test]
+#[ignore = "requires repository php/8.5/php.exe"]
+fn a_fatal_error_is_reported_on_standard_error() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let protocol = root.join("fixtures/php-worker/protocol.php");
+    let output = std::process::Command::new(root.join(PHP_RELATIVE_PATH))
+        .args(["-d", "memory_limit=16M", "-r"])
+        .arg(format!(
+            "require '{}'; hamster_report_fatal_errors(); ini_set('display_errors', '0'); \
+             ini_set('log_errors', '0'); $data = []; while (true) {{ $data[] = str_repeat('x', 100000); }}",
+            protocol.to_str().unwrap().replace('\\', "/")
+        ))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PHP fatal error: Allowed memory size of 16777216 bytes exhausted"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("HAMSTER_PHP_MEMORY_LIMIT"), "{stderr}");
 }

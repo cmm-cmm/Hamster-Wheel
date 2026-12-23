@@ -44,8 +44,8 @@ _year, _month, _day = (int(part) for part in RELEASE["RELEASE_DATE"].split("-"))
 _months = "January February March April May June July August September October November December".split()
 RELEASE["RELEASE_DATE_EN"] = f"{_months[_month - 1]} {_day}, {_year}"
 RELEASE["RELEASE_DATE_VI"] = f"{_day}/{_month}/{_year}"
-UPDATED = "2026-12-22"  # last content change; dateModified and the sitemap
-ASSETS = "4"  # ?v= of site.css and site.js, which are cached for a day
+UPDATED = "2026-12-23"  # last content change; dateModified and the sitemap
+ASSETS = "5"  # ?v= of site.css and site.js, which are cached for a day
 
 LANGS = ("en", "vi")
 GROUPS = [
@@ -53,7 +53,7 @@ GROUPS = [
     ({"en": "Install", "vi": "Cài đặt"}, ["windows", "linux", "docker"]),
     (
         {"en": "Set up your site", "vi": "Thiết lập website"},
-        ["configuration", "static-files", "https", "laravel-symfony", "php-fpm", "reverse-proxy"],
+        ["configuration", "static-files", "https", "laravel-symfony", "php-workers", "php-fpm", "reverse-proxy"],
     ),
     ({"en": "Run it", "vi": "Vận hành"}, ["operations", "troubleshooting"]),
 ]
@@ -400,7 +400,7 @@ def footer(lang, pages):
 
     guides = "".join(
         f'<li><a href="{doc_url(lang, name)}">{html.escape(pages[lang, name].meta["nav"])}</a></li>'
-        for name in ("quick-start", "windows", "linux", "docker", "laravel-symfony", "troubleshooting")
+        for name in ("quick-start", "windows", "linux", "docker", "laravel-symfony", "php-workers", "troubleshooting")
     )
     return f"""<footer class="foot">
   <div class="wrap">

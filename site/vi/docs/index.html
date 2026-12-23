@@ -18,7 +18,7 @@
 <meta property="og:title" content="Tài liệu Hamster Wheel | Hamster Wheel">
 <meta property="og:description" content="Cách cài Hamster Wheel, đưa website hoặc ứng dụng PHP lên đó và giữ cho nó chạy ổn định.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/vi/docs/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Tài liệu Hamster Wheel">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -49,7 +49,7 @@
    "description": "Cách cài Hamster Wheel, đưa website hoặc ứng dụng PHP lên đó và giữ cho nó chạy ổn định.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -105,14 +105,14 @@
 <nav class="docs-nav" aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/" aria-current="page">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Tài liệu: Tổng quan</summary>
 <nav aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/" aria-current="page">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -123,6 +123,7 @@
 <h2 id="choose">Bạn muốn chạy gì?<a class="anchor" href="#choose" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Bạn có</th><th scope="col">Dùng</th><th scope="col">Hướng dẫn</th></tr></thead><tbody><tr><td>HTML, CSS, ảnh, front end đã build</td><td><code>static</code></td><td><a href="/vi/docs/static-files/">File tĩnh</a></td></tr><tr><td>Ứng dụng Laravel, Symfony hoặc PSR-15</td><td><code>php_worker</code></td><td><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></td></tr><tr><td>WordPress, wiki hoặc PHP truyền thống</td><td><code>fastcgi</code></td><td><a href="/vi/docs/php-fpm/">PHP-FPM và PHP truyền thống</a></td></tr><tr><td>Dịch vụ HTTP viết bằng Node, Go, Python...</td><td><code>proxy</code></td><td><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></td></tr></tbody></table></div>
 <p>Một máy chủ làm được tất cả cùng lúc, mỗi phần ở một tên miền hoặc đường dẫn riêng. Trang <a href="/vi/docs/configuration/">cấu hình</a> giải thích cách ghép chúng lại.</p>
+<p>Với ứng dụng PHP, hãy đặt thêm <a href="/vi/docs/php-workers/">số worker và bộ nhớ</a>: nếu không đặt gì, bạn chỉ có một worker với 128 MB.</p>
 <h2 id="platform">Bạn muốn chạy ở đâu?<a class="anchor" href="#platform" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li><a href="/vi/docs/windows/">Windows</a>: một file ZIP, không phải cài thêm gì.</li><li><a href="/vi/docs/linux/">Linux</a>: gói <code>.deb</code> cho Debian và Ubuntu, hoặc <code>.tar.gz</code> cho các bản khác.</li><li><a href="/vi/docs/docker/">Docker</a>: image có sẵn trên Docker Hub.</li></ul>
 <p>Tất cả đều dành cho bộ xử lý Intel và AMD 64-bit (x86-64).</p>
@@ -142,7 +143,7 @@
         <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
       </div>
-      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>

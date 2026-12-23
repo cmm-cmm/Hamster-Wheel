@@ -18,7 +18,7 @@
 <meta property="og:title" content="Install on Linux | Hamster Wheel">
 <meta property="og:description" content="Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/linux/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Install on Linux">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -49,7 +49,7 @@
    "description": "Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.",
    "url": "https://hamsterwheel.konexforge.com/docs/linux/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/" aria-current="page">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Linux</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/" aria-current="page">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -152,7 +152,7 @@ sudo cp systemd/hamster-wheel.service /etc/systemd/system/
 sudo systemctl daemon-reload</pre></div>
 <p>Edit <code>/etc/hamster-wheel/hamster.toml</code> before you start the service: set <code>root</code> to <code>/usr/share/hamster-wheel/public</code> or to your own site.</p>
 <h2 id="commands">Everyday commands<a class="anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">To</th><th scope="col">Run</th></tr></thead><tbody><tr><td>Start, stop, restart</td><td><code>sudo systemctl start hamster-wheel</code> (or <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Apply a changed configuration</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Load renewed certificates</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>See messages</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">To</th><th scope="col">Run</th></tr></thead><tbody><tr><td>Start, stop, restart</td><td><code>sudo systemctl start hamster-wheel</code> (or <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Apply a changed configuration</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Load new PHP code</td><td><code>sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel</code></td></tr><tr><td>Load renewed certificates</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>See messages</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
 <p>A reload keeps connections open. If the new configuration has a mistake, the old one stays in use. <a href="/docs/operations/#reload">Operations</a> lists the changes that need a restart.</p>
 <h2 id="permissions">Give the service access to your site<a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The service runs as the user <code>hamster-wheel</code>, with most of the system read-only to it. This limits the damage if an application is broken into, and it affects your setup in three ways.</p>
@@ -180,7 +180,7 @@ sudo apt-get purge hamster-wheel    # removes them too</pre></div>
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

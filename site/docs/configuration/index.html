@@ -18,7 +18,7 @@
 <meta property="og:title" content="Configuration | Hamster Wheel">
 <meta property="og:description" content="How hamster.toml is organized, how a request finds its handler, and the settings most sites need.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/configuration/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Configuration">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -49,7 +49,7 @@
    "description": "How hamster.toml is organized, how a request finds its handler, and the settings most sites need.",
    "url": "https://hamsterwheel.konexforge.com/docs/configuration/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Configuration</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/" aria-current="page">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -150,7 +150,7 @@
 <ul><li>Double brackets, <code>[[hosts]]</code>, add an item to a list. Repeat them for more domains.</li><li>A <code>[[hosts.locations]]</code> belongs to the <code>[[hosts]]</code> above it, and <code>[hosts.locations.proxy]</code> to the location above it. The order matters.</li><li>Relative paths are looked up next to the configuration file.</li><li>An unknown or misspelled setting is an error, not ignored.</li></ul>
 <h2 id="hosts">Which host answers<a class="anchor" href="#hosts" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The domain in the browser's address bar must equal a <code>name</code> or an <code>alias</code>. Upper and lower case and the port do not matter. A request for any other name gets <code>404 Not Found</code>.</p>
-<p>There are no wildcards: write out each subdomain. To test by IP address, add that address to <code>aliases</code>.</p>
+<p>There are no wildcards: write out each subdomain. To test by IP address, add that address to <code>aliases</code>, or let one host answer every other name with <code>default = true</code> under its <code>[[hosts]]</code>.</p>
 <h2 id="locations">Which location answers<a class="anchor" href="#locations" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The longest matching <code>path</code> wins, whatever the order in the file. Matching goes by whole path parts: <code>/api</code> matches <code>/api</code> and <code>/api/users</code>, but not <code>/apix</code>. Regular expressions are not supported.</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col"><code>handler</code></th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>static</code></td><td>Serves files. See <a href="/docs/static-files/">static files</a></td></tr><tr><td><code>php_worker</code></td><td>Keeps a PHP application running. See <a href="/docs/laravel-symfony/">Laravel and Symfony</a></td></tr><tr><td><code>fastcgi</code></td><td>Runs PHP through PHP-FPM or <code>php-cgi</code>. See <a href="/docs/php-fpm/">classic PHP</a></td></tr><tr><td><code>proxy</code></td><td>Passes requests to another HTTP service. See <a href="/docs/reverse-proxy/">reverse proxy</a></td></tr><tr><td><code>redirect</code></td><td>Sends the browser to another address</td></tr><tr><td><code>not_found</code></td><td>Always answers <code>404</code>, to close off a path</td></tr></tbody></table></div>
@@ -218,7 +218,7 @@
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

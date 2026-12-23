@@ -28,6 +28,9 @@ facts the endpoint's answer carries. **NOT VERIFIED on Linux**: the handler is
 compile-checked by the non-Windows cfg-flip check, and no signal has been
 delivered to a running process on a Linux host.
 
+A reload keeps the PHP workers, and with them the application code they loaded.
+SIGUSR2, or `--control reload-workers`, replaces them (`doc/PHP_SIZING.md`).
+
 The server re-reads the file it was started from, compiles it, and either
 publishes it as the next **generation** or refuses it and keeps serving the
 one it has. A refusal costs the serving generation nothing: it happens before

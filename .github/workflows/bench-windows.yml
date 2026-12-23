@@ -1,0 +1,106 @@
+name: Windows A/B benchmark
+
+# Release-build A/B of the Windows static and PHP worker cells on a GitHub
+# Windows runner, for changes made without a Windows machine at hand. Push a
+# branch named bench/<anything>: the branch's head is measured against
+# origin/dev (or the commit named in benchmarks/support/bench_base.txt, if the
+# branch has one), both built here, interleaved run by run on the same runner.
+# A shared 4-vCPU runner is noisy: read the A/B ratio of the medians, never the
+# absolute figures, and compare against the dev-against-dev rows of the same
+# job. The load client shares the runner's CPUs with the server.
+
+on:
+  push:
+    branches: ['bench/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ab:
+    name: Static A/B (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build head and base
+        shell: pwsh
+        run: |
+          $base = 'origin/dev'
+          if (Test-Path benchmarks/support/bench_base.txt) { $base = (Get-Content benchmarks/support/bench_base.txt -Raw).Trim() }
+          $head = git rev-parse HEAD
+          New-Item -ItemType Directory -Force bench-bin | Out-Null
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          Copy-Item target/x86_64-pc-windows-msvc/release/hamster-wheel.exe bench-bin/head.exe
+          git -c advice.detachedHead=false checkout $base -- src Cargo.toml Cargo.lock build.rs
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          Copy-Item target/x86_64-pc-windows-msvc/release/hamster-wheel.exe bench-bin/base.exe
+          git checkout $head -- src Cargo.toml Cargo.lock build.rs
+          "BASE=$(git rev-parse $base) HEAD=$head" | Tee-Object bench-bin/revisions.txt
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+          fltmc instances 2>$null | Out-String | Write-Output
+
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/v1.17.0/oha-windows-amd64.exe" -OutFile bin/oha.exe
+
+      - name: Interleaved PHP worker runs (4 workers, /hello)
+        shell: pwsh
+        run: ./benchmarks/support/windows_php_ab.ps1
+
+      - name: Interleaved static runs
+        shell: pwsh
+        run: |
+          $rounds = 5
+          $cells = @(@{ C = 1; N = 40000 }, @{ C = 8; N = 100000 }, @{ C = 32; N = 100000 })
+          $rows = @()
+          foreach ($round in 1..$rounds) {
+            foreach ($cell in $cells) {
+              foreach ($build in @('base', 'head')) {
+                $out = ./benchmarks/static_http.ps1 -Runs 1 -Requests $cell.N -Concurrency $cell.C -WarmupRequests 2000 -Executable "bench-bin/$build.exe"
+                $line = $out | Where-Object { $_ -like 'RUN=*' } | Select-Object -First 1
+                $fields = @{}
+                foreach ($pair in ($line -split ' ')) { $k, $v = $pair -split '=', 2; $fields[$k] = $v }
+                $row = [PSCustomObject]@{ Round = $round; Build = $build; C = $cell.C; Rps = [double]$fields.RPS; CpuUs = [double]$fields.CPU_US_PER_REQUEST; P99 = [double]$fields.P99_MS; Mib = [double]$fields.PEAK_MIB }
+                $rows += $row
+                Write-Output ("{0} {1} C{2}: {3:F0} rps, {4:F2} us/req, p99 {5:F3} ms" -f $round, $build, $cell.C, $row.Rps, $row.CpuUs, $row.P99)
+              }
+            }
+          }
+          $rows | ConvertTo-Json | Set-Content bench-bin/static.json
+          Write-Output '--- medians (head / base) ---'
+          foreach ($cell in $cells) {
+            $b = $rows | Where-Object { $_.C -eq $cell.C -and $_.Build -eq 'base' }
+            $h = $rows | Where-Object { $_.C -eq $cell.C -and $_.Build -eq 'head' }
+            $med = { param($xs) $s = @($xs | Sort-Object); $s[[int][Math]::Floor(($s.Count - 1) / 2)] }
+            $bR = & $med $b.Rps; $hR = & $med $h.Rps; $bC = & $med $b.CpuUs; $hC = & $med $h.CpuUs; $bP = & $med $b.P99; $hP = & $med $h.P99
+            Write-Output ("C{0}: base {1:F0} rps {2:F2} us p99 {3:F3} | head {4:F0} rps {5:F2} us p99 {6:F3} | rps x{7:F2} cpu x{8:F2}" -f $cell.C, $bR, $bC, $bP, $hR, $hC, $hP, ($hR / $bR), ($hC / $bC))
+          }
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-windows
+          path: bench-bin/*.json

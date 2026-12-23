@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHP workers and memory | Hamster Wheel</title>
+<meta name="description" content="What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.">
+<link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/php-workers/">
+<link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/php-workers/">
+<link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/php-workers/">
+<link rel="alternate" hreflang="x-default" href="https://hamsterwheel.konexforge.com/docs/php-workers/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="author" content="KonexForge">
+<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Hamster Wheel">
+<meta property="og:title" content="PHP workers and memory | Hamster Wheel">
+<meta property="og:description" content="What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.">
+<meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/php-workers/">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PHP workers and memory">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="vi_VN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/mascot-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://konexforge.com/#organization",
+   "name": "KonexForge",
+   "url": "https://konexforge.com/"
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "PHP workers and memory",
+   "description": "What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.",
+   "url": "https://hamsterwheel.konexforge.com/docs/php-workers/",
+   "inLanguage": "en",
+   "dateModified": "2026-12-23",
+   "about": {
+    "@id": "https://hamsterwheel.konexforge.com/#app"
+   },
+   "publisher": {
+    "@id": "https://konexforge.com/#organization"
+   }
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Hamster Wheel",
+     "item": "https://hamsterwheel.konexforge.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Docs",
+     "item": "https://hamsterwheel.konexforge.com/docs/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "PHP workers and memory",
+     "item": "https://hamsterwheel.konexforge.com/docs/php-workers/"
+    }
+   ]
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Hamster Wheel home">
+      <img src="/assets/mascot-96.png" width="34" height="34" alt="">
+      <span>Hamster <b>Wheel</b></span>
+      <span class="ver">v1.0.1</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a class="keep" href="/docs/" aria-current="true">Docs</a>
+      <a href="/#features">Features</a>
+      <a href="/#benchmarks">Benchmarks</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a class="gh" href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language"><a href="/docs/php-workers/" hreflang="en" lang="en" aria-current="true">EN</a><a href="/vi/docs/php-workers/" hreflang="vi" lang="vi">VI</a></div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Switch between light and dark" title="Switch between light and dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+<div class="wrap docs">
+<nav class="docs-nav" aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/" aria-current="page">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav>
+<details class="docs-menu"><summary>Documentation: PHP workers and memory</summary>
+<nav aria-label="Documentation">
+<p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
+<p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/" aria-current="page">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+</nav></details>
+<main id="main" class="prose">
+<h1>PHP workers and memory</h1>
+<p class="lead">What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.</p>
+<h2 id="default">What you get when you set nothing<a class="anchor" href="#default" aria-hidden="true" tabindex="-1">#</a></h2>
+<p><strong>1 worker, with 128 MB.</strong> This holds for every PHP application that runs through <code>php_worker</code>, in Docker or not.</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col"></th><th scope="col">Value</th><th scope="col">Set by</th></tr></thead><tbody><tr><td>Workers</td><td>1</td><td>Hamster Wheel. One worker handles <strong>one request at a time</strong></td></tr><tr><td>Memory for each</td><td>128 MB</td><td>PHP, when no <code>php.ini</code> says otherwise. The official PHP images come without one</td></tr></tbody></table></div>
+<p>That is enough to try your application. With real visitors, everyone waits behind the same worker, and when 8 requests are already waiting, the next ones get <code>503</code>. So set both before you go live.</p>
+<h2 id="version">Check your version first<a class="anchor" href="#version" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="cmd"><pre tabindex="0">docker run --rm my-app --version   # Docker, with your image's name
+hamster-wheel --version            # Linux and Windows</pre></div>
+<div class="note"><p><strong>Versions up to 1.0.1 do not have the settings below.</strong> They ignore the two environment variables without a message, and refuse <code>workers = "auto"</code> and <code>memory_limit</code> in the file. Use the <a href="#older">settings for 1.0.1</a>, or upgrade.</p></div>
+<h2 id="docker">Docker<a class="anchor" href="#docker" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Set two environment variables when you start the container. There is no need to edit <code>hamster.toml</code> or build the image again.</p>
+<div class="cmd"><pre tabindex="0">docker run -d --init --name my-app \
+  -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app</pre></div>
+<p>In Docker Compose:</p>
+<div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
+  app:
+    image: my-app
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M</pre></div>
+<p><code>my-app</code> is your own image, with PHP and your application in it. The Hamster Wheel image has no PHP; <a href="/docs/docker/#laravel">Docker</a> shows how to build yours. After a change, start the container again.</p>
+<h2 id="file">Without Docker<a class="anchor" href="#file" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>On Linux and Windows, write both in <code>hamster.toml</code>:</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span></pre></div>
+<p>Then restart the server. A reload cannot change them.</p>
+<h2 id="settings">The two settings<a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">In the environment</th><th scope="col">In <code>hamster.toml</code></th><th scope="col">Values</th></tr></thead><tbody><tr><td><code>HAMSTER_PHP_WORKERS</code></td><td><code>workers</code></td><td><code>1</code> to <code>64</code>, or <code>auto</code></td></tr><tr><td><code>HAMSTER_PHP_MEMORY_LIMIT</code></td><td><code>memory_limit</code></td><td><code>16M</code> to <code>1024G</code>, or <code>-1</code> for no limit</td></tr></tbody></table></div>
+<ul><li><strong>The environment wins</strong> over the file, and the file over the default. An empty variable counts as not set.</li><li><strong><code>auto</code></strong> gives two workers per processor core, as far as three quarters of the memory allows. It follows the container's <code>--cpus</code> and <code>--memory</code>. Without those limits it counts the whole machine, including the memory your database needs.</li><li><strong>Write <code>256M</code>, not <code>256MB</code>.</strong> The server refuses a value it cannot use, and says why.</li></ul>
+<h2 id="sizes">Which values fit your server<a class="anchor" href="#sizes" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Memory is for each worker. The last column is what <code>auto</code> gives.</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Server</th><th scope="col">Memory</th><th scope="col">Workers</th></tr></thead><tbody><tr><td>1 CPU, 512 MB</td><td><code>128M</code></td><td>2</td></tr><tr><td>1 CPU, 1 GB</td><td><code>256M</code></td><td>2</td></tr><tr><td>2 CPU, 2 GB</td><td><code>256M</code></td><td>4</td></tr><tr><td>2 CPU, 4 GB</td><td><code>256M</code></td><td>4</td></tr><tr><td>4 CPU, 4 GB</td><td><code>256M</code></td><td>8</td></tr><tr><td>4 CPU, 8 GB</td><td><code>512M</code></td><td>8</td></tr><tr><td>8 CPU, 16 GB</td><td><code>512M</code></td><td>16</td></tr></tbody></table></div>
+<p>Start there, then adjust:</p>
+<ul><li><strong>Pages mostly wait</strong> for a database or another service: set a higher number instead of <code>auto</code>, for example twice as many.</li><li><strong>A page needs much memory</strong>, for an export or images: raise the memory, and lower the number of workers if both no longer fit.</li><li><strong>Keep workers × memory below what the server has.</strong> The memory setting is a ceiling, not a reservation: a resting worker uses far less. But when memory runs out, the system kills workers in the middle of a request.</li></ul>
+<h2 id="check">Check what is running<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>The server writes the values in use to its log when it starts:</p>
+<div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>
+docker logs my-app 2&gt;&amp;1 | grep "worker pool"
+
+<span class="c"># Linux service</span>
+journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
+<div class="cmd cmd-out"><pre tabindex="0">PHP worker pool localhost/: 4 workers
+  (HAMSTER_PHP_WORKERS=auto, from 2 CPUs
+  and a 2048 MiB memory limit);
+  memory_limit per worker 256M
+  (from HAMSTER_PHP_MEMORY_LIMIT)</pre></div>
+<p>This is one line in the log, broken here to fit. It tells you the number of workers, the memory for each, and where each value came from. If it says <code>the default; not set</code>, your setting did not arrive.</p>
+<p>To see how much memory the container really uses:</p>
+<div class="cmd"><pre tabindex="0">docker stats --no-stream my-app</pre></div>
+<h2 id="signs">What the usual signs mean<a class="anchor" href="#signs" aria-hidden="true" tabindex="-1">#</a></h2>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">You see</th><th scope="col">Meaning</th><th scope="col">What to do</th></tr></thead><tbody><tr><td>Pages load one after the other</td><td>One worker</td><td>Set <code>workers</code></td></tr><tr><td><code>503</code> with <code>PHP Worker Queue Full</code>, and <code>is full</code> in the log</td><td>Every worker is busy and the queue is full</td><td>Look for slow pages, then add workers</td></tr><tr><td><code>502</code> with <code>PHP Worker Unavailable</code>, or a <code>500</code> page, and <code>Allowed memory size of ... bytes exhausted</code> in the log</td><td>One request needed more than its memory</td><td>Raise the memory, or make the page use less</td></tr><tr><td><code>out of memory</code> and <code>SIGKILL</code> in the log</td><td>The container or server ran out of memory</td><td>Fewer workers, less memory for each, or a larger container</td></tr><tr><td><code>may need more memory than there is</code> at the start</td><td>Workers × memory is more than the limit</td><td>Lower one of the two before it happens</td></tr><tr><td><code>504</code> with <code>PHP Worker Execution Timeout</code></td><td>A page took longer than <code>request_timeout</code></td><td>Not a memory problem. See <a href="/docs/laravel-symfony/#settings">useful settings</a></td></tr></tbody></table></div>
+<h2 id="older">Settings for version 1.0.1<a class="anchor" href="#older" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Write a number of workers in <code>hamster.toml</code>:</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
+<span class="k">workers</span> = <span class="n">4</span></pre></div>
+<p>Set the memory in PHP. In your <code>Dockerfile</code>, before the <code>USER</code> line:</p>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN echo "memory_limit = 256M" &gt; /usr/local/etc/php/conf.d/memory-limit.ini</pre></div>
+<p>Without Docker, change <code>memory_limit</code> in the <code>php.ini</code> that <code>php --ini</code> names. Then build the image again and start a new container, or restart the server.</p>
+<div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
+<p class="doc-meta">For Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+</main>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
+        <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
+      </div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Releases</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
+        <li><a href="/llms.txt">llms.txt</a></li>
+      </ul></div>
+      <div><h2>Community</h2><ul>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel" target="_blank" rel="noopener">Source code</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/issues" target="_blank" rel="noopener">Report a problem</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/SECURITY.md" target="_blank" rel="noopener">Report a vulnerability</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://hamsterserver.konexforge.com/" target="_blank" rel="noopener">Hamster Server</a></li>
+        <li><a href="https://guineanote.konexforge.com/" target="_blank" rel="noopener">Guinea Note</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 <a href="https://konexforge.com/" target="_blank" rel="noopener">KonexForge</a> · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></span>
+      <span><a href="mailto:contact@konexforge.com">contact@konexforge.com</a></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

@@ -138,6 +138,7 @@
         }, 1800);
       });
     });
+    if (!box.querySelector(".cmd-head")) box.classList.add("cmd-bare");
     box.appendChild(button);
   });
 })();

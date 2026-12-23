@@ -168,3 +168,108 @@ function hamster_validate_octane_lifecycle(Application $app): void
         throw new RuntimeException('Octane must stop the worker after a lifecycle error');
     }
 }
+
+/**
+ * Resolves Octane's own lifecycle listeners once, at boot, instead of on
+ * every event.
+ *
+ * Octane registers its listeners with the event dispatcher as class names.
+ * For a class name, Laravel's dispatcher builds the callable again on each
+ * dispatch: it reflects on the class to see whether it is queued, asks the
+ * container for the instance and checks whether it waits for a database
+ * commit. RequestReceived alone has about forty such listeners, so that
+ * work costs about 45 µs of every request (doc/research/MATURE_SERVERS_20261222.md).
+ *
+ * The result of those steps never changes for Octane's listeners: each is a
+ * shared (singleton) binding of the base application, none is queued and none
+ * waits for a commit. For exactly those listeners the class name is replaced,
+ * in place and in order, by the callable the dispatcher would have built,
+ * `[$instance, $method]`. Anything else (the application's own listeners,
+ * closures, a listener that is not shared, queued or after-commit, a binding
+ * that resolves to another class, a dispatcher that is not Laravel's own) is
+ * left exactly as registered. HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 turns the
+ * whole step off.
+ *
+ * Returns the number of listeners resolved.
+ */
+function hamster_resolve_octane_listeners(Application $app): int
+{
+    if (getenv('HAMSTER_LARAVEL_RESOLVE_LISTENERS') === '0') {
+        return 0;
+    }
+    if (! $app->bound('events')) {
+        return 0;
+    }
+    $events = $app->make('events');
+    if (! $events instanceof Illuminate\Events\Dispatcher
+        || get_class($events) !== Illuminate\Events\Dispatcher::class
+        || ! method_exists($events, 'getRawListeners')) {
+        return 0;
+    }
+    $prefix = 'Laravel\\Octane\\Listeners\\';
+    $resolved = 0;
+    foreach ($events->getRawListeners() as $event => $listeners) {
+        if (! is_string($event) || ! str_starts_with($event, 'Laravel\\Octane\\') || str_contains($event, '*')) {
+            continue;
+        }
+        $rewritten = [];
+        $changed = false;
+        foreach ($listeners as $listener) {
+            $callable = hamster_resolved_octane_listener($app, $listener, $prefix);
+            if ($callable === null) {
+                $rewritten[] = $listener;
+                continue;
+            }
+            $rewritten[] = $callable;
+            $changed = true;
+            $resolved++;
+        }
+        if (! $changed) {
+            continue;
+        }
+        $events->forget($event);
+        foreach ($rewritten as $listener) {
+            $events->listen($event, $listener);
+        }
+    }
+
+    return $resolved;
+}
+
+/**
+ * The callable Laravel's dispatcher would build for one Octane listener, or
+ * null when the listener must stay as registered.
+ */
+function hamster_resolved_octane_listener(Application $app, mixed $listener, string $prefix): ?array
+{
+    if (! is_string($listener) || ! str_starts_with($listener, $prefix)) {
+        return null;
+    }
+    [$class, $method] = str_contains($listener, '@')
+        ? explode('@', $listener, 2)
+        : [$listener, 'handle'];
+    if (! class_exists($class)) {
+        return null;
+    }
+    if (! method_exists($class, $method)) {
+        $method = '__invoke';
+        if (! method_exists($class, $method)) {
+            return null;
+        }
+    }
+    if (is_subclass_of($class, Illuminate\Contracts\Queue\ShouldQueue::class)
+        || is_subclass_of($class, Illuminate\Contracts\Events\ShouldHandleEventsAfterCommit::class)) {
+        return null;
+    }
+    if (! $app->isShared($class)) {
+        return null;
+    }
+    $instance = $app->make($class);
+    if (get_class($instance) !== $class
+        || $app->make($class) !== $instance
+        || (property_exists($instance, 'afterCommit') && ($instance->afterCommit ?? null))) {
+        return null;
+    }
+
+    return [$instance, $method];
+}

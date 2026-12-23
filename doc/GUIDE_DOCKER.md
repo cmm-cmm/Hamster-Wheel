@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel bằng Docker
 
-Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.0.1 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
+Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.1.0 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
 
 ---
 
@@ -26,18 +26,18 @@ Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Do
 ### Cách A: Kéo trực tiếp từ Docker Hub (Khuyến nghị)
 
 ```sh
-docker pull cmmcmm/hamster-wheel:1.0.1
+docker pull cmmcmm/hamster-wheel:1.1.0
 # Hoặc bản ổn định mới nhất:
 docker pull cmmcmm/hamster-wheel:latest
 ```
 
-(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.0.1`.)
+(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.1.0`.)
 
 ### Cách B: Nạp từ gói đóng gói offline
 
 ```sh
-sha256sum -c hamster-wheel-1.0.1-docker-linux-amd64.tar.gz.sha256
-docker load -i hamster-wheel-1.0.1-docker-linux-amd64.tar.gz
+sha256sum -c hamster-wheel-1.1.0-docker-linux-amd64.tar.gz.sha256
+docker load -i hamster-wheel-1.1.0-docker-linux-amd64.tar.gz
 docker images hamster-wheel
 ```
 
@@ -46,23 +46,23 @@ docker images hamster-wheel
 **Linux / macOS:**
 ```sh
 docker build -f packaging/docker/Dockerfile \
-  -t hamster-wheel:1.0.1 \
-  --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" \
+  -t hamster-wheel:1.1.0 \
+  --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" \
   .
 ```
 
 **Windows (PowerShell):**
 ```powershell
 docker build -f packaging/docker/Dockerfile `
-  -t hamster-wheel:1.0.1 `
-  --build-arg HAMSTER_BUILD_STAMP="$(git describe --always --dirty --abbrev=12)" `
+  -t hamster-wheel:1.1.0 `
+  --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" `
   .
 ```
 
 Kiểm tra nhãn OCI và cấu hình mặc định:
 ```sh
-docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.0.1
-docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --validate
+docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.1.0
+docker run --rm hamster-wheel:1.1.0 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 ---
@@ -74,7 +74,7 @@ docker run --rm hamster-wheel:1.0.1 --config /etc/hamster-wheel/hamster.toml --v
 docker run -d --init \
   --name hamster \
   -p 8080:8080 \
-  hamster-wheel:1.0.1
+  hamster-wheel:1.1.0
 
 curl -i http://127.0.0.1:8080/
 
@@ -144,7 +144,7 @@ X-Content-Type-Options = "nosniff"
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.1
+    image: hamster-wheel:1.1.0
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -179,7 +179,7 @@ Có 2 mô hình triển khai PHP chuẩn với Hamster Wheel trong Docker:
 Ưu điểm: không cần build PHP ZTS tùy biến, cập nhật bản vá PHP trực tiếp từ image chính thức `php:8.5-cli-bookworm`, dùng được `prefork = true` trên Linux.
 
 ```dockerfile
-FROM hamster-wheel:1.0.1 AS hamster
+FROM hamster-wheel:1.1.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 
@@ -215,6 +215,7 @@ listen = "127.0.0.1:9090"
 [[hosts]]
 name = "app.example.com"
 aliases = ["localhost", "127.0.0.1"]
+default = true                # nhận cả tên khác và địa chỉ IP; bỏ đi khi name đã là tên miền thật
 
 [[hosts.locations]]
 path = "/build"
@@ -229,7 +230,8 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "/usr/local/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"              # hai worker mỗi CPU, trong mức bộ nhớ cho phép; không ghi thì chỉ có 1
+memory_limit = "256M"         # cho mỗi worker; không ghi thì theo PHP (128M)
 prefork = true
 max_requests = 10000
 request_timeout = 30
@@ -239,6 +241,110 @@ startup_timeout = 30
 HAMSTER_LARAVEL_PATH = "/var/www/app"
 ```
 
+### Worker và bộ nhớ: đặt bao nhiêu, đặt ở đâu
+
+Mỗi worker xử lý **một request tại một thời điểm**. `memory_limit` là lượng bộ nhớ một request được dùng trước khi PHP dừng nó.
+
+**Nếu không đặt gì, container chạy 1 worker với 128 MB:**
+
+| | Giá trị | Từ đâu ra |
+| --- | --- | --- |
+| `workers` | 1 | Mặc định của Hamster Wheel |
+| `memory_limit` | 128M | Mặc định của PHP, vì image `php` chính thức không có `php.ini` |
+
+Mức đó đủ để chạy thử. Khi có khách thật, các request phải xếp hàng sau một worker duy nhất, và quá 8 request chờ thì khách nhận `503`.
+
+**Đặt bằng biến môi trường, không cần sửa `hamster.toml` hay build lại image:**
+
+```sh
+docker build -t my-app .
+docker run -d --init --name my-app -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app
+```
+
+Docker Compose:
+
+```yaml
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M
+```
+
+| Biến môi trường | Khóa trong `[hosts.locations.php]` | Nhận |
+| --- | --- | --- |
+| `HAMSTER_PHP_WORKERS` | `workers` | `1` tới `64`, hoặc `auto` |
+| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` tới `1024G`, hoặc `-1` nếu không giới hạn |
+
+- Thứ tự ưu tiên: **biến môi trường, rồi tới file, rồi tới mặc định.** Biến để trống coi như không đặt.
+- `auto` = hai worker cho mỗi CPU, nhưng không quá ba phần tư bộ nhớ chia cho `memory_limit`. Nó theo `--cpus` và `--memory` của container. Nếu không đặt hai giới hạn này, nó tính cả máy, kể cả phần bộ nhớ mà cơ sở dữ liệu trên cùng máy đang cần.
+- Viết `256M`, không viết `256MB`: máy chủ từ chối khởi động với giá trị sai và nói rõ lý do.
+- Đổi hai giá trị này cần chạy lại container, reload không đổi được.
+
+**Chọn theo cỡ máy:**
+
+| Container | `HAMSTER_PHP_MEMORY_LIMIT` | `auto` cho |
+| --- | --- | ---: |
+| 1 CPU, 512 MB | `128M` | 2 worker |
+| 1 CPU, 1 GB | `256M` | 2 worker |
+| 2 CPU, 2 GB | `256M` | 4 worker |
+| 2 CPU, 4 GB | `256M` | 4 worker, thử 8 nếu trang chủ yếu chờ cơ sở dữ liệu |
+| 4 CPU, 4 GB | `256M` | 8 worker |
+| 4 CPU, 8 GB | `512M` | 8 worker, thử 16 nếu trang chủ yếu chờ cơ sở dữ liệu |
+| 8 CPU, 16 GB | `512M` | 16 worker |
+
+Giữ **số worker × `memory_limit` thấp hơn bộ nhớ của container**. Khi hết bộ nhớ, kernel dừng worker ngay giữa request; máy chủ cảnh báo điều này lúc khởi động.
+
+**Kiểm tra giá trị đang chạy:**
+
+```sh
+# Số worker, bộ nhớ mỗi worker và nơi mỗi giá trị được đặt
+docker logs my-app 2>&1 | grep "worker pool"
+
+# Bộ nhớ đang dùng so với giới hạn của container
+docker stats --no-stream my-app
+
+# Xem trước mà không khởi động gì
+docker run --rm -e HAMSTER_PHP_WORKERS=auto my-app \
+  --config /etc/hamster-wheel/hamster.toml --validate | grep -E "php_sizing|warning"
+```
+
+Dòng log có dạng:
+
+```text
+PHP worker pool localhost/: 4 workers (HAMSTER_PHP_WORKERS=auto, from 2 CPUs and a 2048 MiB memory limit); memory_limit per worker 256M (from HAMSTER_PHP_MEMORY_LIMIT)
+```
+
+Đọc thêm: [`PHP_SIZING.md`](PHP_SIZING.md) (tiếng Anh).
+
+### Nạp code PHP mới
+
+Worker giữ nguyên code đã nạp lúc khởi động. Reload cấu hình (`SIGUSR1`) **không** nạp code PHP mới.
+
+- **Code nằm trong image** (Dockerfile ở trên): build lại image rồi chạy container mới.
+- **Code được mount từ host:** thay các worker, không request nào bị rớt:
+
+  ```sh
+  docker kill --signal=SIGUSR2 my-app
+  docker logs --tail 5 my-app
+  ```
+
+> **Bản 1.0.1 trở về trước** chưa nhận `SIGUSR2` và sẽ dừng hẳn khi nhận tín hiệu này: hãy khởi động lại container. Hai biến môi trường ở trên cũng chưa có ở các bản đó.
+
+Một worker chạy thử code mới trước. Nếu nó không khởi động được, các worker cũ vẫn phục vụ và log ghi lý do. Trong chốc lát code cũ và mới chạy song song, nên migration cơ sở dữ liệu phải hợp với cả hai.
+
 ### Mô hình B (Ứng dụng PHP cổ điển): Docker Compose với sidecar `php:8.5-fpm-bookworm`
 
 Hai container chia sẻ chung volume chứa mã nguồn `/var/www/site` và (tùy chọn) volume Unix socket `/run/php`:
@@ -246,7 +352,7 @@ Hai container chia sẻ chung volume chứa mã nguồn `/var/www/site` và (tù
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.0.1
+    image: hamster-wheel:1.1.0
     init: true
     ports:
       - "8080:8080"
@@ -297,12 +403,17 @@ docker exec hamster /usr/bin/hamster-wheel --config /etc/hamster-wheel/hamster.t
 # 2. Reload cấu hình (SIGUSR1) — không ngắt kết nối đang chạy
 docker kill --signal=SIGUSR1 hamster
 
-# 3. Reload riêng chứng chỉ TLS (SIGHUP) sau khi cập nhật cert mount
+# 3. Nạp code PHP mới được mount từ host (SIGUSR2) — thay lần lượt từng worker
+docker kill --signal=SIGUSR2 hamster
+
+# 4. Reload riêng chứng chỉ TLS (SIGHUP) sau khi cập nhật cert mount
 docker kill --signal=SIGHUP hamster
 
-# 4. Xem log JSON (stdout + stderr)
+# 5. Xem log JSON (stdout + stderr)
 docker logs -f --tail 100 hamster
 ```
+
+> Nếu reload không nhận thay đổi trong `hamster.toml`: một số trình soạn thảo lưu bằng cách thay hẳn file, còn container giữ bản cũ của file được mount riêng lẻ. Hãy khởi động lại container, hoặc mount cả thư mục chứa `hamster.toml`.
 
 ---
 
@@ -311,6 +422,13 @@ docker logs -f --tail 100 hamster
 | Triệu chứng | Nguyên nhân & cách xử lý |
 | --- | --- |
 | Không kết nối được qua `-p 8080:8080` | Kiểm tra `server.listen` trong `hamster.toml` đã là `0.0.0.0:8080` chưa (không dùng `127.0.0.1`). |
+| Trang PHP chậm khi có vài người cùng mở, hoặc `503 PHP Worker Queue Full` | Container chạy 1 worker vì chưa đặt gì. Xem `docker logs … \| grep "worker pool"`, rồi đặt `HAMSTER_PHP_WORKERS` (mục 5). |
+| `Allowed memory size of … bytes exhausted`, trang trả `502` hoặc `500` | Một request chạm `memory_limit`. Tăng `HAMSTER_PHP_MEMORY_LIMIT` (mục 5). |
+| Log có `out of memory`, worker bị `SIGKILL` | Container hết bộ nhớ. Giảm số worker hoặc `memory_limit`, hoặc tăng `--memory`. |
+| `404 Not Found`, nội dung `Unknown Host` | Mở bằng tên hoặc IP không có trong `name`/`aliases`. Thêm vào `aliases`, hoặc đặt `default = true` cho host đó. |
+| Sửa code PHP mà trang không đổi | Worker giữ code cũ. Gửi `SIGUSR2`, hoặc build lại image (mục 5). |
+| `php.prefork needs Linux and the pcntl extension` | Thêm `docker-php-ext-install pcntl` vào Dockerfile, hoặc bỏ `prefork = true`. |
+| Image `hamster-wheel` báo không tìm thấy `php` | Image này không có PHP. Dùng Dockerfile ở Mô hình A, hoặc PHP-FPM ở Mô hình B. |
 | `Permission denied` khi đọc cert hoặc ghi file log | Container chạy dưới `uid 10001`. Đổi group/quyền trên host cho `10001` (`chown -R 10001:10001 ./logs`) hoặc bỏ `path` trong `[server.log]`/`[server.access_log]` để ghi ra stdout/stderr. |
 | `docker stop` mất đúng 10 giây rồi bị `SIGKILL` | Dùng `--init` + `docker stop -t 30` (hoặc `stop_grace_period: 30s` trong Compose) để khớp thời gian drain request. |
 | `docker build` trên Windows báo lỗi `THIRD_PARTY_LICENSES.md` / `php-worker-files.txt` | Đảm bảo checkout từ nhánh có `.gitattributes` mới nhất (Dockerfile đã chuẩn hóa `tr -d '\r'` tự động). |

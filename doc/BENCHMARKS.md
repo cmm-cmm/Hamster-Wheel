@@ -5390,3 +5390,339 @@ rows: `benchmarks/results/review_1_0_fp_php85_*_20261221.jsonl` and
   the server does not run faster; the server's own share is what Hamster cuts.
   1.5x on these cells would need PHP to run the application faster, not a
   faster server.
+
+### 2026-12-22 — Where the Laravel and 1 MiB stream cells stop (Linux)
+
+Asked for: the two cells still under 1.5x FrankenPHP after 1.0 (Laravel and
+the 1 MiB stream), measured again, their causes, and what would move them.
+Release build of `dev` at `881a0d7`; FrankenPHP 1.14.1 with PHP 8.5.13 (ZTS)
+from the official image, as in the entry above; oha 1.17.0; same 4 vCPU VM.
+`benchmarks/frankenphp_linux.py laravel` four times (three runs per server
+alternated, medians), once per Hamster arm below, and `stream` once shared and
+once with `--pin`. Raw rows: `benchmarks/results/ceiling_*_20261222.jsonl`.
+
+| Cell | ZTS 8.5 | ZTS 8.5, respond before cleanup | NTS 8.5.13, respond before cleanup | NTS 8.5.13 |
+|---|---:|---:|---:|---:|
+| laravel /login W4 C1 | 1.15x | 1.31x | 1.13x | 1.19x |
+| laravel /login W4 C16 | 1.19x | 1.21x | 1.28x | 1.24x |
+| laravel welcome W4 C1 | 1.21x | 1.23x | 1.24x | 1.04x |
+| laravel welcome W4 C16 | 1.16x | 1.26x | 1.20x | 1.23x |
+
+NTS 8.5.13 is the official `php:8.5.13-cli` image, the same patch release as
+FrankenPHP's PHP; FrankenPHP itself can only run ZTS. FrankenPHP's own medians
+moved by up to 20% between the four runs (`/login` C1 791-898 RPS).
+
+| Cell | Shared CPUs | CPU µs H / F | Pinned | CPU µs H / F |
+|---|---:|---|---:|---|
+| stream 1 MiB in 64 KiB pieces W4 C16 | 1.25x (5,953 / 4,779) | 403 / 507 | 1.22x (4,059 / 3,337) | 487 / 517 |
+| stream sse 20 events W4 C16 | 1.86x | 122 / 210 | 2.24x | 116 / 211 |
+| stream sse 20 events W4 C64 | 1.89x | 110 / 188 | 2.29x | 118 / 216 |
+
+**Laravel: where a request's CPU goes.** Hamster at C16 (`/login`, NTS,
+respond before cleanup), CPU of the server process and of the four workers
+read from `/proc` separately, and the worker's own loop timed with `hrtime`
+in a copy of `laravel_worker.php`:
+
+| Part | µs per request |
+|---|---:|
+| Octane `Worker::handle` (sandbox, 40 `RequestReceived` listeners, kernel, terminate) | 825-870 |
+| of which writing the response frame (`respond`) | 43 |
+| adapter outside it: decode 10-12, build request 17-19, Hamster cleanup 10-12, commit 11-13, rest 6 | 55-60 |
+| server process (user 58-63, system 59-63) | 117-126 |
+| worker system time | 49-59 |
+
+FrankenPHP, its Octane stub timed the same way around `$worker->handle`:
+969-1,256 µs a request inside `handle` (which includes its `Response::send`),
+and 1,292-1,404 µs of CPU for the whole process. The same Octane code runs
+15-25% longer on FrankenPHP's ZTS embed than on Hamster's CLI worker.
+
+- FACT: in one PHP process with no server (`benchmarks/laravel_profile/phases.php`)
+  the same `/login` is 625 µs: listeners through the event dispatcher 152 µs
+  (the same 40 listeners called directly: 95 µs), kernel 357, terminate 99.
+- FACT: pinning each worker to its own vCPU changed neither RPS nor CPU
+  (two alternated runs each, C1 and C16).
+- FACT: the server makes about seven system calls per request (two `writev`,
+  1.5 `epoll_wait`, one `recvfrom`, 1.4 `read`, 0.7 `futex`, 0.4 `write`).
+  The hello W4 C32 cell spends about 53 µs a request in total, PHP included.
+- INFERENCE: the server's 120 µs here is mostly waking up: each Laravel
+  request leaves the server idle for a millisecond between the client's
+  request and the worker's answer, where the hello cells keep it busy.
+- INFERENCE: with FrankenPHP at about 1,330 µs a request, 1.5x needs Hamster
+  at about 890 µs, while Octane's `handle` alone is 825-870 µs in Hamster's
+  workers. Even a server and adapter that cost nothing would give about
+  1.55x by CPU; a realistic server (70-90 µs) and adapter (35-40 µs) give
+  about 1.35-1.4x. Reaching 1.5x needs less PHP work per request than
+  Octane does, not a faster server.
+
+**1 MiB stream: the host's ceiling.** Same build, four workers on PHP 8.3.6
+with FFI, C16, server and workers measured separately, two alternated runs:
+
+| Cell | RPS | server user / system µs | workers user / system µs |
+|---|---:|---|---|
+| stream 1 MiB in 64 KiB pieces (PHP) | 5,610 / 5,687 | 62 / 235, 58 / 245 | 132 / 20, 123 / 23 |
+| the same 1 MiB as a static file (`sendfile`, no PHP) | 5,866 / 6,017 | 43 / 352, 33 / 347 | — |
+
+- FACT: Hamster's PHP stream reaches 94-96% of Hamster's own static file
+  path; the static file against FrankenPHP's PHP stream of the same run is
+  1.23-1.26x.
+- FACT: on loopback the sender's system time includes the receiving side's
+  TCP work, so most of the server's 235-352 µs is the kernel delivering the
+  megabyte to oha, in either server.
+- INFERENCE: with oha taking about 260 µs of the four vCPUs per response,
+  1.5x FrankenPHP (about 7,200 RPS) would need the server and PHP together
+  at about 300 µs a request, below what the kernel's own `sendfile` costs on
+  this host. No change inside Hamster reaches it here; the rest of the gap
+  in the PHP path is the workers' 123-132 µs, worth about 5% at most. The cell
+  would separate the servers more over a real network, where the receiving
+  side's work is not charged to the server.
+
+## Lessons from mature servers: LTO and resolved Octane listeners (Linux, 2026-12-22)
+
+Asked for: more performance, learning from mature servers. Research notes:
+`doc/research/MATURE_SERVERS_20261222.md`. Two changes on branch
+`claude/perf-mature-servers`: a release profile with thin LTO and one codegen
+unit, and Octane's own listeners resolved once at boot in
+`laravel_worker.php`. Before: `dev` at `a14b925`, default profile. After: the
+branch at `998fa78`. FrankenPHP 1.14.1 with PHP 8.5.13 (ZTS) from the official
+image; Hamster's worker cells on PHP 8.3.6, its Laravel pool on the official
+`php:8.5.13-cli` (NTS); classic cells on PHP-FPM 8.3 over a Unix socket; oha
+1.17.0; 4 vCPU VM, 15 GiB, shared CPUs. `benchmarks/frankenphp_linux.py --fpm
+static worker stream classic compress` and `... --laravel laravel`, three runs
+per server alternated, medians; the whole before suite, then the whole after
+suite. Raw rows: `benchmarks/results/mature_{before,after}_{main,laravel}_20261222.jsonl`.
+
+| Cell | Before RPS H / F | Ratio | After RPS H / F | Ratio | Hamster CPU µs before → after |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1 | 24,303 / 10,959 | 2.22x | 25,352 / 11,160 | 2.27x | 23 → 21 |
+| static 22 B C32 | 136,584 / 58,141 | 2.35x | 138,734 / 59,934 | 2.31x | 14 → 13 |
+| worker hello W1 C1 | 12,752 / 6,726 | 1.90x | 12,739 / 6,633 | 1.92x | 62 → 61 |
+| worker json W1 C1 | 12,270 / 6,658 | 1.84x | 13,130 / 6,773 | 1.94x | 65 → 60 |
+| worker echo 12 B W1 C1 | 10,209 / 6,016 | 1.70x | 10,844 / 6,238 | 1.74x | 96 → 90 |
+| worker hello W4 C4 | 33,632 / 18,879 | 1.78x | 35,046 / 19,388 | 1.81x | 59 → 56 |
+| worker hello W4 C32 | 49,197 / 23,216 | 2.12x | 52,955 / 23,713 | 2.23x | 54 → 47 |
+| stream sse 20 events W4 C16 | 22,256 / 10,323 | 2.16x | 24,273 / 10,927 | 2.22x | 114 → 112 |
+| stream sse 20 events W4 C64 | 22,573 / 11,848 | 1.91x | 23,625 / 10,813 | 2.18x | 117 → 113 |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 6,684 / 5,223 | 1.28x | 6,819 / 5,110 | 1.33x | 387 → 380 |
+| classic hello 4 C1 | 10,787 / 6,203 | 1.74x | 10,875 / 6,216 | 1.75x | 78 → 76 |
+| classic json 4 C16 | 36,158 / 19,764 | 1.83x | 36,887 / 20,866 | 1.77x | 69 → 67 |
+| compress html 32 KiB zstd C1 | 21,917 / 1,531 | 14.32x | 24,276 / 1,612 | 15.06x | 27 → 24 |
+| compress html 32 KiB zstd C32 | 112,980 / 9,008 | 12.54x | 117,314 / 9,641 | 12.17x | 18 → 17 |
+| laravel /login W4 C1 | 877 / 765 | 1.15x | 988 / 828 | 1.19x | 1,207 → 1,080 |
+| laravel /login W4 C16 | 3,252 / 2,606 | 1.25x | 3,588 / 2,797 | 1.28x | 1,135 → 1,022 |
+| laravel welcome W4 C1 | 710 / 618 | 1.15x | 815 / 676 | 1.21x | 1,480 → 1,275 |
+| laravel welcome W4 C16 | 2,554 / 2,039 | 1.25x | 2,976 / 2,203 | 1.35x | 1,420 → 1,226 |
+
+- FACT: Hamster's CPU per request (server and workers) is 2-13% lower on every
+  non-Laravel cell and 10-14% lower on the Laravel cells.
+- FACT, noise: FrankenPHP, unchanged between the suites, moved by up to 8%
+  (`/login` C1 765 then 828 RPS); ratios move by that much on their own, the
+  CPU per request is the steadier measure.
+- FACT: in one PHP process (`/login`, 10,000 requests, three alternated runs on
+  one CPU) dispatching `RequestReceived` took 139-141 µs through Laravel's
+  dispatcher and 95-97 µs with Octane's listeners resolved.
+- FACT: still under 1.5x FrankenPHP: the four Laravel cells (1.19-1.35x) and
+  the 1 MiB stream (1.33x).
+- Profile A/B, five alternated runs per cell with `linux_http.py` (rows
+  `mature_lto_ab_20261222.jsonl`): thin LTO with one codegen unit against the
+  default profile lowered server CPU per request by 3-14% on the PHP cells
+  (hello W4 C32 37.0 → 31.8 µs) and was within noise on the static cells.
+  mimalloc on top (`mature_mimalloc_ab_20261222.jsonl`) gave -4% to +7% RPS and
+  doubled the server's RSS (8 → 18 MiB); not adopted.
+
+### 2026-12-22 — RoadRunner again, and one runtime thread against two (Linux)
+
+Asked for: RoadRunner measured again after the LTO and Octane listener
+changes, and a test of whether a thread-per-core runtime (as Actix, or
+Pingora without work stealing) is worth building. Build: release of `dev` at
+`348f35e` (PR #99). RoadRunner 3.5.0, the official release archive, workers on
+PHP 8.3.6 with `ext-protobuf` 5.37.1 built from the `v37.1` tag; FrankenPHP
+1.14.1 with PHP 8.5.13 (ZTS); oha 1.17.0; same 4 vCPU VM.
+`benchmarks/frankenphp_linux.py --roadrunner … static worker compress`, once
+with shared CPUs and once with `--pin`, three runs per server alternated,
+medians. Raw rows: `benchmarks/results/mature_rr_{shared,pinned}_20261222.jsonl`.
+
+| Cell | H/F shared | H/F pinned | H/R shared | H/R pinned | CPU µs H / F / R, shared |
+|---|---:|---:|---:|---:|---:|
+| static 22 B C1 | 2.26x | 2.13x | 1.75x | 1.62x | 21 / 107 / 82 |
+| static 22 B C32 | 2.04x | 4.08x | 1.32x | 2.63x | 14 / 53 / 29 |
+| worker hello W1 C1 | 2.07x | 2.13x | 1.89x | 2.00x | 64 / 208 / 196 |
+| worker json W1 C1 | 1.96x | 2.10x | 2.00x | 1.92x | 58 / 184 / 190 |
+| worker echo 12 B W1 C1 | 1.75x | 1.89x | 1.82x | 2.00x | 84 / 161 / 194 |
+| worker hello W4 C4 | 1.76x | 2.39x | 1.87x | 1.86x | 54 / 119 / 125 |
+| worker hello W4 C32 | 2.16x | 2.81x | 1.98x | 1.96x | 46 / 102 / 98 |
+| compress html 32 KiB zstd C1 | 14.27x | 13.02x | 9.27x | 8.51x | 23 / 623 / 442 |
+| compress html 32 KiB zstd C32 | 12.02x | 19.61x | 8.34x | 13.74x | 16 / 379 / 257 |
+
+- FACT: against RoadRunner one cell is under 1.5x: static 22 B C32 with shared
+  CPUs, 1.32x (110,590 / 83,528 RPS; 1.20x on 2026-12-21). Hamster spent 14
+  µs of CPU a request there, RoadRunner 29; pinned the same cell is 2.63x.
+  Every other cell against either server is 1.62x or more.
+- FACT, `perf` and `strace -c -f` on that cell (C32, 20,000 requests): three
+  system calls a request (`recvfrom`, `statx`, `writev`); the largest user-space
+  items are `malloc`/`free` (about 5%), `memmove` (4%) and the timers of the
+  header read and write progress deadlines (about 3%); the rest is the kernel.
+- INFERENCE: with the client on the same four vCPUs, the shared-CPU static
+  cells are bound by the client; the CPU per request (2.1x less than
+  RoadRunner) is the server's own margin.
+
+**One runtime thread against two.** `server.threads` 1 against the default
+(2 on this host with four PHP workers), same build, three alternated runs of a
+fixed duration, CPU of the whole process tree per request:
+
+| Cell | 1 thread RPS | 2 threads RPS | 1 thread CPU µs | 2 threads CPU µs |
+|---|---:|---:|---:|---:|
+| worker hello W4 C32 | 36,876 | 56,610 | 44.4 | 46.3 |
+| laravel /login W4 C16 (PHP 8.5.13) | 3,548 | 3,551 | 1,007 | 1,043 |
+| laravel /login W4 C1 (PHP 8.5.13) | 975 | 951 | 1,088 | 1,116 |
+
+- FACT: one thread saves 3-4% of CPU per request, which bounds what avoiding
+  wake-ups between runtime threads can give; it cannot serve the hello cell
+  at C32 (35% fewer requests per second).
+- INFERENCE: a thread-per-core runtime would save at most about that 3-4%,
+  under the 10% this change would need to be worth its load-balancing risk.
+  Not built.
+
+### 2026-12-22 — New methods tried for the cells under 1.5x (Linux)
+
+Asked for: since the mature servers offered nothing more, try methods of our
+own on the cells still under 1.5x (Laravel and the 1 MiB stream against
+FrankenPHP, static 22 B C32 with shared CPUs against RoadRunner). Release of
+`dev` at `f22170c`, same 4 vCPU VM, Laravel pool on PHP 8.5.13 NTS. A/B runs
+alternate the arms with a fresh server each run, fixed duration, CPU of the
+whole process tree per request; medians.
+
+**One report less per Laravel request.** With `respond_before_cleanup` a
+worker writes its response, cleans up, then writes CLEANUP_DONE in a write of
+its own. A prototype held CLEANUP_DONE back whenever the next request was
+already waiting on the input, and sent it in the same write as the next
+response, so the server would be woken once per request instead of twice.
+
+| `/login` W4 C16, five runs each | RPS | CPU µs per request |
+|---|---:|---:|
+| CLEANUP_DONE written at once (current) | 3,617 | 1,016 |
+| held back and sent with the next response | 3,598 | 1,024 |
+
+- FACT: `strace -c` on one worker confirmed one `write` per request instead of
+  two (2,744 writes for 2,713 requests), with one extra `pselect6`.
+- FACT: no change in RPS or CPU beyond noise. Not kept.
+
+**Where the server's Laravel time goes.** `strace -c -f` on the server, 8,000
+`/login` requests at C16: per request 2 `writev`, 1.6 `epoll_wait`, 1.45
+`read`, 1 `recvfrom`, 0.8 `futex`, 0.4 `write`. `perf`: 17% of the server's
+samples in `finish_task_switch` and 15% in `_raw_spin_unlock_irqrestore`
+(waking another task), 56% of samples in the kernel overall.
+
+- INFERENCE: with one runtime thread instead of two the server saves about
+  36 µs of a Laravel request (entry above: 1,043 → 1,007 µs), so wake-ups
+  between runtime threads are about a third of the server's share; the rest
+  is the system calls above. One thread costs the hello C32 cell 35% of its
+  requests, so it cannot be the default.
+
+**The 1 MiB stream.** `strace -c -f`, 2,000 responses at C16: about 3 `writev`
+and 1 `read` of the stream ring per 1 MiB response, so the pieces are already
+written in about 350 KiB batches; nothing is left to batch.
+
+- INFERENCE, not measured: `MSG_ZEROCOPY` or `splice` from the ring would not
+  help on loopback, where the kernel copies the data into the receiving socket
+  anyway; `splice` measured +2.5% on 2026-12-20 and was dropped.
+
+**Laravel garbage collection.** In one process, 4,000 `/login` requests after
+300 to warm up: no automatic GC run (`gc_status()`), so collecting garbage
+outside the request is no lever.
+
+- FACT: Octane's most expensive `RequestReceived` listeners, called directly,
+  are FlushLocaleState 25 µs, FlushLogContext 16, FlushMonologState 11 and
+  FlushSessionState 11 µs. They are the isolation between requests; skipping
+  any of them could leak one request's state into the next. Not touched.
+- INFERENCE: nothing measured here moves the three cells to 1.5x on this host.
+  Hamster's own share of a Laravel request is about 200 µs of 1,020
+  (server about 105, worker system time about 50, adapter about 50); even all
+  of it gone would give about 1.6x by CPU, and what was tried moved none of it.
+
+## Windows static: small files kept, checked by one path query (GitHub Windows runner, 2026-12-22)
+
+Small static files are now kept on Windows as on Linux (`SmallFileCache`,
+doc/STATIC_CONTAINMENT.md, "Kept small files"): a hit costs one
+`NtQueryFullAttributesFile` of the path on the connection's thread instead of
+the open, `GetFinalPathNameByHandleW`, metadata query, read, cleanup and close
+on the blocking pool (8 file-system requests and 24 filter callbacks per GET
+in the 2026-12-15 ETW profile above).
+
+- Host: GitHub `windows-latest` runner, AMD EPYC 9V74, 4 logical processors,
+  shared with the load client; not Min's machine, whose earlier ceiling was
+  about 16k RPS. Only the A/B ratio within one job is meaningful.
+- Workflow `.github/workflows/bench-windows.yml`: release builds of `dev`
+  (234e3f5, base) and the change (head) on the same runner, then
+  `benchmarks/static_http.ps1 -Runs 1` (22 B `/` = `public/index.html`,
+  built-in configuration, `static_io = auto`, 2,000 warm-up requests;
+  40,000 requests at C1, 100,000 at C8 and C32), base and head interleaved,
+  five rounds. Medians of five; CPU is the server process only.
+- Noise check: the same workflow with `dev` against `dev` (278fe71) gave
+  ratios of 1.00 for requests per second at C1, C8 and C32 and 1.00-1.03 for
+  CPU per request.
+
+| Cell | dev RPS | Kept RPS | Ratio | dev CPU µs/req | Kept CPU µs/req | dev p99 ms | Kept p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| C1 | 4,423 | 10,056 | 2.27x | 198.4 | 55.5 | 0.277 | 0.129 |
+| C8 | 8,011 | 43,741 | 5.46x | 298.0 | 50.6 | 1.430 | 0.360 |
+| C32 | 9,082 | 46,664 | 5.14x | 309.5 | 49.7 | 5.444 | 1.452 |
+
+- FACT: every round of every cell moved the same way (head C32 44,171-47,159
+  RPS against base 8,796-9,181).
+- INFERENCE: on this runner the file-system path was over 80% of the server's
+  CPU per small GET; with it gone the remaining cost is HTTP and the socket,
+  as on Linux. A first GET of each file, a file changed in the last second, a
+  conditional or ranged GET, a file over 64 KiB, a location with
+  precompressed sidecars and an explicit `static_io = "blocking_pool"` still
+  take the old path and its old cost.
+
+## Note: Laravel memory against FrankenPHP (2026-12-22 rows)
+
+Checked against the raw rows of "Lessons from mature servers" above
+(`benchmarks/results/mature_after_laravel_20261222.jsonl`): in every Laravel
+cell Hamster's process tree takes more PSS than FrankenPHP's, so the smaller
+memory of the hello and static cells does not carry over to Laravel.
+
+| Cell | Hamster PSS MiB | FrankenPHP PSS MiB |
+|---|---:|---:|
+| /login W4 C1 | 163.8 | 135.1 |
+| /login W4 C16 | 172.3 | 143.2 |
+| welcome W4 C1 | 173.0 | 153.8 |
+| welcome W4 C16 | 188.8 | 178.8 |
+
+Hamster runs four separate PHP processes, each with its own Laravel
+application, where FrankenPHP's four threads share one process.
+
+## Windows PHP worker: overlapped named pipes for the worker's stdio (GitHub Windows runner, 2026-12-23)
+
+A worker's stdin, stdout and stderr on Windows became overlapped named pipes
+on the server's side (doc/PHP_WORKER.md, "Windows worker stdio: overlapped
+named pipes"), in place of Tokio's blocking adapter over anonymous pipes.
+
+- Host: GitHub `windows-latest`, AMD EPYC 9V74, 4 logical processors, shared
+  with the load client. Official PHP 8.5 NTS x64 from windows.php.net,
+  `fixtures/php-worker/worker.php`, 4 workers, `/hello`.
+- `benchmarks/support/windows_php_ab.ps1` in `.github/workflows/bench-windows.yml`:
+  release builds of `dev` (49631d0, base) and the change (head), oha 1.17.0 for
+  20 s per cell after 2,000 warm-up requests, base and head interleaved,
+  three rounds; medians. Server CPU is the Hamster process alone, PHP CPU the
+  four workers together; threads are the median of one sample a second.
+- What first showed it: `benchmarks/support/windows_threads.ps1` on `dev`, one
+  load at a time for 30 s: idle 15 threads; static 22 B at C16 about 11;
+  static 200 KB at C16 about 83; PHP `/hello` at C8 about 305; at C32 516,
+  Tokio's 512 blocking threads plus the runtime's.
+
+| Cell | dev RPS | Pipes RPS | Ratio | dev server µs/req | Pipes server µs/req | dev p99 ms | Pipes p99 ms | dev threads | Pipes threads |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| W4 C1 | 4,423 | 8,157 | 1.84x | 222.7 | 57.5 | 0.304 | 0.189 | 15 | 7 |
+| W4 C8 | 14,149 | 25,016 | 1.77x | 194.5 | 61.3 | 3.013 | 0.544 | 407 | 7 |
+| W4 C32 | 14,082 | 25,034 | 1.78x | 197.5 | 61.2 | 7.627 | 1.668 | 519 | 7 |
+
+- PHP's own CPU per request did not move (24-28 µs either way).
+- The static cells in the same job, five interleaved rounds: 1.00x, 1.01x
+  and 1.02x requests per second, 0.96-1.01x CPU per request.
+- The ignored PHP worker suite on the head build on that runner: 79 passed,
+  0 failed.
+- INFERENCE: on Windows most of Hamster's CPU per PHP request was the
+  blocking adapter's thread hand-offs, not the protocol; the worker path now
+  costs about what the static path does.

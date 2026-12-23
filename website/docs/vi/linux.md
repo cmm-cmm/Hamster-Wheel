@@ -35,6 +35,7 @@ Sửa `/etc/hamster-wheel/hamster.toml` trước khi khởi động service: đ�
 | --- | --- |
 | Khởi động, dừng, khởi động lại | `sudo systemctl start hamster-wheel` (hoặc `stop`, `restart`) |
 | Áp dụng cấu hình đã sửa | `sudo systemctl reload hamster-wheel` |
+| Nạp code PHP mới | `sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel` |
 | Nạp chứng chỉ đã gia hạn | `sudo systemctl kill -s HUP --kill-whom=main hamster-wheel` |
 | Xem thông báo | `journalctl -u hamster-wheel -f` |
 

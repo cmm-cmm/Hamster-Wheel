@@ -20,7 +20,7 @@ Mọi thứ nằm trong một file, thường là `hamster.toml`, theo định d
 
 Tên miền trên thanh địa chỉ phải trùng với một `name` hoặc `alias`. Không phân biệt chữ hoa chữ thường, và không xét số cổng. Request tới tên khác sẽ nhận `404 Not Found`.
 
-Không có ký tự đại diện: hãy ghi rõ từng tên miền phụ. Muốn thử bằng địa chỉ IP, thêm địa chỉ đó vào `aliases`.
+Không có ký tự đại diện: hãy ghi rõ từng tên miền phụ. Muốn thử bằng địa chỉ IP, thêm địa chỉ đó vào `aliases`, hoặc cho một host trả lời mọi tên còn lại bằng `default = true` dưới `[[hosts]]` của nó.
 
 ## Location nào trả lời {#locations}
 

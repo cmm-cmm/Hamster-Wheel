@@ -16,6 +16,8 @@ listen = "0.0.0.0:9090"
 [[hosts]]
 name = "localhost"
 aliases = ["127.0.0.1"]
+# Also answer by any other name or address, such as the Docker host's IP.
+default = true
 
 [[hosts.locations]]
 path = "/"

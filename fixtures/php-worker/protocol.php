@@ -943,6 +943,39 @@ function hamster_send_ready($stdout): void
     );
 }
 
+/**
+ * Has a fatal error that ends this worker say so on standard error, which the
+ * server logs. Call it before the application loads.
+ *
+ * Frameworks turn `display_errors` off and log a fatal error to a place of
+ * their own, or lose it when that place is not writable, so running out of
+ * `memory_limit` reached the server's log only as a closed pipe. Where PHP
+ * still writes its errors to standard error itself, nothing is added.
+ */
+function hamster_report_fatal_errors(): void
+{
+    // Freed first: after memory_limit is hit there may be none left to report it.
+    $reserve = str_repeat("\0", 64 * 1024);
+    register_shutdown_function(static function () use (&$reserve): void {
+        $reserve = null;
+        $error = error_get_last();
+        $fatal = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR;
+        if ($error === null || ($error['type'] & $fatal) === 0) {
+            return;
+        }
+        $message = str_replace(["\r", "\n"], ' ', substr($error['message'], 0, 2000));
+        $outOfMemory = str_starts_with($message, 'Allowed memory size');
+        if (ini_get('display_errors') !== 'stderr') {
+            fwrite(STDERR, "PHP fatal error: {$message} in {$error['file']}:{$error['line']}\n");
+        }
+        if ($outOfMemory) {
+            fwrite(STDERR, 'this request needed more than memory_limit (' . ini_get('memory_limit')
+                . '); raise HAMSTER_PHP_MEMORY_LIMIT, or memory_limit under [hosts.locations.php],'
+                . " if that is expected (doc/PHP_SIZING.md)\n");
+        }
+    });
+}
+
 /** Whether the server asked this process to boot once and fork its workers. */
 function hamster_prefork(): bool
 {
@@ -992,7 +1025,12 @@ function hamster_ready(&$stdin, &$stdout, ?callable $afterFork = null): void
 function hamster_serve_forks($stdin, $stdout): string
 {
     if (PHP_OS_FAMILY !== 'Linux' || ! function_exists('pcntl_fork')) {
-        throw new RuntimeException('php.prefork needs Linux and the pcntl extension');
+        // Written here, not thrown: a framework's exception handler may keep
+        // an exception to itself, and the server would see only a closed pipe.
+        fwrite(STDERR, 'php.prefork needs Linux and the pcntl extension, which this PHP (' . PHP_BINARY
+            . ') does not have; in an official PHP image add it with "docker-php-ext-install pcntl",'
+            . " or leave prefork off\n");
+        exit(2);
     }
     // The kernel reaps exited workers, so none stays a zombie while the
     // parent waits for the next FORK. The server watches each worker on its

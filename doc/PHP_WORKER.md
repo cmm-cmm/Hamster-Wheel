@@ -784,9 +784,10 @@ A forked worker is ready 5-9 ms after `FORK`, instead of after a full boot.
 
 What changes for the application:
 
-- Code changes need a reload or restart. A replacement worker is forked from
-  the parent's boot, so it runs the code that was loaded when the parent
-  started.
+- Code changes need `reload-workers` (SIGUSR2) or a restart. A replacement
+  worker is forked from the parent's boot, so it runs the code that was loaded
+  when the parent started; `reload-workers` starts a new parent. A configuration
+  reload (SIGUSR1) keeps both.
 - Connections opened during boot are shared with every child. The bundled
   adapters drop them in the child: `laravel_worker.php` purges resolved
   database and Redis connections, `symfony_worker.php` closes initialized
@@ -1082,6 +1083,37 @@ behavior is the primary cause. Before any production edit, separately review a
 minimal `pipe.blocking` fixture change for shutdown/timeout implications and
 rerun every 0.1.0 failure and HTTP integration test plus the same benchmark.
 Do not begin a worker pool to hide this latency.
+
+## Windows worker stdio: overlapped named pipes (2026-12-23)
+
+The investigation above found that Tokio drives a child's stdio on Windows
+through its blocking-I/O adapter. It was measurable then and harmless at one
+request at a time; at several thousand requests a second it is not. Every
+read and write of a worker's stdin and stdout became a blocking-pool job, and
+a read waiting for the next response held a pool thread throughout. With four
+workers on a GitHub Windows runner the server sat at Tokio's limit of 512
+blocking threads from C8 up, spent about 200 µs of CPU per `/hello`, and a
+static file waiting for the same pool timed out in the soak (doc/SOAK.md,
+2026-12-22).
+
+A spawned worker's stdin, stdout and stderr are now overlapped named pipes
+(`windows_pipes` in `src/php_worker.rs`). For each one the server creates a
+single-instance pipe that refuses remote clients, opens its client end
+itself, checks with `GetNamedPipeClientProcessId` that the one client is its
+own process, and passes that synchronous client handle to `php.exe` as the
+stream. Its own end is a Tokio `NamedPipeServer` on the completion port, like
+a socket, so no read or write takes a thread. PHP sees the same thing as
+before: a pipe (`FILE_TYPE_PIPE`) that its blocking stdin context reads
+without polling; the worker, protocol and fixtures are unchanged. The end of
+a worker still reads as EOF: the child's handles close with it, and a read of
+a broken pipe returns 0. Linux and other targets keep their pipes and
+sockets.
+
+Measured on the same runner, 4 workers, `/hello`, three interleaved rounds:
+server CPU per request 194-223 µs fell to 58-61 µs, requests per second rose
+1.77-1.84x, p99 at C32 fell from 7.6 to 1.7 ms, and the server ran on 7
+threads instead of up to 519 (doc/BENCHMARKS.md, 2026-12-23). The ignored PHP
+worker suite runs on Windows in CI (`PHP Worker Tests (windows-latest)`).
 
 ## 0.1.2 Platform Verification Status
 

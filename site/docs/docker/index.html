@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Run with Docker | Hamster Wheel</title>
-<meta name="description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.">
+<meta name="description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.">
 <link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/docker/">
 <link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/docker/">
 <link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/docker/">
@@ -16,9 +16,9 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Hamster Wheel">
 <meta property="og:title" content="Run with Docker | Hamster Wheel">
-<meta property="og:description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.">
+<meta property="og:description" content="Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/docker/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Run with Docker">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -46,10 +46,10 @@
   {
    "@type": "TechArticle",
    "headline": "Run with Docker",
-   "description": "Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.",
+   "description": "Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.",
    "url": "https://hamsterwheel.konexforge.com/docs/docker/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,19 +111,19 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Docker</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
 <h1>Run with Docker</h1>
-<p class="lead">Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.</p>
+<p class="lead">Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.</p>
 <p>The image is <code>cmmcmm/hamster-wheel</code> on <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>, with a copy at <code>ghcr.io/cmm-cmm/hamster-wheel</code>. It is for <code>linux/amd64</code> and runs as a normal user (uid 10001), not root.</p>
 <h2 id="run">First run<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.0.1
@@ -229,12 +229,45 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
 <p>Use the <code>hamster.toml</code> from <a href="/docs/laravel-symfony/#laravel">Laravel and Symfony</a>, with <code>executable = "/usr/local/bin/php"</code>. Copy the program and the <code>php-worker</code> folder from the same image version.</p>
+<h2 id="workers">Workers and memory<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>One worker handles one request at a time, and <code>memory_limit</code> is what one request may use before PHP stops it. When nothing sets them, you get <strong>1 worker with 128 MB</strong>: 1 is the server's default, and 128 MB is PHP's own, because the official PHP image has no <code>php.ini</code>. That is fine for a first try and too little for real visitors.</p>
+<p>Set both when you start the container:</p>
+<div class="cmd"><pre tabindex="0">docker build -t my-app .
+docker run -d --init --name my-app \
+  -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app</pre></div>
+<p>Or in Compose:</p>
+<div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M</pre></div>
+<p>More in <a href="/docs/php-workers/">PHP workers and memory</a>: which values fit your container, how to check what is running, and what <code>502</code> and <code>503</code> mean. It also says how to do this with version 1.0.1, which does not know the two variables yet.</p>
+<h2 id="deploy">New code<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Workers keep the code they loaded.</p>
+<ul><li><strong>Code inside the image:</strong> build the image again and start a new container.</li><li><strong>Code mounted from the host:</strong> replace the workers. No request is dropped, and if the new code does not start, the old workers stay and the log says why.</li></ul>
+<div class="cmd"><pre tabindex="0">docker kill -s USR2 my-app</pre></div>
+<div class="note"><p><strong>Not with version 1.0.1 or earlier:</strong> there this signal stops the server. Restart the container instead.</p></div>
 <h2 id="operate">Logs, reload and stop<a class="anchor" href="#operate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker logs -f hamster-wheel
 
 <span class="c"># Check the edited configuration, then apply it</span>
 docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
 docker kill -s USR1 hamster-wheel
+
+<span class="c"># Load new PHP code that is mounted from the host</span>
+docker kill -s USR2 hamster-wheel
 
 <span class="c"># Load renewed certificates</span>
 docker kill -s HUP hamster-wheel
@@ -245,7 +278,7 @@ docker stop -t 30 hamster-wheel</pre></div>
 <div class="pager"><a class="prev" href="/docs/linux/"><small>Previous</small>Linux</a><a class="next" href="/docs/configuration/"><small>Next</small>Configuration</a></div>
 <p class="doc-meta">For Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/docker.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
-<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#run">First run</a></li><li><a href="#site">Your own site</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">Classic PHP with PHP-FPM</a></li><li><a href="#laravel">Laravel in one image</a></li><li><a href="#operate">Logs, reload and stop</a></li></ul></nav></aside>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#run">First run</a></li><li><a href="#site">Your own site</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">Classic PHP with PHP-FPM</a></li><li><a href="#laravel">Laravel in one image</a></li><li><a href="#workers">Workers and memory</a></li><li><a href="#deploy">New code</a></li><li><a href="#operate">Logs, reload and stop</a></li></ul></nav></aside>
 </div>
 <footer class="foot">
   <div class="wrap">
@@ -254,7 +287,7 @@ docker stop -t 30 hamster-wheel</pre></div>
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

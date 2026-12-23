@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+PHP workers and memory that can be set from the environment and say what they run with, new PHP code without a restart, and a faster server on Windows. Existing configurations keep working unchanged; the default stays one worker.
+
+### Added
+- **Workers and memory from the environment**: `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` set `workers` and PHP's `memory_limit` for every PHP location (`docker run -e`), and win over the file. `workers = "auto"` gives two workers per CPU as far as memory allows, following a container's CPU and memory limits. New key `php.memory_limit`. Without any of them nothing changes: 1 worker, and PHP's own `memory_limit`, which is 128M in the official PHP images (doc/PHP_SIZING.md).
+- **The server says what each PHP pool runs with**: a line at start names the worker count, the memory limit and where both came from, and it warns when `workers` was never set or when workers times `memory_limit` is more than the container or machine has. `--validate` prints the same as `php_sizing=` and `warning=` lines.
+- **Load new PHP code without a restart**: SIGUSR2, or `--control reload-workers` on Windows, boots one worker on the new code and then replaces the others one at a time, prefork parent included. Laravel under load: no request lost of 5,735 (spawned) and 6,986 (`prefork`). Code that does not boot leaves the old workers serving. Do not send SIGUSR2 to 1.0.1 or earlier: it ends the server there.
+- **`default = true` on one `[[hosts]]`**: that host also answers names no host has, such as the server's IP address, instead of `404 Unknown Host`. Off unless set; the example configurations in the packages and the image set it (doc/ROUTING.md).
+- **Website page "PHP workers and memory"** (English and Vietnamese): the defaults, how to set both values in Docker and without it, a table by server size, how to check what runs, and what 502 and 503 mean.
+
+### Fixed
+- **A dead prefork parent could block every replacement**: when the parent of a `prefork` pool ended while more than one of its workers lived, starting the next parent waited for the old one's stderr, which those workers keep open. Worker replacement stopped until they were gone.
+- **503 while the only worker was being recycled**: with `workers = 1`, requests that arrived while the worker was replaced for `max_requests`, `max_worker_age`, `max_worker_memory` or `max_idle_time` were refused. They now wait in the queue.
+- **PHP failures that said only "early eof"**: the log now has the worker's exit status, PHP's message when a request needs more than `memory_limit` and how to raise it, a note when the kernel killed the worker for lack of memory, and which extension is missing when `prefork` lacks `pcntl`. A full queue and the first request for an unknown host are logged too.
+- **Guides said a configuration reload loads new PHP code**: it keeps the workers and their code; see SIGUSR2 above.
+- **The website's copy button covered the end of a command**: in blocks without a title it lay over the first line on narrow screens. It now has its own space.
+- **The build stamp named an old tag**: release builds printed `hamster-wheel 1.0.0 (v0.9.1-145-gbfccb7f5e7ef)` because the checkout of a tag in GitHub Actions keeps the tag only as a lightweight one, which `git describe` ignores without `--tags`. `build.rs`, the release workflow, `packaging/stage.sh` and the Dockerfile's example now use `git describe --tags`, so a tagged build prints its own tag.
+
+### Changed
+- **Faster PHP workers on Windows**: a worker's stdin, stdout and stderr are now overlapped named pipes on the server's side instead of Tokio's blocking adapter over anonymous pipes, which spent a blocking-pool thread on every read and write. On a GitHub Windows runner, 4 workers serving `/hello` went from 14.1k to 25.0k requests per second at 32 connections, with 61 instead of 198 µs of server CPU per request, p99 from 7.6 to 1.7 ms, and 7 threads instead of 519. PHP sees a pipe as before; nothing to configure (doc/PHP_WORKER.md).
+- **Small static files kept on Windows**: a location left at `static_io = "auto"` on a fixed local drive (or set to `inline`) now keeps small files it has read, as Linux has since 2026-12-20, and serves one again after a single attribute query of its path shows the same change time, write time, creation time, length and attributes. On a GitHub Windows runner a 22-byte GET went from 9.1k to 46.7k requests per second at 32 connections, with a sixth of the CPU per request and p99 from 5.4 to 1.5 ms. A file is kept only once it has not changed for a second; `blocking_pool` set explicitly keeps none (doc/STATIC_CONTAINMENT.md, "Kept small files").
+- **Faster Laravel requests**: `laravel_worker.php` resolves Octane's own lifecycle listeners once at boot instead of letting Laravel's event dispatcher rebuild each one (reflection, container lookup) on every request; Hamster's CPU per Laravel request is 10-14% lower. Order and count of listeners are unchanged and the application's own listeners are left alone; `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` turns it off (doc/LARAVEL_WORKER_0_4.md).
+- **Release builds with thin LTO and one codegen unit**: 2-13% less CPU per request on the other benchmark cells. Release builds take about twice as long to compile.
+- **Laravel benchmark cells in FrankenPHP's order**: `benchmarks/frankenphp_linux.py` now runs Hamster's Laravel pool with `php.respond_before_cleanup`, the order FrankenPHP's Octane worker always uses, so both servers do the same work before the client has its answer; `--cleanup-before-response` measures Hamster's default order. The server's own default is unchanged.
+- **CI actions on Node 24**: `actions/checkout` v7, `actions/upload-artifact` v7 and `docker/login-action` v4, which GitHub's runners were already forcing off the deprecated Node 20.
+
 ## [1.0.1] - 2026-12-22
 
 Documentation release: the server itself is the same as 1.0.0.
@@ -109,6 +136,7 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.1.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v1.0.0
 [0.9.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.3.1...v0.9.1

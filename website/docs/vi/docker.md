@@ -1,6 +1,6 @@
 title: Chạy bằng Docker
 nav: Docker
-description: Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.
+description: Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.
 ---
 Image là `cmmcmm/hamster-wheel` trên [Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel), có bản sao ở `ghcr.io/cmm-cmm/hamster-wheel`. Image dành cho `linux/amd64` và chạy bằng user thường (uid 10001), không phải root.
 
@@ -49,10 +49,36 @@ Image Hamster Wheel không có PHP, nên hãy chép máy chủ vào image PHP ch
 
 Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image.
 
+## Worker và bộ nhớ {#workers}
+
+Mỗi worker xử lý một request tại một thời điểm, còn `memory_limit` là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có **1 worker với 128 MB**: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có `php.ini`. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.
+
+Đặt cả hai khi chạy container:
+
+@@code
+
+Hoặc trong Compose:
+
+@@code
+
+Xem thêm trang [PHP worker và bộ nhớ](docs:php-workers): chọn giá trị theo cỡ container, kiểm tra giá trị đang chạy, và `502`, `503` nghĩa là gì. Trang đó cũng có cách đặt cho bản 1.0.1, vốn chưa nhận hai biến này.
+
+## Code mới {#deploy}
+
+Worker giữ nguyên code đã nạp.
+
+- **Code nằm trong image:** build lại image và chạy container mới.
+- **Code mount từ máy chủ ngoài:** thay các worker. Không request nào bị rớt, và nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log cho biết lý do.
+
+@@code
+
+> **Đừng dùng với bản 1.0.1 trở về trước:** ở các bản đó, tín hiệu này làm máy chủ dừng hẳn. Hãy khởi động lại container.
+
 ## Log, reload và dừng {#operate}
 
 @@code
 @@ # Check the edited configuration, then apply it => # Kiểm tra cấu hình đã sửa, rồi áp dụng
+@@ # Load new PHP code that is mounted from the host => # Nạp code PHP mới được mount từ máy chủ ngoài
 @@ # Load renewed certificates => # Nạp chứng chỉ đã gia hạn
 @@ # Let requests finish, then stop => # Đợi các request hoàn tất rồi dừng
 

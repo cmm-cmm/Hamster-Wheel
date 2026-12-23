@@ -28,6 +28,16 @@ hostname comparison is case-insensitive. Explicit port-based virtual hosts,
 wildcards, bracketed IPv6 literal authorities, authority-form and asterisk-form
 routing are intentionally unsupported.
 
+One host may set `default = true`: it then also serves every valid hostname no
+host has, such as the server's IP address, instead of that `404`. It is off by
+default. The application sees the name the client sent, so an application that
+builds links from it (a password reset mail, for example) should check it, as
+Laravel's `TrustHosts` middleware does; once `name` and `aliases` hold the real
+domains, `default` can go. `redirect_cleartext` ignores it and a `redirect` to
+`{host}` is refused on that host, so no `Location` names a host a client made
+up. Without a default host, the first unknown hostname is reported once in the
+server log.
+
 On the TLS listener, SNI selects the certificate and the certificate limits
 the authorities a connection may be served for. After the authority is
 validated (malformed stays `400`) and before virtual-host lookup, an authority

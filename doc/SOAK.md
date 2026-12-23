@@ -523,3 +523,155 @@ hours on a real host would.
 - HTTP/3 (`--http3`): its last soak is the 20-minute run of 2026-12-19.
 - Windows: the last Windows soak is 2026-12-14.
 - A real host: this is a 4 vCPU VM shared with fuzzers.
+
+# 45-minute run with the proxy (Linux, 2026-12-22)
+
+After 1.0, on `dev` at 881a0d7, with the proxy location added to the mixed
+load: the stream ring seal of #88 had not been through a soak. Raw rows:
+[`soak_proxy45_20261222.jsonl`](../benchmarks/results/soak_proxy45_20261222.jsonl).
+
+## Method
+
+`benchmarks/soak_linux.py --minutes 45 --full --stream --proxy`, release
+build of `dev` at 881a0d7 (1.0.1), the same 4 vCPU VM, kernel 6.18,
+PHP 8.3.6 with PHP-FPM 8.3 over a Unix socket. The seven clients of the runs
+above plus the proxy client over two Hamster origins, one of them killed and
+restarted during the run; a configuration and certificate reload every five
+cycles.
+
+## Result
+
+FACT: 45 cycles, **53,480,291 requests, 0 unexpected statuses, 0 client
+errors**; through the proxy 5,216,473 requests with 22 non-200 answers, all
+in the cycles where an origin was killed (15 kills); 9 reloads; exit code 0
+on SIGTERM; server log rotated into `access.jsonl`, `.1` and `.2`.
+
+| Client | Requests |
+|---|---:|
+| h1_static (compressed 16 KiB) | 20,796,151 |
+| h1_churn | 7,163,433 |
+| h2_static | 15,110,237 |
+| worker (4 prefork workers) | 4,469,863 |
+| fpm | 2,656,941 |
+| stream (1 MiB through the ring) | 2,031,539 |
+| echo (256 KiB each way) | 1,252,127 |
+
+- **Server RSS** after cycles 1, 7, 13 ... 43 (KiB): 29,072, 30,488,
+  30,524, 30,652, 30,792, 30,824, 30,892, 30,904; 30,912 at the end. It rose
+  by 1.4 MiB in the first six cycles and by 0.4 MiB over the 38 after.
+- **PHP workers' RSS** together: 221,096 KiB after the first cycle and after
+  the last.
+- **Descriptors** 55-68 (the proxy's idle connections come and go),
+  **threads** 8-9, **worker processes** 9 in every sample.
+- **Logs:** 192 server log lines: 97 `failed to serve connection` (the
+  HTTP/2 clients cut at their deadline), 18 reload, 20 certificate and 8
+  worker lines.
+
+`benchmarks/overload_linux.py` on the same build, all four phases passed
+(raw rows: `overload_20261222.jsonl`): PHP queue full 2,528,612 `503` and
+592 `200` at 64 connections, recovered in 0.08 s; body budget 59,602 `503`
+and 221 `201`, recovered in 0.12 s; 512 connections all `200`; slow PHP
+7,042 `503` and 28 `504`, recovered in 0.45 s.
+
+INFERENCE: the same picture as the 60-minute run of 2026-12-20, now with the
+proxy and origin restarts: no error and no growth in descriptors, threads or
+workers, and RSS that grows quickly in the first minutes and then by a few
+KiB a minute.
+
+# Five hours on GitHub's runners: Linux and Windows, then Windows with kept small files (2026-12-22)
+
+The first soaks run by `.github/workflows/soak.yml` on GitHub's shared
+4-vCPU runners, where the load clients share the CPUs with the server and the
+request rates are not benchmarks. Raw rows:
+[`soak_linux_dev300_20261222.jsonl`](../benchmarks/results/soak_linux_dev300_20261222.jsonl),
+[`soak_windows_dev300_20261222.jsonl`](../benchmarks/results/soak_windows_dev300_20261222.jsonl),
+[`soak_windows_cache240_20261222.jsonl`](../benchmarks/results/soak_windows_cache240_20261222.jsonl).
+
+## Method
+
+- **Linux:** `dev` at 278fe71, `benchmarks/soak_linux.py --minutes 300 --full
+  --stream --proxy`, Ubuntu runner, PHP 8.3 CLI and PHP-FPM from the
+  distribution, oha 1.17.0.
+- **Windows, dev:** `dev` at 278fe71, `benchmarks/soak_windows.py --minutes
+  300`, `windows-latest` runner (AMD EPYC 9V74, 4 logical processors), the
+  newest official PHP 8.5 NTS x64 zip, oha 1.17.0.
+- **Windows, kept small files:** the same at bf70074 (#103, the Windows
+  small-file cache, before merge), 240 minutes.
+
+## Result
+
+| Run | Cycles | Requests | Non-proxy errors or non-200 | Proxy non-200 | Exit |
+|---|---:|---:|---:|---:|---|
+| Linux, dev | 295 | 300,898,560 + 29,653,722 proxied | 0 | 160, all in kill cycles | 0 |
+| Windows, dev | 296 | 173,808,173 | 60 | 595 = upstream failures | 0, but the driver exits 1 on the 60 |
+| Windows, kept files | 240 | 98,662,206 | 0 | 240 = upstream failures | 0 |
+
+- **Linux:** server RSS by sixths of the run 28.2, 28.9, 29.1, 29.2, 29.3,
+  29.6 MiB; descriptors 54-69, threads 8-9, 9 worker processes and their RSS
+  (350 MiB together) unchanged; 59 reloads.
+- **Windows, dev:** the 60 errors are the clients' own: 14 HTTP/2 connections
+  aborted (os error 10053) and 3 timeouts in cycle 6, when an origin was
+  killed, then 43 HTTP/2 timeouts in cycles 158, 257 and 291. Private bytes
+  by sixths 33.9, 34.6, 35.2, 35.3, 35.5, 35.6 MiB; handles 639-665; threads
+  517 from the first sample to the last.
+- **Windows, kept files:** no client error. Private bytes by sixths 32.5,
+  33.1, 33.6, 34.0, 34.4, 34.4 MiB; handles 654-661; threads again 517
+  throughout.
+
+| Client, median per cycle | dev RPS | dev p99 ms | Kept files RPS | Kept files p99 ms |
+|---|---:|---:|---:|---:|
+| h1_static (16 KiB compressed page) | 429 | 180.0 | 2,362 | 13.2 |
+| h2_static | 470 | 141.7 | 2,352 | 13.6 |
+| h1_churn (80 new connections/s) | 80 | 158.5 | 80 | 20.7 |
+| proxy | 307 | 94.7 | 930 | 16.7 |
+| worker (PHP) | 8,498 | 8.2 | 1,166 | 13.4 |
+
+FACT: on the runner, static and proxied requests went from about 140-180 ms
+p99 to 13-17 ms with the small files kept, and the HTTP/2 timeouts did not
+come back. The PHP worker client got fewer requests through: the clients run
+flat out on four shared CPUs, and once the static and proxy clients stopped
+waiting they took CPU the worker client had had to itself. #103 does not
+touch the PHP worker path.
+
+INFERENCE: the dev run's timeouts came from static requests queueing for
+Tokio's blocking pool on an overloaded runner (p99 already 140-180 ms), which
+the kept files take out of the path; Min's own machine on 2026-12-14 had no
+error. Neither Windows run shows a leak: handles stay flat and private bytes
+grow more slowly each hour (about 0.5 MiB in the last two hours of each run).
+OPEN: 517 threads is Tokio's 512 blocking threads, 4 runtime threads and the
+main thread, reached in the first minute of both runs, where Min's machine
+had 85-116 (2026-12-14). Something holds hundreds of blocking jobs at once
+even when small static files no longer use the pool; which one is not yet
+found.
+
+# Windows, four hours with the worker's stdio on named pipes (2026-12-23)
+
+`dev` at c6ce616 (#106: a PHP worker's stdin, stdout and stderr as
+overlapped named pipes on Windows, on top of #103's kept small files), the
+same `soak.yml` job and runner type as the runs above,
+`benchmarks/soak_windows.py --minutes 240`. Raw rows:
+[`soak_windows_pipes240_20261223.jsonl`](../benchmarks/results/soak_windows_pipes240_20261223.jsonl).
+
+FACT: 240 cycles, **127,635,649 requests, 0 non-proxy errors or non-200**;
+proxy 236 non-200, equal to `hamster_proxy_upstream_failures_total`, all in
+the origin-kill cycles (80 kills); 48 configuration and 48 certificate
+reloads; graceful stop with exit code 0. The Linux job beside it (30 minutes,
+`--full --stream --proxy`): 42,559,779 requests, 0 errors, 16 proxy non-200
+in kill cycles.
+
+| Server, Windows | Kept files only (bf70074) | Named pipes (c6ce616) |
+|---|---:|---:|
+| Requests in 240 minutes | 98,662,206 | 127,635,649 |
+| Threads | 517 throughout | 36-38 |
+| Private bytes, first and last sixth (MiB) | 32.5 / 34.4 | 9.1 / 10.1 |
+| Handles | 654-661 | 150-181 |
+| h1_static RPS / p99 ms (medians) | 2,362 / 13.2 | 3,203 / 9.7 |
+| worker RPS / p99 ms | 1,166 / 13.4 | 1,236 / 12.0 |
+| proxy RPS / p99 ms | 930 / 16.7 | 1,217 / 12.3 |
+
+INFERENCE: the 517 threads were the blocking pool filled by the workers'
+pipe I/O, as the probe on 2026-12-22 showed; with that gone the server keeps
+under 40 threads and a quarter of the private memory and handles under the
+same mixed load, and private bytes still grow more slowly each hour (about
+0.3 MiB in the last two hours). The OPEN item of the 2026-12-22 runs is
+closed.

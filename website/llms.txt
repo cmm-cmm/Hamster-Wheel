@@ -6,9 +6,11 @@ Key facts:
 
 - Configuration is one TOML file. `hamster-wheel --config hamster.toml --validate` checks it without starting anything.
 - Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
+- New PHP code: a configuration reload does not load it. `SIGUSR2` (`docker kill -s USR2`), or `--control reload-workers` on Windows, replaces the workers without dropping a request.
+- PHP workers: `workers` is 1 unless set; one worker handles one request at a time. `workers = "auto"` or `HAMSTER_PHP_WORKERS=auto` gives two per CPU as far as memory allows. `memory_limit` or `HAMSTER_PHP_MEMORY_LIMIT` sets PHP's limit per worker (PHP's own 128M otherwise). The environment wins over the file; the server log shows the values and their origin.
 - TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
 - A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
-- Hosts are matched exactly, without wildcards; an unknown Host gets 404. Locations are longest-prefix, without regular expressions.
+- Hosts are matched exactly, without wildcards; an unknown Host gets 404 unless one host has `default = true`. Locations are longest-prefix, without regular expressions.
 - Laravel needs `composer require laravel/octane:^2` and `HAMSTER_LARAVEL_PATH`. Worker request bodies are at most 6 MiB (default 1 MiB).
 - FastCGI `servers` takes a numeric `IP:port` or `unix:/path`, not a host name. `.htaccess` is not read.
 - PHP is not bundled. Tested with PHP 8.3 and 8.5; with PHP 8.5 use 8.5.12 or later, Non Thread Safe on Windows.

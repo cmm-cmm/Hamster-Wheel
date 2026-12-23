@@ -23,6 +23,7 @@ use crate::fastcgi::{
     MAX_RESOLVE_CACHE_SECONDS as FASTCGI_MAX_RESOLVE_CACHE_SECONDS,
     MAX_SERVERS as FASTCGI_MAX_SERVERS,
 };
+use crate::php_sizing::{MemoryLimitSetting, Overrides, PoolSizing, WorkersSetting};
 use crate::php_worker::{
     DEFAULT_REQUEST_TIMEOUT, DEFAULT_STARTUP_TIMEOUT, MAX_QUEUE_CAPACITY, MAX_REQUEST_BODY,
     MAX_REQUEST_TIMEOUT, MAX_STARTUP_TIMEOUT, MAX_WORKERS, MIN_REQUEST_TIMEOUT,
@@ -343,6 +344,9 @@ struct RawHost {
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
+    /// Serves requests for names no host has, instead of 404.
+    #[serde(default)]
+    default: bool,
     #[serde(default)]
     deny_paths: Vec<String>,
     #[serde(default)]
@@ -426,8 +430,12 @@ struct RawHealthCheck {
 struct RawPhpWorker {
     executable: PathBuf,
     script: PathBuf,
-    #[serde(default = "default_php_workers")]
-    workers: usize,
+    /// A number or `"auto"`. Absent, one worker, unless
+    /// `HAMSTER_PHP_WORKERS` says otherwise (`src/php_sizing.rs`).
+    workers: Option<WorkersSetting>,
+    /// PHP's `memory_limit` for every worker, such as `"256M"`. Absent: PHP's
+    /// own settings decide.
+    memory_limit: Option<String>,
     queue_capacity: Option<usize>,
     request_timeout: Option<u64>,
     startup_timeout: Option<u64>,
@@ -462,10 +470,6 @@ struct RawPhpWorker {
     prefork: bool,
 }
 
-const fn default_php_workers() -> usize {
-    1
-}
-
 pub struct RuntimeConfig {
     /// Which compilation of the configuration this is, counting from 1.
     ///
@@ -489,6 +493,8 @@ pub struct RuntimeConfig {
     request_id: Option<Arc<crate::request_id::Settings>>,
     router: Arc<HostRouter>,
     php_pools: Vec<Arc<PhpWorkerPool>>,
+    /// How each of `php_pools` was sized, in the same order.
+    php_sizing: Vec<PoolSizing>,
     upstreams: Vec<Arc<Upstream>>,
     fastcgi_backends: Vec<Arc<FastCgiBackend>>,
     /// Every redirect location, as `host/path` and what it answers.
@@ -821,6 +827,27 @@ impl RuntimeConfig {
         }
     }
 
+    /// Replaces the workers of every PHP pool with ones running the code on
+    /// disk now ([`PhpWorkerPool::reload`]), pool by pool, and says how each
+    /// went. One pool's failure does not keep the next from reloading.
+    pub async fn reload_workers(&self) -> Vec<(Arc<PhpWorkerPool>, Result<usize, String>)> {
+        let mut results = Vec::with_capacity(self.php_pools.len());
+        for pool in &self.php_pools {
+            let result = pool.reload().await;
+            match &result {
+                Ok(count) => log_info!(
+                    "PHP worker pool {} reloaded: {count} worker(s) run the current code",
+                    pool.label()
+                ),
+                Err(error) => {
+                    log_error!("PHP worker pool {} reload failed: {error}", pool.label());
+                }
+            }
+            results.push((Arc::clone(pool), result));
+        }
+        results
+    }
+
     pub fn php_worker(&self) -> Option<&Arc<PhpWorkerPool>> {
         self.php_pools.first()
     }
@@ -843,6 +870,11 @@ impl RuntimeConfig {
 
     pub fn php_workers(&self) -> &[Arc<PhpWorkerPool>] {
         &self.php_pools
+    }
+
+    /// Every PHP pool with how it was sized.
+    pub fn php_sizing(&self) -> impl Iterator<Item = (&Arc<PhpWorkerPool>, &PoolSizing)> {
+        self.php_pools.iter().zip(&self.php_sizing)
     }
 }
 
@@ -952,8 +984,8 @@ pub const HELP: &str =
 
   --config PATH      the configuration file; without it, the built-in configuration
   --validate         compile the configuration, print what it would serve, start nothing
-  --control COMMAND  send ping, status, stop, reload or reload-certificates to the
-                     running server the configuration names
+  --control COMMAND  send ping, status, stop, reload, reload-certificates or
+                     reload-workers to the running server the configuration names
   --version, -V      print the version and build
   --help, -h         print this
 
@@ -1086,6 +1118,7 @@ fn builtin_raw_config() -> RawConfig {
         hosts: vec![RawHost {
             name: "localhost".to_owned(),
             aliases: vec!["127.0.0.1".to_owned()],
+            default: false,
             deny_paths: Vec::new(),
             deny_names: Vec::new(),
             locations: vec![
@@ -1238,6 +1271,8 @@ pub(crate) struct ValidatedConfig {
     /// `[server.tls] redirect_cleartext`: what every cleartext request
     /// to a configured host answers instead of being routed.
     cleartext_redirect: Option<Arc<crate::redirect::Redirect>>,
+    /// The host with `default = true`, by name.
+    default_host: Option<String>,
     hosts: Vec<ValidatedHost>,
 }
 
@@ -1267,8 +1302,10 @@ enum ValidatedHandler {
     PhpWorker {
         executable: PathBuf,
         script: PathBuf,
-        workers: usize,
+        sizing: PoolSizing,
         queue_capacity: usize,
+        /// Whether `queue_capacity` follows the worker count.
+        queue_follows_workers: bool,
         request_timeout: Duration,
         startup_timeout: Duration,
         max_requests: Option<u64>,
@@ -1320,6 +1357,19 @@ pub(crate) fn validate_raw(
     raw: RawConfig,
     base_directory: &Path,
 ) -> Result<ValidatedConfig, ConfigError> {
+    let php_pool_count = raw
+        .hosts
+        .iter()
+        .flat_map(|host| &host.locations)
+        .filter(|location| location.handler == "php_worker")
+        .count();
+    // Read only when there is a pool they apply to.
+    let php_overrides = if php_pool_count == 0 {
+        Overrides::default()
+    } else {
+        Overrides::from_environment().map_err(ConfigError::Validation)?
+    };
+    let host_limits = std::cell::OnceCell::new();
     let listen = raw
         .server
         .listen
@@ -1476,6 +1526,7 @@ pub(crate) fn validate_raw(
     }
 
     let mut names = HashMap::<String, HostnameRole>::new();
+    let mut default_host: Option<String> = None;
     let mut hosts = Vec::with_capacity(raw.hosts.len());
     for (host_index, host) in raw.hosts.into_iter().enumerate() {
         let access = Arc::new(
@@ -1490,6 +1541,31 @@ pub(crate) fn validate_raw(
             HostnameRole::Primary(host_index),
             &format!("hosts[{host_index}].name"),
         )?;
+
+        if host.default
+            && let Some(first) = default_host.replace(host.name.clone())
+        {
+            return Err(ConfigError::Validation(format!(
+                "hosts[{host_index}] ({:?}).default: only one host may be the default, and {first:?} is",
+                host.name
+            )));
+        }
+
+        // `{host}` is safe to send back only because routing has matched it
+        // against configured names, which a default host does not do.
+        if host.default
+            && let Some(location) = host.locations.iter().find(|location| {
+                location
+                    .redirect
+                    .as_ref()
+                    .is_some_and(|redirect| redirect.to.contains("{host}"))
+            })
+        {
+            return Err(ConfigError::Validation(format!(
+                "hosts[{host_index}] ({:?}).default: location {:?} redirects to {{host}}, which on the default host is any name a client sends; name the target host",
+                host.name, location.path
+            )));
+        }
 
         for (alias_index, alias) in host.aliases.iter().enumerate() {
             let field = format!("hosts[{host_index}].aliases[{alias_index}]");
@@ -1699,14 +1775,31 @@ pub(crate) fn validate_raw(
                             "{context}.php.script must not be empty"
                         )));
                     }
-                    if !(1..=MAX_WORKERS).contains(&php.workers) {
+                    if let Some(WorkersSetting::Count(count)) = php.workers
+                        && !(1..=MAX_WORKERS).contains(&count)
+                    {
                         return Err(ConfigError::Validation(format!(
-                            "{context}.php.workers must be between 1 and {MAX_WORKERS}"
+                            "{context}.php.workers must be between 1 and {MAX_WORKERS}, or \"auto\""
                         )));
                     }
-                    let queue_capacity = php
-                        .queue_capacity
-                        .unwrap_or_else(|| php.workers.saturating_mul(8).min(MAX_QUEUE_CAPACITY));
+                    let memory_limit = php
+                        .memory_limit
+                        .as_deref()
+                        .map(MemoryLimitSetting::parse)
+                        .transpose()
+                        .map_err(|error| {
+                            ConfigError::Validation(format!("{context}.php.memory_limit {error}"))
+                        })?;
+                    let sizing = PoolSizing::new(
+                        php.workers,
+                        memory_limit,
+                        &php_overrides,
+                        *host_limits.get_or_init(crate::host_limits::detect),
+                        php_pool_count,
+                    );
+                    let queue_capacity = php.queue_capacity.unwrap_or_else(|| {
+                        sizing.workers.saturating_mul(8).min(MAX_QUEUE_CAPACITY)
+                    });
                     if !(1..=MAX_QUEUE_CAPACITY).contains(&queue_capacity) {
                         return Err(ConfigError::Validation(format!(
                             "{context}.php.queue_capacity must be between 1 and {MAX_QUEUE_CAPACITY}"
@@ -1864,8 +1957,9 @@ pub(crate) fn validate_raw(
                     ValidatedHandler::PhpWorker {
                         executable: resolve_path(base_directory, php.executable),
                         script: resolve_path(base_directory, php.script),
-                        workers: php.workers,
+                        sizing,
                         queue_capacity,
+                        queue_follows_workers: php.queue_capacity.is_none(),
                         request_timeout,
                         startup_timeout,
                         max_requests: php.max_requests,
@@ -1966,6 +2060,7 @@ pub(crate) fn validate_raw(
         log,
         request_id,
         cleartext_redirect,
+        default_host,
         hosts,
     })
 }
@@ -2570,6 +2665,7 @@ pub(crate) fn compile_validated_from(
     };
     let mut virtual_hosts = Vec::new();
     let mut php_pools = Vec::new();
+    let mut php_sizing = Vec::new();
     let mut upstreams = Vec::new();
     let mut fastcgi_backends = Vec::new();
     let mut redirects = Vec::new();
@@ -2654,8 +2750,9 @@ pub(crate) fn compile_validated_from(
                 ValidatedHandler::PhpWorker {
                     executable,
                     script,
-                    workers,
+                    sizing,
                     queue_capacity,
+                    queue_follows_workers,
                     request_timeout,
                     startup_timeout,
                     max_requests,
@@ -2705,8 +2802,21 @@ pub(crate) fn compile_validated_from(
                     // the operator already wrote in their configuration.
                     let label: Arc<str> =
                         Arc::from(format!("{}{}", host.name, location.path).as_str());
+                    // `"auto"` is compared as written: the count it gave at
+                    // start holds until a restart, so a container whose
+                    // limits were changed since can still reload.
+                    let automatic = sizing.setting == WorkersSetting::Auto;
+                    let size = match (automatic, queue_follows_workers) {
+                        (true, true) => "auto|auto".to_owned(),
+                        (true, false) => format!("auto|{queue_capacity}"),
+                        (false, _) => format!("{}|{queue_capacity}", sizing.workers),
+                    };
+                    let memory_limit = sizing
+                        .memory_limit
+                        .as_ref()
+                        .map(|limit| Arc::<str>::from(limit.as_str()));
                     let fingerprint = format!(
-                        "{}|{}|{workers}|{queue_capacity}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{size}|{memory_limit:?}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2730,9 +2840,10 @@ pub(crate) fn compile_validated_from(
                                 max_response_size,
                                 max_request_body,
                                 prefork,
+                                memory_limit,
                             },
                             label,
-                            workers,
+                            workers: sizing.workers,
                             queue_capacity,
                             request_timeout,
                             startup_timeout,
@@ -2744,6 +2855,7 @@ pub(crate) fn compile_validated_from(
                         })),
                     };
                     php_pools.push(Arc::clone(&pool));
+                    php_sizing.push(sizing);
                     Handler::php_worker_with_sendfile(pool, sendfile)
                 }
                 ValidatedHandler::Proxy {
@@ -2864,6 +2976,7 @@ pub(crate) fn compile_validated_from(
     }
     let router = HostRouter::new(virtual_hosts)
         .map_err(|error| ConfigError::Compile(format!("host router: {error}")))?
+        .with_default_host(validated.default_host.as_deref())
         .with_cleartext_redirect(validated.cleartext_redirect);
     if let Some(previous) = carry {
         // A resource the serving generation owns and the new configuration
@@ -2906,6 +3019,7 @@ pub(crate) fn compile_validated_from(
         request_id: validated.request_id,
         router: Arc::new(router),
         php_pools,
+        php_sizing,
         upstreams,
         fastcgi_backends,
         redirects,

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chạy bằng Docker | Hamster Wheel</title>
-<meta name="description" content="Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.">
+<meta name="description" content="Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.">
 <link rel="canonical" href="https://hamsterwheel.konexforge.com/vi/docs/docker/">
 <link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/docker/">
 <link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/docker/">
@@ -16,9 +16,9 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Hamster Wheel">
 <meta property="og:title" content="Chạy bằng Docker | Hamster Wheel">
-<meta property="og:description" content="Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.">
+<meta property="og:description" content="Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/vi/docs/docker/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Chạy bằng Docker">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -46,10 +46,10 @@
   {
    "@type": "TechArticle",
    "headline": "Chạy bằng Docker",
-   "description": "Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.",
+   "description": "Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/docker/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,19 +111,19 @@
 <nav class="docs-nav" aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Tài liệu: Docker</summary>
 <nav aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
 <h1>Chạy bằng Docker</h1>
-<p class="lead">Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.</p>
+<p class="lead">Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.</p>
 <p>Image là <code>cmmcmm/hamster-wheel</code> trên <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>, có bản sao ở <code>ghcr.io/cmm-cmm/hamster-wheel</code>. Image dành cho <code>linux/amd64</code> và chạy bằng user thường (uid 10001), không phải root.</p>
 <h2 id="run">Chạy lần đầu<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.0.1
@@ -229,12 +229,45 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
 <p>Dùng <code>hamster.toml</code> ở trang <a href="/vi/docs/laravel-symfony/#laravel">Laravel và Symfony</a>, với <code>executable = "/usr/local/bin/php"</code>. Chép chương trình và thư mục <code>php-worker</code> từ cùng một phiên bản image.</p>
+<h2 id="workers">Worker và bộ nhớ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Mỗi worker xử lý một request tại một thời điểm, còn <code>memory_limit</code> là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có <strong>1 worker với 128 MB</strong>: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có <code>php.ini</code>. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.</p>
+<p>Đặt cả hai khi chạy container:</p>
+<div class="cmd"><pre tabindex="0">docker build -t my-app .
+docker run -d --init --name my-app \
+  -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app</pre></div>
+<p>Hoặc trong Compose:</p>
+<div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M</pre></div>
+<p>Xem thêm trang <a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a>: chọn giá trị theo cỡ container, kiểm tra giá trị đang chạy, và <code>502</code>, <code>503</code> nghĩa là gì. Trang đó cũng có cách đặt cho bản 1.0.1, vốn chưa nhận hai biến này.</p>
+<h2 id="deploy">Code mới<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Worker giữ nguyên code đã nạp.</p>
+<ul><li><strong>Code nằm trong image:</strong> build lại image và chạy container mới.</li><li><strong>Code mount từ máy chủ ngoài:</strong> thay các worker. Không request nào bị rớt, và nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log cho biết lý do.</li></ul>
+<div class="cmd"><pre tabindex="0">docker kill -s USR2 my-app</pre></div>
+<div class="note"><p><strong>Đừng dùng với bản 1.0.1 trở về trước:</strong> ở các bản đó, tín hiệu này làm máy chủ dừng hẳn. Hãy khởi động lại container.</p></div>
 <h2 id="operate">Log, reload và dừng<a class="anchor" href="#operate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker logs -f hamster-wheel
 
 <span class="c"># Kiểm tra cấu hình đã sửa, rồi áp dụng</span>
 docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
 docker kill -s USR1 hamster-wheel
+
+<span class="c"># Nạp code PHP mới được mount từ máy chủ ngoài</span>
+docker kill -s USR2 hamster-wheel
 
 <span class="c"># Nạp chứng chỉ đã gia hạn</span>
 docker kill -s HUP hamster-wheel
@@ -245,7 +278,7 @@ docker stop -t 30 hamster-wheel</pre></div>
 <div class="pager"><a class="prev" href="/vi/docs/linux/"><small>Trang trước</small>Linux</a><a class="next" href="/vi/docs/configuration/"><small>Trang sau</small>Cấu hình</a></div>
 <p class="doc-meta">Dành cho Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/docker.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
-<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#run">Chạy lần đầu</a></li><li><a href="#site">Website của bạn</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">PHP truyền thống với PHP-FPM</a></li><li><a href="#laravel">Laravel trong một image</a></li><li><a href="#operate">Log, reload và dừng</a></li></ul></nav></aside>
+<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#run">Chạy lần đầu</a></li><li><a href="#site">Website của bạn</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">PHP truyền thống với PHP-FPM</a></li><li><a href="#laravel">Laravel trong một image</a></li><li><a href="#workers">Worker và bộ nhớ</a></li><li><a href="#deploy">Code mới</a></li><li><a href="#operate">Log, reload và dừng</a></li></ul></nav></aside>
 </div>
 <footer class="foot">
   <div class="wrap">
@@ -254,7 +287,7 @@ docker stop -t 30 hamster-wheel</pre></div>
         <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
       </div>
-      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>

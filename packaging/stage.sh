@@ -66,7 +66,7 @@ stage_common() {
     for file in $(php_worker_files); do
         install -m 0644 "$repo_root/fixtures/php-worker/$file" "$dest_php/$file"
     done
-    for file in GUIDE_LINUX.md GUIDE_DOCKER.md INSTALL_WINDOWS_LINUX_DOCKER.md LINUX_PACKAGING.md CONFIGURATION.md CONFIG_RELOAD_0_8.md PHP_WORKER.md \
+    for file in GUIDE_LINUX.md GUIDE_DOCKER.md INSTALL_WINDOWS_LINUX_DOCKER.md LINUX_PACKAGING.md CONFIGURATION.md CONFIG_RELOAD_0_8.md PHP_WORKER.md PHP_SIZING.md \
         PHP_APPLICATION_COMPATIBILITY.md LARAVEL_WORKER_0_4.md TLS_V1.md HTTP2.md \
         OBSERVABILITY_0_8.md ACCESS_LOG_0_8.md PACKAGING_UPGRADE_ROLLBACK.md \
         SERVER_LOG.md DEPLOYMENT.md COMPRESSION.md FASTCGI_V1.md BUILDING.md hamster.reference.toml; do
@@ -77,7 +77,7 @@ stage_common() {
     if [[ -n "${HAMSTER_BUILD_STAMP:-}" ]]; then
         printf '%s\n' "$HAMSTER_BUILD_STAMP" >"$dest_doc/BUILD"
     else
-        git -C "$repo_root" describe --always --dirty --abbrev=12 >"$dest_doc/BUILD"
+        git -C "$repo_root" describe --tags --always --dirty --abbrev=12 >"$dest_doc/BUILD"
     fi
 }
 

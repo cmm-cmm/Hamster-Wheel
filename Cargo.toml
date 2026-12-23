@@ -1,6 +1,6 @@
 [package]
 name = "hamster-wheel"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 homepage = "https://konexforge.com"
@@ -86,3 +86,10 @@ required-features = ["profiling"]
 
 [dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
+
+# One codegen unit and thin LTO let LLVM inline across crates (hyper, tokio,
+# this crate), which the default sixteen units and no LTO cannot. See
+# doc/research/MATURE_SERVERS_20261222.md for the measurement.
+[profile.release]
+codegen-units = 1
+lto = "thin"

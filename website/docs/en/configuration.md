@@ -39,7 +39,7 @@ root = "/srv/www/public"
 
 The domain in the browser's address bar must equal a `name` or an `alias`. Upper and lower case and the port do not matter. A request for any other name gets `404 Not Found`.
 
-There are no wildcards: write out each subdomain. To test by IP address, add that address to `aliases`.
+There are no wildcards: write out each subdomain. To test by IP address, add that address to `aliases`, or let one host answer every other name with `default = true` under its `[[hosts]]`.
 
 ## Which location answers {#locations}
 

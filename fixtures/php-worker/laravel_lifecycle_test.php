@@ -94,6 +94,43 @@ $app->make('hamster.probe.warm');
 
 $lifecycle = new HamsterLaravelLifecycle($app);
 hamster_validate_octane_lifecycle($app);
+// Run every check below with Octane's listeners resolved at boot, as the
+// worker does, and prove the rewrite kept each event's listeners in order.
+$beforeResolve = array_map(
+    static fn (array $listeners): array => array_map(
+        static fn (mixed $listener): string => is_string($listener) ? $listener : 'other',
+        $listeners
+    ),
+    $app['events']->getRawListeners()
+);
+// HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 runs the same checks with the rewrite
+// turned off, as an operator would: nothing is resolved and every listener
+// stays as registered (CI runs both).
+$resolveOff = getenv('HAMSTER_LARAVEL_RESOLVE_LISTENERS') === '0';
+$resolvedListeners = hamster_resolve_octane_listeners($app);
+if ($resolveOff && $resolvedListeners !== 0) {
+    throw new RuntimeException("HAMSTER_LARAVEL_RESOLVE_LISTENERS=0 still resolved {$resolvedListeners} listeners");
+}
+if (! $resolveOff && $resolvedListeners < 30) {
+    throw new RuntimeException("expected Octane's listeners to be resolved, got {$resolvedListeners}");
+}
+foreach ($app['events']->getRawListeners() as $event => $listeners) {
+    $before = $beforeResolve[$event] ?? null;
+    if ($before === null || count($before) !== count($listeners)) {
+        throw new RuntimeException("listener count changed for {$event}");
+    }
+    foreach ($listeners as $index => $listener) {
+        $expected = $before[$index];
+        $actual = is_array($listener) && is_object($listener[0])
+            ? get_class($listener[0])
+            : (is_string($listener) ? $listener : 'other');
+        $expectedClass = explode('@', $expected, 2)[0];
+        $octaneOwn = str_starts_with($expected, 'Laravel\\Octane\\Listeners\\');
+        if ($actual !== $expected && (! $octaneOwn || $actual !== $expectedClass)) {
+            throw new RuntimeException("listener {$index} of {$event} changed from {$expected} to {$actual}");
+        }
+    }
+}
 $app['router']->get('/__hamster/ownership/{value}', function (
     Illuminate\Foundation\Application $current,
     string $value

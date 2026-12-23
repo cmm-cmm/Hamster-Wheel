@@ -1,6 +1,6 @@
 title: Run with Docker
 nav: Docker
-description: Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+description: Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.
 ---
 The image is `cmmcmm/hamster-wheel` on [Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel), with a copy at `ghcr.io/cmm-cmm/hamster-wheel`. It is for `linux/amd64` and runs as a normal user (uid 10001), not root.
 
@@ -146,6 +146,55 @@ CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 
 Use the `hamster.toml` from [Laravel and Symfony](docs:laravel-symfony#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version.
 
+## Workers and memory {#workers}
+
+One worker handles one request at a time, and `memory_limit` is what one request may use before PHP stops it. When nothing sets them, you get **1 worker with 128 MB**: 1 is the server's default, and 128 MB is PHP's own, because the official PHP image has no `php.ini`. That is fine for a first try and too little for real visitors.
+
+Set both when you start the container:
+
+```sh
+docker build -t my-app .
+docker run -d --init --name my-app \
+  -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app
+```
+
+Or in Compose:
+
+```yaml compose.yaml
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M
+```
+
+More in [PHP workers and memory](docs:php-workers): which values fit your container, how to check what is running, and what `502` and `503` mean. It also says how to do this with version 1.0.1, which does not know the two variables yet.
+
+## New code {#deploy}
+
+Workers keep the code they loaded.
+
+- **Code inside the image:** build the image again and start a new container.
+- **Code mounted from the host:** replace the workers. No request is dropped, and if the new code does not start, the old workers stay and the log says why.
+
+```sh
+docker kill -s USR2 my-app
+```
+
+> **Not with version 1.0.1 or earlier:** there this signal stops the server. Restart the container instead.
+
 ## Logs, reload and stop {#operate}
 
 ```sh
@@ -154,6 +203,9 @@ docker logs -f hamster-wheel
 # Check the edited configuration, then apply it
 docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
 docker kill -s USR1 hamster-wheel
+
+# Load new PHP code that is mounted from the host
+docker kill -s USR2 hamster-wheel
 
 # Load renewed certificates
 docker kill -s HUP hamster-wheel

@@ -25,6 +25,8 @@ Nếu file có lỗi hoặc cần khởi động lại, reload bị từ chối 
 
 Trên Linux và trong Docker, thông báo này nằm trong log.
 
+Reload không nạp code PHP mới. Xem [sau khi triển khai code mới](docs:laravel-symfony#deploy).
+
 ## Dừng đúng cách {#stop}
 
 `Ctrl+C`, `systemctl stop`, `docker stop` và `--control stop` đều làm như nhau: ngừng nhận kết nối, để các request hiện tại hoàn tất, rồi kết thúc PHP worker. Docker mặc định chỉ đợi 10 giây, nên hãy dùng `docker stop -t 30` hoặc `stop_grace_period`.
@@ -47,6 +49,7 @@ Những số liệu đáng đặt cảnh báo:
 | --- | --- |
 | `hamster_requests_total{status="5xx"}` | Lỗi tăng lên |
 | `hamster_php_pool_workers{state="live"}` | Ít hơn `state="target"` |
+| `hamster_php_pool_workers{state="idle_ready"}` | Phần lớn thời gian là `0`: mọi worker đều bận |
 | `hamster_php_pool_execution_timeouts_total` | Tăng dù chỉ một: có request quá chậm |
 | `hamster_proxy_upstream_down` | Bằng `1`: một dịch vụ không trả lời |
 | `hamster_tls_certificate_expiry_days` | Dưới 14 ngày |
@@ -80,6 +83,7 @@ Tìm request bị lỗi trong log truy cập bằng [jq](https://jqlang.org):
 - `--validate` đạt ngay trên máy chủ thật.
 - HTTP chuyển hướng sang HTTPS, và đã thử gia hạn chứng chỉ một lần.
 - Các thư mục riêng tư trả `404` khi mở bằng trình duyệt.
+- Với PHP worker, log máy chủ ghi đúng [số worker và bộ nhớ](docs:php-workers#check) bạn muốn.
 - Không truy cập được cổng admin từ internet.
 - Log được ghi và xoay vòng.
 - Máy chủ tự chạy lại sau khi khởi động lại máy.

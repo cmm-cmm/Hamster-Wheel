@@ -202,7 +202,8 @@ handler = "php_worker"
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"
+memory_limit = "256M"
 request_timeout = 30
 startup_timeout = 30
 

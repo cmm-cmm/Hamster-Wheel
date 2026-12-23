@@ -17,6 +17,8 @@ New to it? Start with the [quick start](docs:quick-start): it takes a few minute
 
 One server can do all of these at once, each under its own domain or path. [Configuration](docs:configuration) explains how they fit together.
 
+With a PHP application, also set the [number of workers and their memory](docs:php-workers): when you set nothing, you get one worker with 128 MB.
+
 ## Where do you want to run it? {#platform}
 
 - [Windows](docs:windows): a ZIP file, with nothing else to install.

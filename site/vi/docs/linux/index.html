@@ -18,7 +18,7 @@
 <meta property="og:title" content="Cài đặt trên Linux | Hamster Wheel">
 <meta property="og:description" content="Cài gói trên Debian hoặc Ubuntu, dùng bản nén trên các bản Linux khác, và chạy Hamster Wheel như một service systemd.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/vi/docs/linux/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image-vi.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Cài đặt trên Linux">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -49,7 +49,7 @@
    "description": "Cài gói trên Debian hoặc Ubuntu, dùng bản nén trên các bản Linux khác, và chạy Hamster Wheel như một service systemd.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/linux/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/" aria-current="page">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Tài liệu: Linux</summary>
 <nav aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/" aria-current="page">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -152,7 +152,7 @@ sudo cp systemd/hamster-wheel.service /etc/systemd/system/
 sudo systemctl daemon-reload</pre></div>
 <p>Sửa <code>/etc/hamster-wheel/hamster.toml</code> trước khi khởi động service: đặt <code>root</code> là <code>/usr/share/hamster-wheel/public</code> hoặc website của bạn.</p>
 <h2 id="commands">Các lệnh hằng ngày<a class="anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Để</th><th scope="col">Chạy</th></tr></thead><tbody><tr><td>Khởi động, dừng, khởi động lại</td><td><code>sudo systemctl start hamster-wheel</code> (hoặc <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Áp dụng cấu hình đã sửa</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Nạp chứng chỉ đã gia hạn</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>Xem thông báo</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Để</th><th scope="col">Chạy</th></tr></thead><tbody><tr><td>Khởi động, dừng, khởi động lại</td><td><code>sudo systemctl start hamster-wheel</code> (hoặc <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Áp dụng cấu hình đã sửa</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Nạp code PHP mới</td><td><code>sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel</code></td></tr><tr><td>Nạp chứng chỉ đã gia hạn</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>Xem thông báo</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
 <p>Reload không làm ngắt kết nối. Nếu cấu hình mới có lỗi, cấu hình cũ vẫn được dùng. Trang <a href="/vi/docs/operations/#reload">vận hành</a> liệt kê những thay đổi cần khởi động lại.</p>
 <h2 id="permissions">Cho service quyền truy cập website<a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Service chạy bằng user <code>hamster-wheel</code> và gần như chỉ được đọc hệ thống. Nhờ vậy, thiệt hại được hạn chế nếu ứng dụng bị xâm nhập. Điều này ảnh hưởng tới bạn ở ba điểm.</p>
@@ -180,7 +180,7 @@ sudo apt-get purge hamster-wheel    # xóa cả cấu hình và log</pre></div>
         <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
       </div>
-      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>

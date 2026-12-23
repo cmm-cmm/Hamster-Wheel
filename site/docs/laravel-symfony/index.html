@@ -18,7 +18,7 @@
 <meta property="og:title" content="Laravel, Symfony and PSR-15 | Hamster Wheel">
 <meta property="og:description" content="Keep your PHP application loaded between requests, so each one skips the startup work.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/laravel-symfony/">
-<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=4">
+<meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Laravel, Symfony and PSR-15">
@@ -31,8 +31,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="alternate" type="text/plain" title="Summary for AI assistants" href="/llms.txt">
-<link rel="stylesheet" href="/assets/site.css?v=4">
-<script src="/assets/site.js?v=4" defer></script>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script src="/assets/site.js?v=5" defer></script>
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -49,7 +49,7 @@
    "description": "Keep your PHP application loaded between requests, so each one skips the startup work.",
    "url": "https://hamsterwheel.konexforge.com/docs/laravel-symfony/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/" aria-current="page">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/" aria-current="page">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Laravel and Symfony</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/" aria-current="page">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/" aria-current="page">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -138,6 +138,7 @@ php artisan optimize</pre></div>
 <span class="s">[[hosts]]</span>
 <span class="k">name</span> = <span class="v">"localhost"</span>
 <span class="k">aliases</span> = [<span class="v">"127.0.0.1"</span>]
+<span class="k">default</span> = <span class="n">true</span>                <span class="c"># any other name or IP too</span>
 
 <span class="c"># Built CSS and JavaScript, served without PHP</span>
 <span class="s">[[hosts.locations]]</span>
@@ -159,14 +160,17 @@ php artisan optimize</pre></div>
 <span class="s">[hosts.locations.php]</span>
 <span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
 <span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/laravel_worker.php"</span>
-<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span>
 <span class="k">request_timeout</span> = <span class="n">30</span>
 <span class="k">startup_timeout</span> = <span class="n">30</span>
 <span class="k">max_requests</span> = <span class="n">10000</span>
 
 <span class="s">[hosts.locations.php.env]</span>
 <span class="k">HAMSTER_LARAVEL_PATH</span> = <span class="v">"/var/www/app"</span></pre></div>
+<div class="note"><p><strong>With version 1.0.1 or earlier,</strong> write <code>workers = 4</code> and leave out <code>memory_limit</code> and <code>default</code>, which it does not know. See <a href="/docs/php-workers/#older">PHP workers and memory</a>.</p></div>
 <p>On Windows, use <code>executable = "C:/php/8.5/php.exe"</code>, <code>script = "C:/hamster/php-worker/laravel_worker.php"</code> and your own application paths.</p>
+<p><strong>Your domain.</strong> <code>default = true</code> makes this host answer whatever address the site is opened by. Once <code>name</code> and <code>aliases</code> hold your domains, remove it, so that nobody can make your application build links with a name of their choice.</p>
 <p><strong>Files in <code>public</code>.</strong> Requests under <code>/</code> go to Laravel, which does not send files. Give each public folder or file its own <code>static</code> location, as for <code>/build</code> above. Note that <code>root</code> is <code>public</code>, not <code>public/build</code>.</p>
 <p><strong>Uploaded files.</strong> <code>php artisan storage:link</code> makes a link that leads out of <code>public</code>, and the server refuses to follow it. Store public files in a real folder instead: in <code>config/filesystems.php</code>, set the <code>public</code> disk's <code>root</code> to <code>public_path('storage')</code>, then add a <code>static</code> location for <code>/storage</code>.</p>
 <p><strong>Writing files.</strong> The user that runs the server must be able to write to <code>storage</code> and <code>bootstrap/cache</code>. On Linux see <a href="/docs/linux/#permissions">permissions</a>.</p>
@@ -186,7 +190,8 @@ APP_ENV=prod php bin/console cache:warmup</pre></div>
 <span class="s">[hosts.locations.php]</span>
 <span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
 <span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/symfony_worker.php"</span>
-<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span>
 <span class="k">request_timeout</span> = <span class="n">30</span>
 <span class="k">startup_timeout</span> = <span class="n">30</span>
 
@@ -208,12 +213,15 @@ return [
     'stream_factory' =&gt; new Slim\Psr7\Factory\StreamFactory(),
     'uploaded_file_factory' =&gt; new Slim\Psr7\Factory\UploadedFileFactory(),
 ];</pre></div>
-<h2 id="workers">How many workers<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
-<p>One worker handles one request at a time. Start with one per processor core. If your application mostly waits for a database or another service, try more. Each worker holds its own copy of the application in memory, often 100 MB or more for Laravel.</p>
-<p>When all are busy, requests wait in a queue: <code>queue_capacity</code>, eight per worker by default. When the queue is full, visitors get <code>503</code>.</p>
+<h2 id="workers">How many workers, how much memory<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>One worker handles one request at a time. <strong>If you leave out <code>workers</code>, you get 1.</strong> If you leave out <code>memory_limit</code>, PHP's own setting holds: what <code>php.ini</code> says, or 128 MB.</p>
+<p><code>workers = "auto"</code> gives two workers per processor core, as far as three quarters of the memory allows. It follows the limits of a container. Then adjust:</p>
+<ul><li><strong>Pages mostly wait</strong> for a database or another service: use a higher number.</li><li><strong>A page needs much memory</strong>, for an export or images: raise <code>memory_limit</code>, and lower <code>workers</code> if both no longer fit.</li><li><strong>Keep workers × <code>memory_limit</code> below the memory you have.</strong> It is a ceiling, not a reservation, but when memory runs out the system kills workers. The server warns when it starts.</li></ul>
+<p><code>HAMSTER_PHP_WORKERS</code> and <code>HAMSTER_PHP_MEMORY_LIMIT</code> in the environment replace both settings. This is handy <a href="/docs/docker/#workers">in Docker</a>. The server log shows the values in use and where they came from.</p>
+<p>When all workers are busy, requests wait in a queue: <code>queue_capacity</code>, eight per worker by default. When the queue is full, visitors get <code>503</code>. <a href="/docs/php-workers/">PHP workers and memory</a> has a table by server size, how to check what is running, and the settings for version 1.0.1.</p>
 <h2 id="settings">Useful settings<a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>These go in <code>[hosts.locations.php]</code>:</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Use it to</th></tr></thead><tbody><tr><td><code>request_timeout</code></td><td>5 seconds</td><td>Stop a request that takes too long. The visitor gets <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 seconds</td><td>Allow a slow first start. Use 30 or more for Laravel</td></tr><tr><td><code>max_requests</code></td><td>never</td><td>Replace a worker after this many requests, against slow memory leaks</td></tr><tr><td><code>max_worker_memory</code></td><td>never</td><td>Replace a worker that uses more than this many bytes</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Accept larger requests, up to 6 MiB</td></tr><tr><td><code>prefork</code></td><td>off</td><td>Linux only: share memory between workers. Needs PHP's <code>pcntl</code> extension</td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Use it to</th></tr></thead><tbody><tr><td><code>workers</code></td><td>1</td><td>Handle more requests at once: a number, or <code>"auto"</code></td></tr><tr><td><code>memory_limit</code></td><td>PHP's own, often 128 MB</td><td>Set what one request may use, such as <code>"256M"</code></td></tr><tr><td><code>request_timeout</code></td><td>5 seconds</td><td>Stop a request that takes too long. The visitor gets <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 seconds</td><td>Allow a slow first start. Use 30 or more for Laravel</td></tr><tr><td><code>max_requests</code></td><td>never</td><td>Replace a worker after this many requests, against slow memory leaks</td></tr><tr><td><code>max_worker_memory</code></td><td>never</td><td>Replace a worker whose process is larger than this many bytes</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Accept larger requests, up to 6 MiB</td></tr><tr><td><code>prefork</code></td><td>off</td><td>Linux only: share memory between workers. Needs PHP's <code>pcntl</code> extension</td></tr></tbody></table></div>
 <p>A worker is replaced only between requests. If one crashes, a new one takes its place and the others keep working.</p>
 <h2 id="uploads">Uploads larger than 6 MB<a class="anchor" href="#uploads" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>A request to a PHP worker can be at most 6 MiB. For larger files, upload straight to object storage such as S3, or handle that one path with <a href="/docs/php-fpm/">PHP-FPM</a>, which has no such limit.</p>
@@ -223,16 +231,19 @@ return [
 <div class="cmd"><pre tabindex="0"><span class="k">sendfile_root</span> = <span class="v">"/var/www/app/storage/app"</span></pre></div>
 <p>Then call <code>Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTypeHeader()</code> once, for example in a service provider's <code>boot</code> method. <code>response()-&gt;download()</code> then hands the file to the server.</p>
 <h2 id="deploy">After you deploy new code<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
-<p>Workers keep the code they loaded, so restart the server after each deployment:</p>
+<p>Workers keep the code they loaded, so replace them after each deployment. On Linux:</p>
 <div class="cmd"><pre tabindex="0">php artisan optimize
-sudo systemctl restart hamster-wheel</pre></div>
-<p>A configuration reload does not restart workers. On a single server a restart means a short pause while workers start.</p>
+sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel</pre></div>
+<p>In Docker, with the code mounted from the host, it is <code>docker kill -s USR2 hamster-wheel</code>. On Windows, with <a href="/docs/windows/#control"><code>[server.control]</code></a> set, it is <code>.\hamster-wheel.exe --config hamster.toml --control reload-workers</code>.</p>
+<p>One worker starts with the new code first. When it is ready, the others are replaced one at a time, and no request is dropped. If the new code does not start, the old workers stay and the server log says why. For a moment old and new code run side by side, so database migrations must suit both.</p>
+<p>A configuration reload does <strong>not</strong> load new PHP code.</p>
+<div class="note"><p><strong>Not with version 1.0.1 or earlier:</strong> there <code>SIGUSR2</code> stops the server, and <code>reload-workers</code> is unknown. Restart the server instead.</p></div>
 <h2 id="errors">See PHP errors<a class="anchor" href="#errors" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Your framework's own log works as always. Anything PHP writes to its error output appears in the <a href="/docs/operations/#logs">server log</a>. Do not <code>echo</code> for debugging: with workers it does not reach the page.</p>
-<div class="pager"><a class="prev" href="/docs/https/"><small>Previous</small>HTTPS and HTTP/3</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
+<div class="pager"><a class="prev" href="/docs/https/"><small>Previous</small>HTTPS and HTTP/3</a><a class="next" href="/docs/php-workers/"><small>Next</small>PHP workers and memory</a></div>
 <p class="doc-meta">For Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/laravel-symfony.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
-<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#how">How it works</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim and other PSR-15 applications</a></li><li><a href="#workers">How many workers</a></li><li><a href="#settings">Useful settings</a></li><li><a href="#uploads">Uploads larger than 6 MB</a></li><li><a href="#streaming">Live updates and large downloads</a></li><li><a href="#deploy">After you deploy new code</a></li><li><a href="#errors">See PHP errors</a></li></ul></nav></aside>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#how">How it works</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim and other PSR-15 applications</a></li><li><a href="#workers">How many workers, how much memory</a></li><li><a href="#settings">Useful settings</a></li><li><a href="#uploads">Uploads larger than 6 MB</a></li><li><a href="#streaming">Live updates and large downloads</a></li><li><a href="#deploy">After you deploy new code</a></li><li><a href="#errors">See PHP errors</a></li></ul></nav></aside>
 </div>
 <footer class="foot">
   <div class="wrap">
@@ -241,7 +252,7 @@ sudo systemctl restart hamster-wheel</pre></div>
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
