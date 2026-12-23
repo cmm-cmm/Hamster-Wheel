@@ -363,7 +363,7 @@ Before commit (no response head sent downstream yet):
 | upstream stopped accepting the request body | 504 | `Upstream Progress Timeout` |
 | client stopped sending the body | 408 | `Request Body Timeout` |
 | client body failed or aborted | 400 | `Invalid Request Body` |
-| unsupported request transfer coding | 400 | `Unsupported Transfer-Encoding` |
+| unsupported request transfer coding | 400, and the connection is closed | `Unsupported Transfer-Encoding` |
 | `CONNECT` authority-form or `OPTIONS *` | 400 | `Invalid Path` |
 
 After commit, a failure never becomes a synthetic status or a shorter valid
