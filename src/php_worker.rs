@@ -1984,7 +1984,10 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
     // systemd's notification variables describe Hamster, not its workers
     // (`crate::sd_notify`). Removed after the configured `env`, so a pool
     // cannot hand them back to PHP either.
-    for name in crate::sd_notify::ENVIRONMENT {
+    for name in crate::sd_notify::ENVIRONMENT
+        .iter()
+        .chain(&crate::listen_fds::ENVIRONMENT)
+    {
         command.env_remove(name);
     }
     #[cfg(windows)]
@@ -5038,7 +5041,10 @@ mod tests {
             .insert("NOTIFY_SOCKET".to_owned(), "/run/systemd/notify".to_owned());
         let command = worker_command(&config);
         let envs: Vec<_> = command.as_std().get_envs().collect();
-        for name in crate::sd_notify::ENVIRONMENT {
+        for name in crate::sd_notify::ENVIRONMENT
+            .iter()
+            .chain(&crate::listen_fds::ENVIRONMENT)
+        {
             assert!(
                 envs.contains(&(std::ffi::OsStr::new(name), None)),
                 "{name} must be removed from the worker environment"
