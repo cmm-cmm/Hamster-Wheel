@@ -175,6 +175,9 @@ script = "fixtures/php-worker/worker.php"
 workers = 4
 # PHP's memory_limit for each worker. Absent: what php.ini says, or 128M.
 memory_limit = "256M"
+# PHP's OPcache: "on", "jit" (OPcache and the tracing JIT) or "off". Absent:
+# what PHP's own settings say, which is off when no php.ini turns it on.
+opcache = "jit"
 queue_capacity = 32
 # Ceiling on one application transaction, in seconds. Defaults to 5.
 request_timeout = 30
@@ -664,8 +667,8 @@ the resources it would serve as `key=value` lines and exits 0. Run it before
 reported on stderr with exit 1. It starts nothing: no listener is bound, no PHP
 worker is spawned, no log file is created, so it is safe to run on the machine
 that is currently serving. It does run each pool's PHP for a moment, without the
-application, to report its settings: `php_opcache=localhost/ php=8.5.14
-opcache=off jit=off`, and a `warning=` line when OPcache is off
+application, to report its settings: `php_opcache=localhost/
+opcache_setting=php opcache_from=default php=8.5.14 opcache=off jit=off`, and a `warning=` line when OPcache is off
 (`doc/PHP_SIZING.md`). A PHP that does not answer is `unknown` there, not an
 error. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.
@@ -957,8 +960,10 @@ only `static`, `not_found`, and `php_worker` are supported. One host may set
 requires `root`; a PHP worker location requires `php.executable` and
 `php.script`. `workers` defaults to 1 and must be 1-64, or `"auto"`; `memory_limit`
 is PHP's own for each worker (16M-1024G or `"-1"`; absent leaves it to
-`php.ini`). `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the server's
-environment replace both in every PHP location (`doc/PHP_SIZING.md`). `queue_capacity`
+`php.ini`); `opcache` is `"on"`, `"jit"` or `"off"` (absent leaves OPcache to
+`php.ini`; after 1.1.0). `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
+`HAMSTER_PHP_OPCACHE` in the server's environment replace the three in every PHP
+location (`doc/PHP_SIZING.md`). `queue_capacity`
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at

@@ -3,8 +3,9 @@
 How many requests PHP handles at once, how much memory each may use, whether PHP
 runs with OPcache and JIT, and how to load new code. For anyone running a `php_worker` location, in Docker or not.
 
-`"auto"`, `memory_limit`, the two environment variables and `reload-workers`
-came in 1.1.0. Version 1.0.1 accepts only a number for `workers`, ignores the
+`"auto"`, `memory_limit`, `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
+`reload-workers` came in 1.1.0; `opcache` and `HAMSTER_PHP_OPCACHE` come in the
+version after it. Version 1.0.1 accepts only a number for `workers`, ignores the
 variables, and **stops on SIGUSR2**: restart it to load new code.
 
 ## The short answer
@@ -117,19 +118,31 @@ of it into machine code. **PHP leaves both off for command-line programs, and a
 worker is one**, also when `php --version` names Zend OPcache and the same PHP
 uses it behind Apache or PHP-FPM. The official `php` images set nothing either.
 
-Hamster runs with or without them and changes nothing itself. After 1.1.0 it
-says at start what each pool's PHP really does, and warns when OPcache is off:
-
-```text
-PHP worker pool localhost/: PHP 8.5.14, OPcache off, JIT off
-PHP worker pool localhost/ runs PHP without OPcache, so it is slower than it can be: opcache.enable_cli is 0, PHP's default for the command line. To turn it on, rebuild the image with this line in the Dockerfile: RUN printf 'opcache.enable_cli=1\n' >> /usr/local/etc/php/conf.d/hamster.ini (doc/PHP_SIZING.md, OPcache and JIT)
-```
-
-JIT off is how PHP ships, so it is reported and never warned about.
-
 ### Turn them on
 
-The settings are PHP's own and work with every version of Hamster:
+After 1.1.0, one setting does it, with no `php.ini` and no new image:
+
+```sh
+docker run -e HAMSTER_PHP_OPCACHE=jit ...
+```
+
+```toml
+[hosts.locations.php]
+opcache = "jit"
+```
+
+| Value | OPcache | JIT |
+|---|---|---|
+| `on` | on | off |
+| `jit` | on | tracing |
+| `off` | off, and no warning about it | off |
+| not set | what PHP's own settings say, as before | the same |
+
+The variable wins over the file for every `php_worker` location, and either wins
+over `php.ini`. A change needs a restart. Version 1.1.0 and older ignore the
+variable and refuse the key.
+
+**With any version, through PHP's own settings:**
 
 ```ini
 opcache.enable_cli=1
@@ -153,6 +166,25 @@ PHP's settings again.
 When PHP lacks the extension: it is part of PHP from 8.5 on. For an older one
 install the distribution's package (`php8.4-opcache` on Debian and Ubuntu), or
 add `zend_extension=opcache` to `php.ini` on Windows.
+
+### See what PHP really does
+
+After 1.1.0 the server asks each pool's PHP at start, and `--validate` does the
+same (`php_opcache=` and `warning=` lines):
+
+```text
+PHP worker pool localhost/: PHP 8.5.14, OPcache on, JIT on (tracing); from HAMSTER_PHP_OPCACHE=jit
+```
+
+It warns when OPcache is off and nobody chose that. It never refuses to start
+over it:
+
+```text
+PHP worker pool localhost/ runs PHP without OPcache, so it is slower than it can be: opcache.enable_cli is 0, PHP's default for the command line. Set HAMSTER_PHP_OPCACHE=on, or jit to add PHP's JIT, or opcache = "on" in the file; off keeps it off without this warning (doc/PHP_SIZING.md, OPcache and JIT)
+```
+
+JIT off is how PHP ships, so it is reported and not warned about, unless
+`opcache = "jit"` asked for it.
 
 ### What to expect
 
@@ -192,15 +224,18 @@ Hamster kills a worker that passes `request_timeout`, so this matters where
 workers share a cache:
 
 - with `prefork = true`, and on Windows, where all PHP processes of one user
-  share one: the server warns when the JIT runs on an older PHP there;
+  share one;
 - not for separate workers on Linux, whose cache ends with them.
 
-A distribution may have the fix in a package with an older number; ask its
-security notice for the CVE, since the server can only compare versions.
+There, on an older PHP, `opcache = "jit"` runs OPcache without the JIT and the
+log says why. A JIT that your own `php.ini` turns on stays on, with a warning. A
+distribution may have the fix in a package with an older number; its security
+notice says so, and the `php.ini` settings are the way to use the JIT with it,
+since the server can only compare versions.
 
-**To turn the JIT off**, set `opcache.jit=disable` and replace the workers. The
-JIT has had crash bugs of its own, so try that first when workers die with
-`SIGSEGV`.
+**To turn the JIT off**, set `HAMSTER_PHP_OPCACHE=on`, or `opcache.jit=disable`
+in `php.ini`. The JIT has had crash bugs of its own, so try that first when
+workers die with `SIGSEGV`.
 
 ### What it changes for new code
 
@@ -273,8 +308,8 @@ What it does not cover:
 |---|---|---|
 | `runs 1 worker because workers is not set` | One request at a time | Set `workers` |
 | `may need more memory than there is` | `workers x memory_limit` is above the limit | Lower one of them, or allow more memory |
-| `runs PHP without OPcache` | Workers run PHP code without its optimizer | Turn it on where the message says, or leave it: everything works without |
-| `runs OPcache's JIT on PHP ... with a cache its workers share` | CVE-2026-150691 | Update PHP, or `opcache.jit=disable` |
+| `runs PHP without OPcache` | Workers run PHP code without its optimizer | Set `HAMSTER_PHP_OPCACHE=on` or `jit`; `off` ends the warning |
+| `CVE-2026-150691` | The JIT is unsafe with this PHP where workers share a cache | Update PHP; without the JIT nothing is at risk |
 | `Allowed memory size of ... bytes exhausted`, page answers `502` or `500` | One request reached `memory_limit` | Raise `memory_limit`, or make the page use less |
 | `out of memory` with `SIGKILL` | The container or machine ran out, and the kernel killed a worker | Fewer workers, a lower `memory_limit`, or more memory |
 | `PHP worker pool ... is full`, page answers `503 PHP Worker Queue Full` | Every worker is busy and the queue is full | Find the slow pages, then add workers |

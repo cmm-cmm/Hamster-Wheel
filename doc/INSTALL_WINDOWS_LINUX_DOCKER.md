@@ -255,7 +255,7 @@ docker kill --signal=SIGUSR2 hamster   # Nạp code PHP mới được mount t�
 
 ### 4.4. Ghép Hamster Wheel với image PHP chính thức (`php:8.5-cli-bookworm`)
 
-Image mặc định không nhúng PHP để giữ kích thước nhỏ và tách biệt chu kỳ cập nhật PHP. Để chạy ứng dụng PHP/Laravel trong một container gọn nhẹ (số worker và bộ nhớ đặt bằng `-e HAMSTER_PHP_WORKERS=auto -e HAMSTER_PHP_MEMORY_LIMIT=256M`, xem [`GUIDE_DOCKER.md`](GUIDE_DOCKER.md) mục 5):
+Image mặc định không nhúng PHP để giữ kích thước nhỏ và tách biệt chu kỳ cập nhật PHP. Để chạy ứng dụng PHP/Laravel trong một container gọn nhẹ (số worker và bộ nhớ đặt bằng `-e HAMSTER_PHP_WORKERS=auto -e HAMSTER_PHP_MEMORY_LIMIT=256M`; từ bản sau 1.1.0 bật OPcache và JIT bằng `-e HAMSTER_PHP_OPCACHE=jit`; xem [`GUIDE_DOCKER.md`](GUIDE_DOCKER.md) mục 5):
 
 ```dockerfile
 FROM hamster-wheel:1.1.0 AS hamster
@@ -264,10 +264,6 @@ FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
 COPY --from=hamster /usr/share/doc/hamster-wheel /usr/share/doc/hamster-wheel
-
-# OPcache và JIT: PHP tắt cả hai với worker nếu không có dòng này. JIT cần PHP 8.5.14 trở lên
-RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
-  > "$PHP_INI_DIR/conf.d/hamster.ini"
 
 RUN groupadd --system --gid 10001 hamster-wheel \
  && useradd --system --uid 10001 --gid hamster-wheel --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin hamster-wheel

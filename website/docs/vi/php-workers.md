@@ -76,21 +76,24 @@ Bắt đầu từ đó rồi điều chỉnh:
 
 OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. **PHP tắt cả hai với worker**, vì worker là chương trình dòng lệnh, và image PHP chính thức cũng để nguyên như vậy. Ứng dụng vẫn chạy khi không có chúng, chỉ chậm hơn.
 
-**Trong Docker,** thêm dòng này vào `Dockerfile`, phía trên dòng `USER`, rồi build lại image:
+**Trong Docker,** đặt thêm một biến môi trường:
 
 @@code
 
-**Trên Debian và Ubuntu,** đổi đường dẫn theo phiên bản PHP của bạn:
+**Không dùng Docker,** ghi vào `hamster.toml` rồi khởi động lại máy chủ:
 
 @@code
 
-**Trên Windows,** ghi hai dòng này vào file `php.ini` nằm cạnh `php.exe`, rồi khởi động lại máy chủ:
+| Giá trị | Bạn có |
+| --- | --- |
+| `on` | OPcache |
+| `jit` | OPcache và JIT |
+| `off` | Không có cả hai, và không cảnh báo nữa |
+| Không đặt | Theo thiết lập của PHP, thường là không có cả hai |
 
-@@code
+> **Thiết lập này cần bản sau 1.1.0.** Bản 1.1.0 bỏ qua biến và từ chối `opcache` trong file. Với bản đó, hãy dùng [thiết lập của PHP](#opcache-ini).
 
-Muốn dùng OPcache mà không dùng JIT, bỏ các dòng `opcache.jit`.
-
-> **JIT cần bản PHP đã vá lỗi bảo mật:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật `prefork` hoặc trên Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)).
+**JIT cần bản PHP đã vá lỗi bảo mật:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật `prefork` hoặc trên Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). Khi đó `jit` chỉ bật OPcache, không bật JIT, và log ghi rõ lý do.
 
 ### Nhanh hơn bao nhiêu {#opcache-gain}
 
@@ -103,11 +106,11 @@ Số request mỗi giây so với khi tắt OPcache, đo với một ứng dụn
 
 Ứng dụng có cơ sở dữ liệu, các phiên bản PHP khác và Windows chưa được đo, nên hãy so sánh trên chính các trang của bạn.
 
-Mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, `prefork = true` cho chúng dùng chung một bộ đệm, và con số đó là 100 MB. Đừng dùng `opcache.jit=function`: Laravel chạy chậm đi.
+Mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, `prefork = true` cho chúng dùng chung một bộ đệm, và con số đó là 100 MB.
 
 ### Kiểm tra {#opcache-check}
 
-Các bản sau 1.1.0 ghi rõ PHP đang chạy thế nào trong log và trong `--validate`, và cảnh báo khi OPcache tắt. Máy chủ vẫn khởi động trong mọi trường hợp.
+Máy chủ ghi rõ PHP đang chạy thế nào trong log và trong `--validate`, và cảnh báo khi OPcache tắt mà bạn chưa chọn gì. Nó vẫn khởi động trong mọi trường hợp.
 
 @@code
 
@@ -115,9 +118,21 @@ Các bản sau 1.1.0 ghi rõ PHP đang chạy thế nào trong log và trong `--
 
 ### Khi bạn sửa code {#opcache-code}
 
-Khi OPcache bật, worker giữ cả những file mà PHP đọc lại ở mỗi request, như template. Hãy [thay các worker](docs:laravel-symfony#deploy) sau mỗi lần sửa. Trên máy phát triển, thêm `opcache.revalidate_freq=0` là template vừa sửa hiện ra ngay.
+Khi OPcache bật, worker giữ cả những file mà PHP đọc lại ở mỗi request, như template. Hãy [thay các worker](docs:laravel-symfony#deploy) sau mỗi lần sửa. Trên máy phát triển, dùng `off`, hoặc thêm `opcache.revalidate_freq=0` vào `php.ini`, là template vừa sửa hiện ra ngay.
 
 Trên Windows, giữ `opcache.validate_timestamps` ở `1`. Nếu đặt `0`, `reload-workers` vẫn giữ code cũ, và chỉ khởi động lại máy chủ mới nạp code mới.
+
+### Đặt trong PHP {#opcache-ini}
+
+Cách này dùng được với mọi bản Hamster Wheel. Trong `Dockerfile`, phía trên dòng `USER`, rồi build lại image:
+
+@@code
+
+Trên Debian và Ubuntu, đổi đường dẫn theo phiên bản PHP của bạn:
+
+@@code
+
+Trên Windows, ghi `opcache.enable_cli=1` và `opcache.jit=tracing` vào file `php.ini` nằm cạnh `php.exe`, rồi khởi động lại máy chủ. Muốn chỉ dùng OPcache, bỏ các dòng `opcache.jit`. Đừng dùng `opcache.jit=function`: Laravel chạy chậm đi.
 
 ## Kiểm tra giá trị đang chạy {#check}
 
@@ -141,7 +156,7 @@ Xem container thực sự dùng bao nhiêu bộ nhớ:
 | Các trang tải lần lượt từng trang | Chỉ có một worker | Đặt `workers` |
 | `503` kèm `PHP Worker Queue Full`, log có `is full` | Mọi worker đều bận và hàng đợi đã đầy | Tìm trang chậm, rồi tăng số worker |
 | `502` kèm `PHP Worker Unavailable`, hoặc trang `500`, và log có `Allowed memory size of ... bytes exhausted` | Một request cần nhiều hơn phần bộ nhớ của nó | Tăng bộ nhớ, hoặc để trang dùng ít hơn |
-| Log có `runs PHP without OPcache` | PHP tắt OPcache với worker | [Bật lên](#opcache), hoặc để nguyên: ứng dụng vẫn chạy |
+| Log có `runs PHP without OPcache` | PHP tắt OPcache với worker | [Bật lên](#opcache), hoặc đặt `off` để tắt cảnh báo |
 | Log có `out of memory` và `SIGKILL` | Container hoặc máy chủ hết bộ nhớ | Giảm số worker, giảm bộ nhớ mỗi worker, hoặc dùng container lớn hơn |
 | `may need more memory than there is` lúc khởi động | Số worker × bộ nhớ lớn hơn giới hạn | Giảm một trong hai trước khi sự cố xảy ra |
 | `504` kèm `PHP Worker Execution Timeout` | Trang chạy lâu hơn `request_timeout` | Không phải do bộ nhớ. Xem [các thiết lập hữu ích](docs:laravel-symfony#settings) |

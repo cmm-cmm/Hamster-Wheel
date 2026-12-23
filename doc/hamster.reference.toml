@@ -223,12 +223,15 @@ compress = ["zstd", "br", "gzip"]
 executable = "/usr/bin/php"   # the PHP CLI binary itself, not a wrapper
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
 # How many requests PHP handles at once, and how much memory each may use:
-# doc/PHP_SIZING.md. HAMSTER_PHP_WORKERS and HAMSTER_PHP_MEMORY_LIMIT in the
-# environment replace these two keys in every PHP location.
+# doc/PHP_SIZING.md. HAMSTER_PHP_WORKERS, HAMSTER_PHP_MEMORY_LIMIT and
+# HAMSTER_PHP_OPCACHE in the environment replace these three keys in every PHP
+# location.
 workers = 4                   # 1-64, or "auto": two per CPU, as far as the
                               # container's or machine's memory allows. Default 1.
 memory_limit = "256M"         # PHP's memory_limit for each worker, 16M-1024G or "-1".
                               # Absent: php.ini, or PHP's own 128M without one.
+opcache = "jit"               # PHP's OPcache: "on", "jit" (with the tracing JIT) or "off".
+                              # Absent: php.ini, or off without one. After 1.1.0.
 queue_capacity = 32           # requests waiting for a worker, 1-128. Default workers x 8.
 request_timeout = 30          # seconds, 1-3600. Default 5.
 startup_timeout = 30          # seconds, 1-300. Default 5.

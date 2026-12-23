@@ -46,11 +46,8 @@ Với WordPress và các ứng dụng truyền thống, hãy chạy PHP-FPM tron
 Image Hamster Wheel không có PHP, nên hãy chép máy chủ vào image PHP chính thức. Ứng dụng cần có [Laravel Octane](docs:laravel-symfony#laravel).
 
 @@code
-@@ # PHP leaves OPcache and JIT off for workers unless told otherwise => # PHP tắt OPcache và JIT với worker nếu bạn không đặt gì
 
-Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image.
-
-Build bằng `docker build --pull -t my-app .` để có bản PHP mới nhất: JIT cần PHP 8.5.14 trở lên. Mục [OPcache và JIT](docs:php-workers#opcache) giải thích hai thiết lập này.
+Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image. Để PHP chạy nhanh hơn, hãy bật [OPcache và JIT](docs:php-workers#opcache).
 
 ## Worker và bộ nhớ {#workers}
 

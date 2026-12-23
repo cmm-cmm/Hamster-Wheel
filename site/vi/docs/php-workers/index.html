@@ -171,32 +171,43 @@ hamster-wheel --version            # Linux và Windows</pre></div>
 <ul><li><strong>Các trang chủ yếu chờ</strong> cơ sở dữ liệu hoặc dịch vụ khác: đặt một số lớn hơn thay cho <code>auto</code>, ví dụ gấp đôi.</li><li><strong>Có trang cần nhiều bộ nhớ</strong>, như xuất dữ liệu hoặc xử lý ảnh: tăng bộ nhớ, và giảm số worker nếu không còn đủ chỗ cho cả hai.</li><li><strong>Giữ số worker × bộ nhớ thấp hơn bộ nhớ của máy.</strong> Thiết lập bộ nhớ là mức trần, không phải phần giữ trước: worker lúc rảnh dùng ít hơn nhiều. Nhưng khi hết bộ nhớ, hệ thống sẽ dừng worker ngay giữa request.</li></ul>
 <h2 id="opcache">OPcache và JIT<a class="anchor" href="#opcache" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịch tiếp những phần chạy nhiều nhất thành mã máy. <strong>PHP tắt cả hai với worker</strong>, vì worker là chương trình dòng lệnh, và image PHP chính thức cũng để nguyên như vậy. Ứng dụng vẫn chạy khi không có chúng, chỉ chậm hơn.</p>
-<p><strong>Trong Docker,</strong> thêm dòng này vào <code>Dockerfile</code>, phía trên dòng <code>USER</code>, rồi build lại image:</p>
-<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
-  &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
-<p><strong>Trên Debian và Ubuntu,</strong> đổi đường dẫn theo phiên bản PHP của bạn:</p>
-<div class="cmd"><pre tabindex="0">printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
-  opcache.jit_buffer_size=64M \
-  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
-sudo systemctl restart hamster-wheel</pre></div>
-<p><strong>Trên Windows,</strong> ghi hai dòng này vào file <code>php.ini</code> nằm cạnh <code>php.exe</code>, rồi khởi động lại máy chủ:</p>
-<div class="cmd"><div class="cmd-head">php.ini</div><pre tabindex="0">opcache.enable_cli=1
-opcache.jit=tracing</pre></div>
-<p>Muốn dùng OPcache mà không dùng JIT, bỏ các dòng <code>opcache.jit</code>.</p>
-<div class="note"><p><strong>JIT cần bản PHP đã vá lỗi bảo mật:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật <code>prefork</code> hoặc trên Windows (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>).</p></div>
+<p><strong>Trong Docker,</strong> đặt thêm một biến môi trường:</p>
+<div class="cmd"><pre tabindex="0">docker run -d --init --name my-app \
+  -p 8080:8080 \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  -e HAMSTER_PHP_OPCACHE=jit \
+  my-app</pre></div>
+<p><strong>Không dùng Docker,</strong> ghi vào <code>hamster.toml</code> rồi khởi động lại máy chủ:</p>
+<div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
+<span class="k">opcache</span> = <span class="v">"jit"</span></pre></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Giá trị</th><th scope="col">Bạn có</th></tr></thead><tbody><tr><td><code>on</code></td><td>OPcache</td></tr><tr><td><code>jit</code></td><td>OPcache và JIT</td></tr><tr><td><code>off</code></td><td>Không có cả hai, và không cảnh báo nữa</td></tr><tr><td>Không đặt</td><td>Theo thiết lập của PHP, thường là không có cả hai</td></tr></tbody></table></div>
+<div class="note"><p><strong>Thiết lập này cần bản sau 1.1.0.</strong> Bản 1.1.0 bỏ qua biến và từ chối <code>opcache</code> trong file. Với bản đó, hãy dùng <a href="#opcache-ini">thiết lập của PHP</a>.</p></div>
+<p><strong>JIT cần bản PHP đã vá lỗi bảo mật:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật <code>prefork</code> hoặc trên Windows (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>). Khi đó <code>jit</code> chỉ bật OPcache, không bật JIT, và log ghi rõ lý do.</p>
 <h3 id="opcache-gain">Nhanh hơn bao nhiêu<a class="anchor" href="#opcache-gain" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>Số request mỗi giây so với khi tắt OPcache, đo với một ứng dụng Laravel 12 nhỏ trên Linux, PHP 8.5.14, 4 worker và 16 kết nối:</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Trang</th><th scope="col">OPcache</th><th scope="col">OPcache và JIT</th></tr></thead><tbody><tr><td><code>/login</code></td><td>+3%</td><td>+14%</td></tr><tr><td>Trang chào mừng</td><td>+18%</td><td>+31%</td></tr></tbody></table></div>
 <p>Ứng dụng có cơ sở dữ liệu, các phiên bản PHP khác và Windows chưa được đo, nên hãy so sánh trên chính các trang của bạn.</p>
-<p>Mỗi worker có bộ đệm riêng, nằm ngoài <code>memory_limit</code>: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, <code>prefork = true</code> cho chúng dùng chung một bộ đệm, và con số đó là 100 MB. Đừng dùng <code>opcache.jit=function</code>: Laravel chạy chậm đi.</p>
+<p>Mỗi worker có bộ đệm riêng, nằm ngoài <code>memory_limit</code>: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, <code>prefork = true</code> cho chúng dùng chung một bộ đệm, và con số đó là 100 MB.</p>
 <h3 id="opcache-check">Kiểm tra<a class="anchor" href="#opcache-check" aria-hidden="true" tabindex="-1">#</a></h3>
-<p>Các bản sau 1.1.0 ghi rõ PHP đang chạy thế nào trong log và trong <code>--validate</code>, và cảnh báo khi OPcache tắt. Máy chủ vẫn khởi động trong mọi trường hợp.</p>
+<p>Máy chủ ghi rõ PHP đang chạy thế nào trong log và trong <code>--validate</code>, và cảnh báo khi OPcache tắt mà bạn chưa chọn gì. Nó vẫn khởi động trong mọi trường hợp.</p>
 <div class="cmd"><pre tabindex="0">docker logs my-app 2&gt;&amp;1 | grep OPcache</pre></div>
 <div class="cmd cmd-out"><pre tabindex="0">PHP worker pool localhost/: PHP 8.5.14,
-  OPcache on, JIT on (tracing)</pre></div>
+  OPcache on, JIT on (tracing);
+  from HAMSTER_PHP_OPCACHE=jit</pre></div>
 <h3 id="opcache-code">Khi bạn sửa code<a class="anchor" href="#opcache-code" aria-hidden="true" tabindex="-1">#</a></h3>
-<p>Khi OPcache bật, worker giữ cả những file mà PHP đọc lại ở mỗi request, như template. Hãy <a href="/vi/docs/laravel-symfony/#deploy">thay các worker</a> sau mỗi lần sửa. Trên máy phát triển, thêm <code>opcache.revalidate_freq=0</code> là template vừa sửa hiện ra ngay.</p>
+<p>Khi OPcache bật, worker giữ cả những file mà PHP đọc lại ở mỗi request, như template. Hãy <a href="/vi/docs/laravel-symfony/#deploy">thay các worker</a> sau mỗi lần sửa. Trên máy phát triển, dùng <code>off</code>, hoặc thêm <code>opcache.revalidate_freq=0</code> vào <code>php.ini</code>, là template vừa sửa hiện ra ngay.</p>
 <p>Trên Windows, giữ <code>opcache.validate_timestamps</code> ở <code>1</code>. Nếu đặt <code>0</code>, <code>reload-workers</code> vẫn giữ code cũ, và chỉ khởi động lại máy chủ mới nạp code mới.</p>
+<h3 id="opcache-ini">Đặt trong PHP<a class="anchor" href="#opcache-ini" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Cách này dùng được với mọi bản Hamster Wheel. Trong <code>Dockerfile</code>, phía trên dòng <code>USER</code>, rồi build lại image:</p>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
+<p>Trên Debian và Ubuntu, đổi đường dẫn theo phiên bản PHP của bạn:</p>
+<div class="cmd"><pre tabindex="0">printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
+  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel</pre></div>
+<p>Trên Windows, ghi <code>opcache.enable_cli=1</code> và <code>opcache.jit=tracing</code> vào file <code>php.ini</code> nằm cạnh <code>php.exe</code>, rồi khởi động lại máy chủ. Muốn chỉ dùng OPcache, bỏ các dòng <code>opcache.jit</code>. Đừng dùng <code>opcache.jit=function</code>: Laravel chạy chậm đi.</p>
 <h2 id="check">Kiểm tra giá trị đang chạy<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Máy chủ ghi các giá trị đang dùng vào log lúc khởi động:</p>
 <div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>
@@ -213,7 +224,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <p>Xem container thực sự dùng bao nhiêu bộ nhớ:</p>
 <div class="cmd"><pre tabindex="0">docker stats --no-stream my-app</pre></div>
 <h2 id="signs">Các dấu hiệu thường gặp<a class="anchor" href="#signs" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Bạn thấy</th><th scope="col">Nghĩa là</th><th scope="col">Cách xử lý</th></tr></thead><tbody><tr><td>Các trang tải lần lượt từng trang</td><td>Chỉ có một worker</td><td>Đặt <code>workers</code></td></tr><tr><td><code>503</code> kèm <code>PHP Worker Queue Full</code>, log có <code>is full</code></td><td>Mọi worker đều bận và hàng đợi đã đầy</td><td>Tìm trang chậm, rồi tăng số worker</td></tr><tr><td><code>502</code> kèm <code>PHP Worker Unavailable</code>, hoặc trang <code>500</code>, và log có <code>Allowed memory size of ... bytes exhausted</code></td><td>Một request cần nhiều hơn phần bộ nhớ của nó</td><td>Tăng bộ nhớ, hoặc để trang dùng ít hơn</td></tr><tr><td>Log có <code>runs PHP without OPcache</code></td><td>PHP tắt OPcache với worker</td><td><a href="#opcache">Bật lên</a>, hoặc để nguyên: ứng dụng vẫn chạy</td></tr><tr><td>Log có <code>out of memory</code> và <code>SIGKILL</code></td><td>Container hoặc máy chủ hết bộ nhớ</td><td>Giảm số worker, giảm bộ nhớ mỗi worker, hoặc dùng container lớn hơn</td></tr><tr><td><code>may need more memory than there is</code> lúc khởi động</td><td>Số worker × bộ nhớ lớn hơn giới hạn</td><td>Giảm một trong hai trước khi sự cố xảy ra</td></tr><tr><td><code>504</code> kèm <code>PHP Worker Execution Timeout</code></td><td>Trang chạy lâu hơn <code>request_timeout</code></td><td>Không phải do bộ nhớ. Xem <a href="/vi/docs/laravel-symfony/#settings">các thiết lập hữu ích</a></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Bạn thấy</th><th scope="col">Nghĩa là</th><th scope="col">Cách xử lý</th></tr></thead><tbody><tr><td>Các trang tải lần lượt từng trang</td><td>Chỉ có một worker</td><td>Đặt <code>workers</code></td></tr><tr><td><code>503</code> kèm <code>PHP Worker Queue Full</code>, log có <code>is full</code></td><td>Mọi worker đều bận và hàng đợi đã đầy</td><td>Tìm trang chậm, rồi tăng số worker</td></tr><tr><td><code>502</code> kèm <code>PHP Worker Unavailable</code>, hoặc trang <code>500</code>, và log có <code>Allowed memory size of ... bytes exhausted</code></td><td>Một request cần nhiều hơn phần bộ nhớ của nó</td><td>Tăng bộ nhớ, hoặc để trang dùng ít hơn</td></tr><tr><td>Log có <code>runs PHP without OPcache</code></td><td>PHP tắt OPcache với worker</td><td><a href="#opcache">Bật lên</a>, hoặc đặt <code>off</code> để tắt cảnh báo</td></tr><tr><td>Log có <code>out of memory</code> và <code>SIGKILL</code></td><td>Container hoặc máy chủ hết bộ nhớ</td><td>Giảm số worker, giảm bộ nhớ mỗi worker, hoặc dùng container lớn hơn</td></tr><tr><td><code>may need more memory than there is</code> lúc khởi động</td><td>Số worker × bộ nhớ lớn hơn giới hạn</td><td>Giảm một trong hai trước khi sự cố xảy ra</td></tr><tr><td><code>504</code> kèm <code>PHP Worker Execution Timeout</code></td><td>Trang chạy lâu hơn <code>request_timeout</code></td><td>Không phải do bộ nhớ. Xem <a href="/vi/docs/laravel-symfony/#settings">các thiết lập hữu ích</a></td></tr></tbody></table></div>
 <h2 id="older">Cách đặt cho bản 1.0.1<a class="anchor" href="#older" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Ghi số worker vào <code>hamster.toml</code>:</p>
 <div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
