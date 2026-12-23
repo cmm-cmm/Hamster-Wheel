@@ -386,6 +386,15 @@ p { margin: 0 0 1em; }
   background: rgba(255, 255, 255, 0.07); color: #f1f5f9;
   font: 700 0.75rem/1.2 var(--font); cursor: pointer;
 }
+/* A block without a title bar gives the button its own space, never the code's. */
+.cmd-bare { display: flex; align-items: flex-start; }
+.cmd-bare pre { flex: 1; min-width: 0; }
+.cmd-bare .copy { position: static; flex: none; margin: 9px 10px 9px 0; }
+@media (max-width: 620px) {
+  .cmd-bare { flex-direction: column-reverse; align-items: stretch; }
+  .cmd-bare .copy { align-self: flex-end; margin: 8px 10px 0 0; }
+  .cmd.cmd-bare pre { flex: none; padding-top: 6px; }
+}
 .copy:hover { border-color: var(--accent); }
 .copy[data-done] { border-color: var(--green); color: #4ade80; }
 

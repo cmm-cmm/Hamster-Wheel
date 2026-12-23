@@ -45,7 +45,7 @@ _months = "January February March April May June July August September October N
 RELEASE["RELEASE_DATE_EN"] = f"{_months[_month - 1]} {_day}, {_year}"
 RELEASE["RELEASE_DATE_VI"] = f"{_day}/{_month}/{_year}"
 UPDATED = "2026-12-23"  # last content change; dateModified and the sitemap
-ASSETS = "4"  # ?v= of site.css and site.js, which are cached for a day
+ASSETS = "5"  # ?v= of site.css and site.js, which are cached for a day
 
 LANGS = ("en", "vi")
 GROUPS = [
