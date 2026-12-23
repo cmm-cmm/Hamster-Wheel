@@ -661,6 +661,49 @@ async fn absolute_form_becomes_origin_form_under_the_routed_authority() {
 }
 
 #[tokio::test]
+async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
+    let listener = upstream_listener(None).await;
+    let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+    let proxy = Proxy::start(&upstream).await;
+    let mut stream = client(proxy.address).await;
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX_Forwarded_For: 203.0.113.9\r\nX-Forwarded_Proto: https\r\nX.Real.IP: 203.0.113.9\r\nTransfer_Encoding: chunked\r\nX-Tenant: a\r\nX_Tenant: b\r\napi_key: kept\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut origin = accept(&listener).await;
+    let head = read_head(&mut origin, &mut Vec::new()).await.unwrap();
+    let mut names: Vec<String> = head
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "api_key",
+            "host",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-tenant",
+        ],
+        "{head}"
+    );
+    assert_eq!(header_values(&head, "x-forwarded-for"), ["127.0.0.1"]);
+    assert_eq!(header_values(&head, "x-forwarded-proto"), ["http"]);
+    assert_eq!(header_values(&head, "x-tenant"), ["a"]);
+    origin
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let (response, _) = read_response(&mut stream, &mut Vec::new(), false).await;
+    assert_eq!(status(&response), 200);
+    proxy.stop().await;
+}
+
+#[tokio::test]
 async fn a_get_with_a_chunked_body_keeps_its_body() {
     // Hyper's client assumes a GET of unknown length has no body and would
     // silently send none unless chunked framing is explicit.

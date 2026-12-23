@@ -155,12 +155,14 @@ namespace {
             ['host', 'example.test'],
             ['x-forwarded-proto', 'https'],
             ['forwarded', 'proto=https'],
+            ['proxy', 'http://203.0.113.9'],
         ],
         'body' => '',
     ]);
     check('a forged forwarding scheme does not change REQUEST_SCHEME', $forged->server['REQUEST_SCHEME'], 'http');
     check('a forged forwarding scheme does not set HTTPS', $forged->server['HTTPS'], 'off');
     check('a forged forwarding scheme stays an ordinary header', $forged->server['HTTP_X_FORWARDED_PROTO'], 'https');
+    check('a Proxy header sets no HTTP_PROXY', array_key_exists('HTTP_PROXY', $forged->server), false);
     check('an IPv6 effective authority yields an unbracketed SERVER_NAME', hamster_authority_hostname('[2001:db8::1]:8080'), '2001:db8::1');
 
     // --- field names -----------------------------------------------------
