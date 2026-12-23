@@ -219,6 +219,8 @@ COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
 RUN docker-php-ext-install pdo_mysql \
  &amp;&amp; useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
+<span class="c"># PHP tắt OPcache và JIT với worker nếu bạn không đặt gì</span>
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' &gt; "$PHP_INI_DIR/conf.d/hamster.ini"
 
 WORKDIR /var/www/app
 COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
@@ -229,6 +231,7 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
 <p>Dùng <code>hamster.toml</code> ở trang <a href="/vi/docs/laravel-symfony/#laravel">Laravel và Symfony</a>, với <code>executable = "/usr/local/bin/php"</code>. Chép chương trình và thư mục <code>php-worker</code> từ cùng một phiên bản image.</p>
+<p>Build bằng <code>docker build --pull -t my-app .</code> để có bản PHP mới nhất: JIT cần PHP 8.5.14 trở lên. Mục <a href="/vi/docs/php-workers/#opcache">OPcache và JIT</a> giải thích hai thiết lập này.</p>
 <h2 id="workers">Worker và bộ nhớ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Mỗi worker xử lý một request tại một thời điểm, còn <code>memory_limit</code> là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có <strong>1 worker với 128 MB</strong>: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có <code>php.ini</code>. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.</p>
 <p>Đặt cả hai khi chạy container:</p>

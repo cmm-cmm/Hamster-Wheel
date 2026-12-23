@@ -164,6 +164,16 @@ Chọn giá trị theo cỡ máy và cách kiểm tra: [`PHP_SIZING.md`](PHP_SIZ
 journalctl -u hamster-wheel -b | grep 'worker pool'
 ```
 
+**OPcache và JIT:** PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, kể cả khi PHP-FPM trên cùng máy đang dùng OPcache. Bật cho worker (đổi `8.5` theo bản PHP của bạn; PHP 8.4 trở xuống cần gói `php8.4-opcache`):
+
+```sh
+printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel
+journalctl -u hamster-wheel -b | grep OPcache
+```
+
+Các bản sau 1.1.0 ghi vào log OPcache và JIT đang bật hay tắt, và cảnh báo khi OPcache tắt; máy chủ vẫn chạy bình thường. JIT cần PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên (CVE-2026-150691), nhất là khi dùng `prefork = true`; muốn tắt JIT thì đặt `opcache.jit=disable`. Khi OPcache bật, sau mỗi lần sửa code hoặc template hãy gửi `SIGUSR2` để thay worker. Mức tăng tốc, bộ nhớ và chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
+
 Muốn đặt bằng biến môi trường thay cho file, thêm `Environment=HAMSTER_PHP_WORKERS=auto HAMSTER_PHP_MEMORY_LIMIT=256M` vào `[Service]` trong override unit bên dưới.
 
 Nếu ứng dụng PHP cần ghi vào `/var/www/app/storage`, tạo systemd drop-in override:

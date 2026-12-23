@@ -53,7 +53,7 @@ cd C:\hamster
 .\hamster-wheel.exe --config C:\hamster\hamster.toml
 ```
 
-- `--validate` biên dịch toàn bộ cấu hình (TLS, đường dẫn gốc, PHP path, upstream, headers) mà **không mở port, không spawn worker, không tạo file log**, nên luôn an toàn để chạy song song khi server đang phục vụ.
+- `--validate` biên dịch toàn bộ cấu hình (TLS, đường dẫn gốc, PHP path, upstream, headers) mà **không mở port, không spawn worker, không tạo file log** (chỉ chạy `php.exe` trong chốc lát để hỏi thiết lập của nó), nên luôn an toàn để chạy song song khi server đang phục vụ.
 - Mở PowerShell thứ hai để kiểm tra:
 
 ```powershell
@@ -161,6 +161,17 @@ max_request_body = 2097152    # 2 MiB (tối đa 6 MiB)
 HAMSTER_LARAVEL_PATH = "C:/apps/my-laravel"
 APP_ENV = "production"
 ```
+
+3. **Bật OPcache.** PHP tắt OPcache với chương trình dòng lệnh, mà worker là chương trình dòng lệnh. Thêm vào `C:\php\8.5\php.ini` (chưa có thì chép từ `php.ini-production`), rồi khởi động lại máy chủ:
+
+```ini
+opcache.enable_cli=1
+```
+
+   - Kiểm tra: `.\hamster-wheel.exe --config C:\hamster\hamster.toml --validate` in `php_opcache=... opcache=on`. Các bản sau 1.1.0 cũng ghi trạng thái này vào log lúc khởi động và cảnh báo khi OPcache tắt; máy chủ vẫn chạy bình thường.
+   - **JIT là tùy chọn:** thêm `opcache.jit=tracing`. Trên Windows mọi tiến trình PHP của cùng một tài khoản dùng chung một bộ đệm, nên JIT chỉ an toàn từ PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 (CVE-2026-150691); máy chủ cảnh báo nếu PHP cũ hơn. Tắt bằng `opcache.jit=disable`. Mức tăng tốc trên Windows chưa được đo.
+   - **Giữ `opcache.validate_timestamps=1`** (mặc định). Nếu đặt `0`, `--control reload-workers` vẫn chạy code cũ, vì worker mới dùng chung bộ đệm với worker cũ; khi đó phải khởi động lại máy chủ.
+   - Chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
 
 - **Các adapter có sẵn trong `C:\hamster\php-worker\`:**
   - `worker.php`: mẫu PHP worker thuần.

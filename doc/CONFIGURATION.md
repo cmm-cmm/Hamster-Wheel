@@ -663,7 +663,11 @@ the resources it would serve as `key=value` lines and exits 0. Run it before
 `--control reload`, which compiles the same file inside the running server. Any error is
 reported on stderr with exit 1. It starts nothing: no listener is bound, no PHP
 worker is spawned, no log file is created, so it is safe to run on the machine
-that is currently serving. The last line names what it did **not** check:
+that is currently serving. It does run each pool's PHP for a moment, without the
+application, to report its settings: `php_opcache=localhost/ php=8.5.14
+opcache=off jit=off`, and a `warning=` line when OPcache is off
+(`doc/PHP_SIZING.md`). A PHP that does not answer is `unknown` there, not an
+error. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.
 
 `--config PATH` may also follow the other option (`--validate --config

@@ -1,6 +1,6 @@
 title: PHP workers and memory
 nav: PHP workers and memory
-description: What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.
+description: What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.
 ---
 ## What you get when you set nothing {#default}
 
@@ -98,6 +98,67 @@ Start there, then adjust:
 - **A page needs much memory**, for an export or images: raise the memory, and lower the number of workers if both no longer fit.
 - **Keep workers × memory below what the server has.** The memory setting is a ceiling, not a reservation: a resting worker uses far less. But when memory runs out, the system kills workers in the middle of a request.
 
+## OPcache and JIT {#opcache}
+
+OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. **PHP leaves both off for workers**, because a worker is a command-line program, and the official PHP images do not change that. Your application works without them, only slower.
+
+**In Docker,** add this to your `Dockerfile`, above the `USER` line, and build the image again:
+
+```dockerfile Dockerfile
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
+```
+
+**On Debian and Ubuntu,** with your PHP's version in the path:
+
+```sh
+printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel
+```
+
+**On Windows,** write these two lines in the `php.ini` next to `php.exe`, and restart the server:
+
+```ini php.ini
+opcache.enable_cli=1
+opcache.jit=tracing
+```
+
+For OPcache without the JIT, leave out the `opcache.jit` settings.
+
+> **The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork` and on Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)).
+
+### What you gain {#opcache-gain}
+
+Requests per second compared with OPcache off, for a small Laravel 12 application on Linux with PHP 8.5.14, 4 workers and 16 connections:
+
+| Page | OPcache | OPcache and JIT |
+| --- | --- | --- |
+| `/login` | +3% | +14% |
+| Welcome page | +18% | +31% |
+
+An application with a database, other PHP versions and Windows were not measured, so compare your own pages.
+
+Each worker keeps its own cache, on top of `memory_limit`: the four workers together went from 146 MB to 228 MB with both on. On Linux, `prefork = true` lets them share one, and it was 100 MB. Do not use `opcache.jit=function`: Laravel became slower with it.
+
+### Check it {#opcache-check}
+
+Versions after 1.1.0 say in the log and in `--validate` what PHP really does, and warn when OPcache is off. The server starts either way.
+
+```sh
+docker logs my-app 2>&1 | grep OPcache
+```
+
+```text
+PHP worker pool localhost/: PHP 8.5.14,
+  OPcache on, JIT on (tracing)
+```
+
+### When you change code {#opcache-code}
+
+With OPcache on, a worker also keeps files that PHP reads again for every request, such as templates. [Replace the workers](docs:laravel-symfony#deploy) after every change. On your development machine, add `opcache.revalidate_freq=0` instead, and changed templates show at once.
+
+On Windows, leave `opcache.validate_timestamps` at `1`. With `0`, `reload-workers` keeps the old code, and only a restart loads the new one.
+
 ## Check what is running {#check}
 
 The server writes the values in use to its log when it starts:
@@ -133,6 +194,7 @@ docker stats --no-stream my-app
 | Pages load one after the other | One worker | Set `workers` |
 | `503` with `PHP Worker Queue Full`, and `is full` in the log | Every worker is busy and the queue is full | Look for slow pages, then add workers |
 | `502` with `PHP Worker Unavailable`, or a `500` page, and `Allowed memory size of ... bytes exhausted` in the log | One request needed more than its memory | Raise the memory, or make the page use less |
+| `runs PHP without OPcache` in the log | PHP has OPcache off for workers | [Turn it on](#opcache), or leave it: the application works without |
 | `out of memory` and `SIGKILL` in the log | The container or server ran out of memory | Fewer workers, less memory for each, or a larger container |
 | `may need more memory than there is` at the start | Workers × memory is more than the limit | Lower one of the two before it happens |
 | `504` with `PHP Worker Execution Timeout` | A page took longer than `request_timeout` | Not a memory problem. See [useful settings](docs:laravel-symfony#settings) |

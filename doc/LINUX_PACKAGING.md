@@ -192,6 +192,9 @@ ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 ```
 
+Workers on an official PHP image run without OPcache until the image turns it
+on; `doc/PHP_SIZING.md`, *OPcache and JIT*, has the line.
+
 A binary built on bookworm runs on newer Debian too. A binary built on Ubuntu
 24.04, like the tarball from this host, does not run on bookworm: its glibc
 2.36 lacks the `GLIBC_2.38` and `GLIBC_2.39` symbols, and that was checked.

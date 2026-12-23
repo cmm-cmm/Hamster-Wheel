@@ -29,7 +29,7 @@ Key facts:
 - [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
 - [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
 - [Laravel, Symfony and PSR-15](https://hamsterwheel.konexforge.com/docs/laravel-symfony/): Keep your PHP application loaded between requests, so each one skips the startup work.
-- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.
+- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.
 - [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/): Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
 - [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/): Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
 - [Operations](https://hamsterwheel.konexforge.com/docs/operations/): Reload, stop, logs, health checks and metrics for a server in use.

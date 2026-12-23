@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PHP workers and memory | Hamster Wheel</title>
-<meta name="description" content="What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.">
+<meta name="description" content="What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.">
 <link rel="canonical" href="https://hamsterwheel.konexforge.com/docs/php-workers/">
 <link rel="alternate" hreflang="en" href="https://hamsterwheel.konexforge.com/docs/php-workers/">
 <link rel="alternate" hreflang="vi" href="https://hamsterwheel.konexforge.com/vi/docs/php-workers/">
@@ -16,7 +16,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Hamster Wheel">
 <meta property="og:title" content="PHP workers and memory | Hamster Wheel">
-<meta property="og:description" content="What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.">
+<meta property="og:description" content="What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.">
 <meta property="og:url" content="https://hamsterwheel.konexforge.com/docs/php-workers/">
 <meta property="og:image" content="https://hamsterwheel.konexforge.com/assets/og-image.png?v=5">
 <meta property="og:image:width" content="1200">
@@ -46,7 +46,7 @@
   {
    "@type": "TechArticle",
    "headline": "PHP workers and memory",
-   "description": "What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.",
+   "description": "What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.",
    "url": "https://hamsterwheel.konexforge.com/docs/php-workers/",
    "inLanguage": "en",
    "dateModified": "2026-12-23",
@@ -123,7 +123,7 @@
 </nav></details>
 <main id="main" class="prose">
 <h1>PHP workers and memory</h1>
-<p class="lead">What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.</p>
+<p class="lead">What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.</p>
 <h2 id="default">What you get when you set nothing<a class="anchor" href="#default" aria-hidden="true" tabindex="-1">#</a></h2>
 <p><strong>1 worker, with 128 MB.</strong> This holds for every PHP application that runs through <code>php_worker</code>, in Docker or not.</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col"></th><th scope="col">Value</th><th scope="col">Set by</th></tr></thead><tbody><tr><td>Workers</td><td>1</td><td>Hamster Wheel. One worker handles <strong>one request at a time</strong></td></tr><tr><td>Memory for each</td><td>128 MB</td><td>PHP, when no <code>php.ini</code> says otherwise. The official PHP images come without one</td></tr></tbody></table></div>
@@ -169,6 +169,32 @@ hamster-wheel --version            # Linux and Windows</pre></div>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Server</th><th scope="col">Memory</th><th scope="col">Workers</th></tr></thead><tbody><tr><td>1 CPU, 512 MB</td><td><code>128M</code></td><td>2</td></tr><tr><td>1 CPU, 1 GB</td><td><code>256M</code></td><td>2</td></tr><tr><td>2 CPU, 2 GB</td><td><code>256M</code></td><td>4</td></tr><tr><td>2 CPU, 4 GB</td><td><code>256M</code></td><td>4</td></tr><tr><td>4 CPU, 4 GB</td><td><code>256M</code></td><td>8</td></tr><tr><td>4 CPU, 8 GB</td><td><code>512M</code></td><td>8</td></tr><tr><td>8 CPU, 16 GB</td><td><code>512M</code></td><td>16</td></tr></tbody></table></div>
 <p>Start there, then adjust:</p>
 <ul><li><strong>Pages mostly wait</strong> for a database or another service: set a higher number instead of <code>auto</code>, for example twice as many.</li><li><strong>A page needs much memory</strong>, for an export or images: raise the memory, and lower the number of workers if both no longer fit.</li><li><strong>Keep workers × memory below what the server has.</strong> The memory setting is a ceiling, not a reservation: a resting worker uses far less. But when memory runs out, the system kills workers in the middle of a request.</li></ul>
+<h2 id="opcache">OPcache and JIT<a class="anchor" href="#opcache" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. <strong>PHP leaves both off for workers</strong>, because a worker is a command-line program, and the official PHP images do not change that. Your application works without them, only slower.</p>
+<p><strong>In Docker,</strong> add this to your <code>Dockerfile</code>, above the <code>USER</code> line, and build the image again:</p>
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' &gt; "$PHP_INI_DIR/conf.d/hamster.ini"</pre></div>
+<p><strong>On Debian and Ubuntu,</strong> with your PHP's version in the path:</p>
+<div class="cmd"><pre tabindex="0">printf 'opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n' \
+  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel</pre></div>
+<p><strong>On Windows,</strong> write these two lines in the <code>php.ini</code> next to <code>php.exe</code>, and restart the server:</p>
+<div class="cmd"><div class="cmd-head">php.ini</div><pre tabindex="0">opcache.enable_cli=1
+opcache.jit=tracing</pre></div>
+<p>For OPcache without the JIT, leave out the <code>opcache.jit</code> settings.</p>
+<div class="note"><p><strong>The JIT needs a PHP with a security fix:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with <code>prefork</code> and on Windows (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>).</p></div>
+<h3 id="opcache-gain">What you gain<a class="anchor" href="#opcache-gain" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Requests per second compared with OPcache off, for a small Laravel 12 application on Linux with PHP 8.5.14, 4 workers and 16 connections:</p>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Page</th><th scope="col">OPcache</th><th scope="col">OPcache and JIT</th></tr></thead><tbody><tr><td><code>/login</code></td><td>+3%</td><td>+14%</td></tr><tr><td>Welcome page</td><td>+18%</td><td>+31%</td></tr></tbody></table></div>
+<p>An application with a database, other PHP versions and Windows were not measured, so compare your own pages.</p>
+<p>Each worker keeps its own cache, on top of <code>memory_limit</code>: the four workers together went from 146 MB to 228 MB with both on. On Linux, <code>prefork = true</code> lets them share one, and it was 100 MB. Do not use <code>opcache.jit=function</code>: Laravel became slower with it.</p>
+<h3 id="opcache-check">Check it<a class="anchor" href="#opcache-check" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>Versions after 1.1.0 say in the log and in <code>--validate</code> what PHP really does, and warn when OPcache is off. The server starts either way.</p>
+<div class="cmd"><pre tabindex="0">docker logs my-app 2&gt;&amp;1 | grep OPcache</pre></div>
+<div class="cmd cmd-out"><pre tabindex="0">PHP worker pool localhost/: PHP 8.5.14,
+  OPcache on, JIT on (tracing)</pre></div>
+<h3 id="opcache-code">When you change code<a class="anchor" href="#opcache-code" aria-hidden="true" tabindex="-1">#</a></h3>
+<p>With OPcache on, a worker also keeps files that PHP reads again for every request, such as templates. <a href="/docs/laravel-symfony/#deploy">Replace the workers</a> after every change. On your development machine, add <code>opcache.revalidate_freq=0</code> instead, and changed templates show at once.</p>
+<p>On Windows, leave <code>opcache.validate_timestamps</code> at <code>1</code>. With <code>0</code>, <code>reload-workers</code> keeps the old code, and only a restart loads the new one.</p>
 <h2 id="check">Check what is running<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The server writes the values in use to its log when it starts:</p>
 <div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>
@@ -185,7 +211,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <p>To see how much memory the container really uses:</p>
 <div class="cmd"><pre tabindex="0">docker stats --no-stream my-app</pre></div>
 <h2 id="signs">What the usual signs mean<a class="anchor" href="#signs" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">You see</th><th scope="col">Meaning</th><th scope="col">What to do</th></tr></thead><tbody><tr><td>Pages load one after the other</td><td>One worker</td><td>Set <code>workers</code></td></tr><tr><td><code>503</code> with <code>PHP Worker Queue Full</code>, and <code>is full</code> in the log</td><td>Every worker is busy and the queue is full</td><td>Look for slow pages, then add workers</td></tr><tr><td><code>502</code> with <code>PHP Worker Unavailable</code>, or a <code>500</code> page, and <code>Allowed memory size of ... bytes exhausted</code> in the log</td><td>One request needed more than its memory</td><td>Raise the memory, or make the page use less</td></tr><tr><td><code>out of memory</code> and <code>SIGKILL</code> in the log</td><td>The container or server ran out of memory</td><td>Fewer workers, less memory for each, or a larger container</td></tr><tr><td><code>may need more memory than there is</code> at the start</td><td>Workers × memory is more than the limit</td><td>Lower one of the two before it happens</td></tr><tr><td><code>504</code> with <code>PHP Worker Execution Timeout</code></td><td>A page took longer than <code>request_timeout</code></td><td>Not a memory problem. See <a href="/docs/laravel-symfony/#settings">useful settings</a></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">You see</th><th scope="col">Meaning</th><th scope="col">What to do</th></tr></thead><tbody><tr><td>Pages load one after the other</td><td>One worker</td><td>Set <code>workers</code></td></tr><tr><td><code>503</code> with <code>PHP Worker Queue Full</code>, and <code>is full</code> in the log</td><td>Every worker is busy and the queue is full</td><td>Look for slow pages, then add workers</td></tr><tr><td><code>502</code> with <code>PHP Worker Unavailable</code>, or a <code>500</code> page, and <code>Allowed memory size of ... bytes exhausted</code> in the log</td><td>One request needed more than its memory</td><td>Raise the memory, or make the page use less</td></tr><tr><td><code>runs PHP without OPcache</code> in the log</td><td>PHP has OPcache off for workers</td><td><a href="#opcache">Turn it on</a>, or leave it: the application works without</td></tr><tr><td><code>out of memory</code> and <code>SIGKILL</code> in the log</td><td>The container or server ran out of memory</td><td>Fewer workers, less memory for each, or a larger container</td></tr><tr><td><code>may need more memory than there is</code> at the start</td><td>Workers × memory is more than the limit</td><td>Lower one of the two before it happens</td></tr><tr><td><code>504</code> with <code>PHP Worker Execution Timeout</code></td><td>A page took longer than <code>request_timeout</code></td><td>Not a memory problem. See <a href="/docs/laravel-symfony/#settings">useful settings</a></td></tr></tbody></table></div>
 <h2 id="older">Settings for version 1.0.1<a class="anchor" href="#older" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Write a number of workers in <code>hamster.toml</code>:</p>
 <div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
@@ -196,7 +222,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
 <p class="doc-meta">For Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
-<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
+<aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#opcache">OPcache and JIT</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
 </div>
 <footer class="foot">
   <div class="wrap">

@@ -191,7 +191,7 @@ index = "index.php"
 
 ## Laravel with Persistent Workers
 
-The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.12 or later.
+The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.14 or later (`docker build --pull` fetches the newest).
 
 `Dockerfile`:
 
@@ -203,6 +203,8 @@ COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
 COPY --from=hamster /usr/share/hamster-wheel/php-worker /usr/share/hamster-wheel/php-worker
 RUN docker-php-ext-install pdo_mysql \
  && useradd --system --uid 10001 --user-group --no-create-home hamster-wheel
+# PHP leaves OPcache and JIT off for workers unless told otherwise
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' > "$PHP_INI_DIR/conf.d/hamster.ini"
 
 WORKDIR /var/www/app
 COPY --chown=hamster-wheel:hamster-wheel . /var/www/app
@@ -309,6 +311,15 @@ docker stats --no-stream my-app
 ```
 
 More on choosing values: [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md).
+
+### OPcache and JIT
+
+PHP keeps both off for command-line programs, and a worker is one, so the official PHP image runs workers **without OPcache** unless you turn it on, as the `Dockerfile` above does. In a small Laravel 12 application on PHP 8.5.14, OPcache gave 3 to 18% more requests per second, and 14 to 31% together with the tracing JIT. A database-heavy application was not measured.
+
+- **Check it** with versions after 1.1.0: `docker logs my-app 2>&1 | grep OPcache`. They also warn when OPcache is off; the server runs either way.
+- **Without JIT:** leave out `opcache.jit=tracing\n`. JIT needs PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1 or later (CVE-2026-150691) when workers share a cache, as with `prefork = true`.
+- **Memory:** each worker has its own cache outside `memory_limit`; four workers went from 146 to 228 MiB with both on. `prefork = true` (needs PHP's `pcntl`) shares one: 100 MiB.
+- **Changed templates** show only after the workers are replaced, as below. For development, add `opcache.revalidate_freq=0`.
 
 ### New Code
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The server says whether OPcache and JIT run**: PHP leaves OPcache off for command-line programs, and workers are command-line programs, so a pool on the official PHP images runs without it. At start and in `--validate` (`php_opcache=` and `warning=` lines) each pool now reports PHP's version, OPcache and JIT as PHP runs them, and warns when OPcache is off or missing, with the setting and the file or Dockerfile line that turns it on. It also warns when the JIT runs with a cache shared between workers (`prefork`, or Windows) on a PHP without the fix for CVE-2026-150691. Nothing is switched on or refused, and no default changes. `--validate` now runs each pool's PHP for a moment to ask (doc/PHP_SIZING.md, "OPcache and JIT").
+- **Guides for OPcache and JIT**: how to turn them on in Docker, on Linux and on Windows, what they gave Laravel, what they cost in memory, and what they change for loading new code. The Laravel Dockerfile examples turn both on.
+
+### Fixed
+- **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
+
 ### Changed
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
 
