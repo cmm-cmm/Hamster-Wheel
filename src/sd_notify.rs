@@ -27,9 +27,10 @@ pub(crate) const ENVIRONMENT: [&str; 3] = ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WA
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
-        ffi::{c_int, c_long},
+        ffi::{c_int, c_long, c_void},
         io,
         os::{
+            fd::{AsRawFd, BorrowedFd},
             linux::net::SocketAddrExt,
             unix::net::{SocketAddr, UnixDatagram},
         },
@@ -104,6 +105,93 @@ mod linux {
         }
     }
 
+    /// Sends `message` with one descriptor attached (`SCM_RIGHTS`), which
+    /// systemd receives as a duplicate. The standard library cannot attach
+    /// descriptors on stable Rust.
+    pub(super) fn send_with_descriptor(message: &str, descriptor: BorrowedFd<'_>) {
+        let Some(target) = target() else {
+            return;
+        };
+        let sent = UnixDatagram::unbound().and_then(|socket| {
+            socket.connect_addr(&target.address)?;
+            sendmsg_with(&socket, message.as_bytes(), descriptor)
+        });
+        if let Err(error) = sent {
+            log_warn!(
+                "handing a listener to systemd over {} failed: {error}; a restart will close it",
+                target.described
+            );
+        }
+    }
+
+    fn sendmsg_with(
+        socket: &UnixDatagram,
+        message: &[u8],
+        descriptor: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        #[repr(C)]
+        struct IoVec {
+            base: *const c_void,
+            length: usize,
+        }
+        // `struct msghdr` and `struct cmsghdr` of 64-bit Linux.
+        #[repr(C)]
+        struct Message {
+            name: *const c_void,
+            name_length: u32,
+            parts: *const IoVec,
+            part_count: usize,
+            control: *const c_void,
+            control_length: usize,
+            flags: c_int,
+        }
+        #[repr(C)]
+        struct Control {
+            length: usize,
+            level: c_int,
+            kind: c_int,
+            descriptor: c_int,
+            padding: c_int,
+        }
+        const SOL_SOCKET: c_int = 1;
+        const SCM_RIGHTS: c_int = 1;
+        const MSG_NOSIGNAL: c_int = 0x4000;
+        const {
+            assert!(cfg!(target_pointer_width = "64"));
+            assert!(size_of::<Control>() == 24);
+        }
+        unsafe extern "C" {
+            fn sendmsg(socket: c_int, message: *const Message, flags: c_int) -> isize;
+        }
+        let part = IoVec {
+            base: message.as_ptr().cast(),
+            length: message.len(),
+        };
+        let control = Control {
+            // CMSG_LEN of one descriptor: the header without the padding.
+            length: size_of::<Control>() - size_of::<c_int>(),
+            level: SOL_SOCKET,
+            kind: SCM_RIGHTS,
+            descriptor: descriptor.as_raw_fd(),
+            padding: 0,
+        };
+        let header = Message {
+            name: std::ptr::null(),
+            name_length: 0,
+            parts: &raw const part,
+            part_count: 1,
+            control: (&raw const control).cast(),
+            control_length: size_of::<Control>(),
+            flags: 0,
+        };
+        // SAFETY: every pointer in `header` refers to a live local for the
+        // length given beside it, and the kernel only reads them.
+        if unsafe { sendmsg(socket.as_raw_fd(), &raw const header, MSG_NOSIGNAL) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `CLOCK_MONOTONIC` in microseconds, which `RELOADING=1` carries so a
     /// `Type=notify-reload` unit can tell this reload from an earlier one.
     pub(super) fn monotonic_usec() -> io::Result<u64> {
@@ -165,6 +253,18 @@ mod linux {
             }
         });
     }
+}
+
+/// Any other message, for the descriptor store (`crate::listen_fds`).
+#[cfg(target_os = "linux")]
+pub(crate) fn send(message: &str) {
+    linux::send(message);
+}
+
+/// The same with one descriptor attached.
+#[cfg(target_os = "linux")]
+pub(crate) fn send_with_descriptor(message: &str, descriptor: std::os::fd::BorrowedFd<'_>) {
+    linux::send_with_descriptor(message, descriptor);
 }
 
 /// `READY=1`: every listener is bound and every worker pool started.
