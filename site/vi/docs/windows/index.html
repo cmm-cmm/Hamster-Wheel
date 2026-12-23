@@ -49,7 +49,7 @@
    "description": "Chạy Hamster Wheel trên Windows 10, Windows 11 hoặc Windows Server 2019 trở lên, thêm PHP và cho khởi động cùng máy.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/windows/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -153,9 +153,10 @@ Rename-Item C:\hamster-wheel-1.0.1-windows-x86_64 C:\hamster</pre></div>
 <span class="k">name</span> = <span class="v">"main"</span></pre></div>
 <div class="cmd"><pre tabindex="0">.\hamster-wheel.exe --config hamster.toml --control status
 .\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-workers
 .\hamster-wheel.exe --config hamster.toml --control reload-certificates
 .\hamster-wheel.exe --config hamster.toml --control stop</pre></div>
-<p>Chạy các lệnh này bằng đúng tài khoản Windows đang chạy máy chủ. Tài khoản khác, kể cả administrator, sẽ nhận <code>Access is denied</code>. Trang <a href="/vi/docs/operations/">vận hành</a> cho biết reload thay đổi được những gì.</p>
+<p>Chạy các lệnh này bằng đúng tài khoản Windows đang chạy máy chủ. Tài khoản khác, kể cả administrator, sẽ nhận <code>Access is denied</code>. Trang <a href="/vi/docs/operations/">vận hành</a> cho biết reload thay đổi được những gì. <code>reload-workers</code> nạp <a href="/vi/docs/laravel-symfony/#deploy">code PHP mới</a>.</p>
 <h2 id="service">Khởi động cùng Windows<a class="anchor" href="#service" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Thư mục <code>winsw</code> có mẫu để chạy Hamster Wheel như một Windows service bằng <a href="https://github.com/winsw/winsw" target="_blank" rel="noopener">WinSW</a> 2.11.0. Mẫu này lo việc dừng đúng cách để request PHP không bị cắt ngang.</p>
 <p>Cách này cần build một thành phần phụ nhỏ ngay trên máy bạn, một tài khoản ít quyền và vài phân quyền. Làm theo <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/WINDOWS_OPERATIONS.md" target="_blank" rel="noopener">hướng dẫn vận hành Windows</a> (tiếng Anh), mục "WinSW deployment". Giữ <code>[server.control]</code> trong cấu hình vì service dùng nó để dừng máy chủ.</p>

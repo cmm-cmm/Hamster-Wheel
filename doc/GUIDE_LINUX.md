@@ -145,9 +145,9 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"              # hai worker mỗi CPU, trong mức bộ nhớ cho phép; không ghi thì chỉ có 1 worker
+memory_limit = "256M"         # cho mỗi worker; không ghi thì theo php.ini
 prefork = true                # Linux only (cần extension pcntl): boot 1 lần rồi fork worker, tiết kiệm RAM & respawn rất nhanh
-queue_capacity = 64
 request_timeout = 30
 startup_timeout = 30
 max_requests = 10000
@@ -157,6 +157,14 @@ respond_before_cleanup = false  # Đặt true nếu muốn gửi response ngay t
 HAMSTER_LARAVEL_PATH = "/var/www/app"
 APP_ENV = "production"
 ```
+
+Chọn giá trị theo cỡ máy và cách kiểm tra: [`PHP_SIZING.md`](PHP_SIZING.md). Giá trị đang chạy và nơi nó được đặt nằm trong log:
+
+```sh
+journalctl -u hamster-wheel -b | grep 'worker pool'
+```
+
+Muốn đặt bằng biến môi trường thay cho file, thêm `Environment=HAMSTER_PHP_WORKERS=auto HAMSTER_PHP_MEMORY_LIMIT=256M` vào `[Service]` trong override unit bên dưới.
 
 Nếu ứng dụng PHP cần ghi vào `/var/www/app/storage`, tạo systemd drop-in override:
 ```sh
@@ -217,6 +225,7 @@ passes = 2
 | Tín hiệu / Lệnh | Hành vi |
 | --- | --- |
 | `systemctl reload hamster-wheel` (`SIGUSR1`) | **Reload cấu hình transactional** (`hamster.toml`). Nếu file mới lỗi hoặc thay đổi khóa cần restart, thế hệ cũ tiếp tục phục vụ không gián đoạn. |
+| `systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel` (`SIGUSR2`) | **Nạp code PHP mới**: thay lần lượt từng PHP worker, không rớt request. Nếu code mới không khởi động được, worker cũ vẫn chạy và log ghi lý do. `systemctl reload` không nạp code PHP mới. |
 | `systemctl kill --signal=SIGHUP --kill-whom=main hamster-wheel` (`SIGHUP`) | **Chỉ reload chứng chỉ TLS** (và CA `client_auth` / `ocsp`), không bao giờ vô tình publish thay đổi chưa xong trong `hamster.toml`. |
 | `systemctl stop hamster-wheel` (`SIGTERM`) | Ngừng nhận kết nối mới, gửi HTTP/2 `GOAWAY`, drain kết nối đang chạy, gửi `SHUTDOWN` tới PHP worker rồi thoát sạch exit 0. |
 

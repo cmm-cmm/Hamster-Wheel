@@ -46,7 +46,7 @@ Sau đó làm theo [Laravel và Symfony](docs:laravel-symfony), hoặc [PHP truy
 
 @@code
 
-Chạy các lệnh này bằng đúng tài khoản Windows đang chạy máy chủ. Tài khoản khác, kể cả administrator, sẽ nhận `Access is denied`. Trang [vận hành](docs:operations) cho biết reload thay đổi được những gì.
+Chạy các lệnh này bằng đúng tài khoản Windows đang chạy máy chủ. Tài khoản khác, kể cả administrator, sẽ nhận `Access is denied`. Trang [vận hành](docs:operations) cho biết reload thay đổi được những gì. `reload-workers` nạp [code PHP mới](docs:laravel-symfony#deploy).
 
 ## Khởi động cùng Windows {#service}
 

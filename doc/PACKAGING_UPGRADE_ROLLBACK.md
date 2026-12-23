@@ -187,7 +187,7 @@ From 1.0.0 (owner decision of 2026-12-21, gate 8 of
 |---|---|---|---|
 | Configuration file schema | **Stable** | Every key in `doc/hamster.reference.toml` and `doc/CONFIGURATION.md` (listed with its type in `doc/stable_1_0/config_keys.txt`): its name, type, default and meaning. Unknown keys stay an error. | Operators write it, and a 1.x upgrade must not need a config rewrite. `deny_unknown_fields` already turns any break into a startup or `--validate` error rather than a silent change. |
 | Command line | **Stable** | `--config`, `--validate`, `--control <command>`, `--version` and `--help`, plus the exit codes `0` (ok) and `1` (error) | Service units and scripts call it. |
-| Control commands | **Stable** names and outcomes: `ping`, `status`, `stop`, `reload`, `reload-certificates`. The text of `status` is **Unstable**. | Automation acts on success or failure, not on the wording. |
+| Control commands | **Stable** names and outcomes: `ping`, `status`, `stop`, `reload`, `reload-certificates`, and `reload-workers` (added after 1.0.1). The text of `status` is **Unstable**. | Automation acts on success or failure, not on the wording. |
 | Admin HTTP endpoints | **Stable**: `GET`/`HEAD` `/health`, `/ready` (200 or 503) and `/metrics` | Load balancers and Prometheus scrape them. |
 | Metric names and labels | **Stable** for the names and label keys listed in `doc/stable_1_0/metrics.txt`; new metrics may be added | Dashboards and alerts break silently when a name changes. |
 | Access-log and lifecycle-log records | **Stable** for `kind`, `event` and the fields present at 1.0. New fields and new events may be added; consumers must tolerate them, as this document says. | Log shippers parse them. |

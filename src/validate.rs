@@ -129,6 +129,25 @@ pub fn report(config: &RuntimeConfig) -> String {
             pool.request_timeout().as_secs()
         );
     }
+    for (pool, sizing) in config.php_sizing() {
+        // PHP is not run here, so a memory_limit left to it is only named.
+        let _ = writeln!(
+            out,
+            "php_sizing={} workers_setting={} workers_from={} auto_would_be={} memory_limit={} memory_limit_from={}",
+            single_line(pool.label()),
+            sizing.setting,
+            sizing.workers_origin.name(),
+            sizing.auto_workers,
+            sizing
+                .memory_limit
+                .as_ref()
+                .map_or("php", |limit| limit.as_str()),
+            sizing.memory_origin.name()
+        );
+        for warning in sizing.warnings(None) {
+            let _ = writeln!(out, "warning={} {warning}", single_line(pool.label()));
+        }
+    }
     for upstream in config.upstreams() {
         let _ = writeln!(
             out,

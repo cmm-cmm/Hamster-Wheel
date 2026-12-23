@@ -49,7 +49,7 @@
    "description": "Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.",
    "url": "https://hamsterwheel.konexforge.com/docs/linux/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -152,7 +152,7 @@ sudo cp systemd/hamster-wheel.service /etc/systemd/system/
 sudo systemctl daemon-reload</pre></div>
 <p>Edit <code>/etc/hamster-wheel/hamster.toml</code> before you start the service: set <code>root</code> to <code>/usr/share/hamster-wheel/public</code> or to your own site.</p>
 <h2 id="commands">Everyday commands<a class="anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">To</th><th scope="col">Run</th></tr></thead><tbody><tr><td>Start, stop, restart</td><td><code>sudo systemctl start hamster-wheel</code> (or <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Apply a changed configuration</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Load renewed certificates</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>See messages</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">To</th><th scope="col">Run</th></tr></thead><tbody><tr><td>Start, stop, restart</td><td><code>sudo systemctl start hamster-wheel</code> (or <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Apply a changed configuration</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Load new PHP code</td><td><code>sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel</code></td></tr><tr><td>Load renewed certificates</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>See messages</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
 <p>A reload keeps connections open. If the new configuration has a mistake, the old one stays in use. <a href="/docs/operations/#reload">Operations</a> lists the changes that need a restart.</p>
 <h2 id="permissions">Give the service access to your site<a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The service runs as the user <code>hamster-wheel</code>, with most of the system read-only to it. This limits the damage if an application is broken into, and it affects your setup in three ways.</p>

@@ -95,6 +95,16 @@ docker pull cmmcmm/hamster-wheel:latest
 docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:latest
 ```
 
+The image has no PHP. In an image that adds it ([Laravel example](packaging/docker/README.md#laravel-with-persistent-workers)), choose how many requests PHP handles at once and how much memory each may use; when nothing sets them it is **1 worker with PHP's 128 MB**:
+
+```sh
+docker run -d --init -p 8080:8080 --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto -e HAMSTER_PHP_MEMORY_LIMIT=256M my-app
+docker logs <container> 2>&1 | grep "worker pool"   # the values in use and where they come from
+```
+
+Which values fit which server: **[PHP workers and memory](doc/PHP_SIZING.md)**.
+
 Detailed setup (TLS mounts, multi-stage PHP Worker image, Compose + PHP-FPM sidecar, live signal reloads): **[Docker Guide (VI)](doc/GUIDE_DOCKER.md)**.
 
 ### Build from Source

@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Workers and memory from the environment**: `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` set `workers` and PHP's `memory_limit` for every PHP location (`docker run -e`), and win over the file. `workers = "auto"` gives two workers per CPU as far as memory allows, following a container's CPU and memory limits. New key `php.memory_limit`. Without any of them nothing changes: 1 worker, and PHP's own `memory_limit`, which is 128M in the official PHP images (doc/PHP_SIZING.md).
+- **The server says what each PHP pool runs with**: a line at start names the worker count, the memory limit and where both came from, and it warns when `workers` was never set or when workers times `memory_limit` is more than the container or machine has. `--validate` prints the same as `php_sizing=` and `warning=` lines.
+- **Load new PHP code without a restart**: SIGUSR2, or `--control reload-workers` on Windows, boots one worker on the new code and then replaces the others one at a time, prefork parent included. Laravel under load: no request lost of 5,735 (spawned) and 6,986 (`prefork`). Code that does not boot leaves the old workers serving.
+- **`default = true` on one `[[hosts]]`**: that host also answers names no host has, such as the server's IP address, instead of `404 Unknown Host`. Off unless set; the example configurations in the packages and the image set it (doc/ROUTING.md).
+
 ### Fixed
+- **A dead prefork parent could block every replacement**: when the parent of a `prefork` pool ended while more than one of its workers lived, starting the next parent waited for the old one's stderr, which those workers keep open. Worker replacement stopped until they were gone.
+- **503 while the only worker was being recycled**: with `workers = 1`, requests that arrived while the worker was replaced for `max_requests`, `max_worker_age`, `max_worker_memory` or `max_idle_time` were refused. They now wait in the queue.
+- **PHP failures that said only "early eof"**: the log now has the worker's exit status, PHP's message when a request needs more than `memory_limit` and how to raise it, a note when the kernel killed the worker for lack of memory, and which extension is missing when `prefork` lacks `pcntl`. A full queue and the first request for an unknown host are logged too.
+- **Guides said a configuration reload loads new PHP code**: it keeps the workers and their code; see SIGUSR2 above.
 - **The build stamp named an old tag**: release builds printed `hamster-wheel 1.0.0 (v0.9.1-145-gbfccb7f5e7ef)` because the checkout of a tag in GitHub Actions keeps the tag only as a lightweight one, which `git describe` ignores without `--tags`. `build.rs`, the release workflow, `packaging/stage.sh` and the Dockerfile's example now use `git describe --tags`, so a tagged build prints its own tag.
 
 ### Changed

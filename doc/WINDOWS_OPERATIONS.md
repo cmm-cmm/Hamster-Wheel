@@ -126,6 +126,7 @@ hamster-wheel.exe --config C:\hamster\hamster.toml --control stop
 | `stop` | Starts the same graceful drain as Ctrl+C; `OK stopping=true` acknowledges the command, **not** process exit. Wait for Hamster's process handle to signal before reporting shutdown complete. |
 | `reload-certificates` | The same transactional reload as Ctrl+Break |
 | `reload` | Re-reads the configuration file and publishes it as the next generation, or refuses it by name and keeps serving |
+| `reload-workers` | Replaces the PHP workers one at a time so they load new application code; keeps the old ones when the new code does not start (`doc/PHP_SIZING.md`). Answers within four seconds, with `state=running` when it takes longer; the log has the result |
 
 The exit code is 0 for `OK` and 1 for `ERR`, and the server's own answer is
 printed verbatim. A refused reload answers `ERR reload_failed` with

@@ -1,6 +1,6 @@
 title: Chạy bằng Docker
 nav: Docker
-description: Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel.
+description: Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.
 ---
 Image là `cmmcmm/hamster-wheel` trên [Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel), có bản sao ở `ghcr.io/cmm-cmm/hamster-wheel`. Image dành cho `linux/amd64` và chạy bằng user thường (uid 10001), không phải root.
 
@@ -49,10 +49,55 @@ Image Hamster Wheel không có PHP, nên hãy chép máy chủ vào image PHP ch
 
 Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image.
 
+## Worker và bộ nhớ {#workers}
+
+Mỗi worker xử lý một request tại một thời điểm, còn `memory_limit` là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có **1 worker với 128 MB**: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có `php.ini`. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.
+
+Đặt cả hai khi chạy container:
+
+@@code
+
+Hoặc trong Compose:
+
+@@code
+
+| Biến môi trường | Trong `hamster.toml` | Giá trị |
+| --- | --- | --- |
+| `HAMSTER_PHP_WORKERS` | `workers` | `1` tới `64`, hoặc `auto` |
+| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` tới `1024G`, hoặc `-1` nếu không giới hạn |
+
+Biến môi trường được ưu tiên hơn file. `auto` là hai worker cho mỗi nhân CPU, trong mức bộ nhớ cho phép. Nó theo `--cpus` và `--memory` của container; nếu không đặt hai giới hạn này, nó tính cả máy, vì vậy hãy đặt chúng khi trên máy còn có cơ sở dữ liệu.
+
+| Container | Giới hạn bộ nhớ mỗi worker | `auto` cho |
+| --- | --- | --- |
+| 1 CPU, 512 MB | `128M` | 2 worker |
+| 1 CPU, 1 GB | `256M` | 2 worker |
+| 2 CPU, 2 GB | `256M` | 4 worker |
+| 4 CPU, 4 GB | `256M` | 8 worker |
+| 4 CPU, 8 GB | `512M` | 8 worker |
+
+Dùng số lớn hơn khi các trang chủ yếu chờ cơ sở dữ liệu. Giữ số worker × giới hạn bộ nhớ thấp hơn bộ nhớ của container: khi hết bộ nhớ, hệ thống sẽ dừng worker ngay giữa request.
+
+Xem giá trị đang chạy và mỗi giá trị đến từ đâu:
+
+@@code
+
+Xem thêm [cách chọn giá trị](docs:laravel-symfony#workers).
+
+## Code mới {#deploy}
+
+Worker giữ nguyên code đã nạp.
+
+- **Code nằm trong image:** build lại image và chạy container mới.
+- **Code mount từ máy chủ ngoài:** thay các worker. Không request nào bị rớt, và nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log cho biết lý do.
+
+@@code
+
 ## Log, reload và dừng {#operate}
 
 @@code
 @@ # Check the edited configuration, then apply it => # Kiểm tra cấu hình đã sửa, rồi áp dụng
+@@ # Load new PHP code that is mounted from the host => # Nạp code PHP mới được mount từ máy chủ ngoài
 @@ # Load renewed certificates => # Nạp chứng chỉ đã gia hạn
 @@ # Let requests finish, then stop => # Đợi các request hoàn tất rồi dừng
 

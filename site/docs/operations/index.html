@@ -49,7 +49,7 @@
    "description": "Reload, stop, logs, health checks and metrics for a server in use.",
    "url": "https://hamsterwheel.konexforge.com/docs/operations/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -131,6 +131,7 @@
 <p>If the file has a mistake, or needs a restart, the reload is refused and the server continues with the old configuration. The message says what is in the way:</p>
 <div class="cmd cmd-out"><pre tabindex="0">cannot reload in place: server.listen changed, which owns a socket, a pipe, a file or a client that a reload must not replace; restart to apply it</pre></div>
 <p>On Linux and in Docker the message is in the log.</p>
+<p>A reload does not load new PHP code. See <a href="/docs/laravel-symfony/#deploy">after you deploy new code</a>.</p>
 <h2 id="stop">Stop cleanly<a class="anchor" href="#stop" aria-hidden="true" tabindex="-1">#</a></h2>
 <p><code>Ctrl+C</code>, <code>systemctl stop</code>, <code>docker stop</code> and <code>--control stop</code> all do the same: stop accepting, let current requests finish, end the PHP workers. Docker waits only 10 seconds by default, so use <code>docker stop -t 30</code> or <code>stop_grace_period</code>.</p>
 <h2 id="health">Health checks and metrics<a class="anchor" href="#health" aria-hidden="true" tabindex="-1">#</a></h2>
@@ -139,7 +140,7 @@
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Address</th><th scope="col">Answer</th></tr></thead><tbody><tr><td><code>/health</code></td><td><code>200</code> as long as the server runs</td></tr><tr><td><code>/ready</code></td><td><code>200</code> when it can take traffic; <code>503</code> while it stops or when a PHP application has no working process</td></tr><tr><td><code>/metrics</code></td><td>Numbers for <a href="https://prometheus.io" target="_blank" rel="noopener">Prometheus</a></td></tr></tbody></table></div>
 <p>Use <code>/health</code> to decide on a restart, and <code>/ready</code> to decide whether to send traffic. This port has no password: keep it on <code>127.0.0.1</code> or a private network.</p>
 <p>Metrics worth an alert:</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Metric</th><th scope="col">Look for</th></tr></thead><tbody><tr><td><code>hamster_requests_total{status="5xx"}</code></td><td>A rise in errors</td></tr><tr><td><code>hamster_php_pool_workers{state="live"}</code></td><td>Fewer than <code>state="target"</code></td></tr><tr><td><code>hamster_php_pool_execution_timeouts_total</code></td><td>Any growth: requests are too slow</td></tr><tr><td><code>hamster_proxy_upstream_down</code></td><td><code>1</code>: a service is not answering</td></tr><tr><td><code>hamster_tls_certificate_expiry_days</code></td><td>Under 14 days</td></tr><tr><td><code>hamster_connections_active</code></td><td>Close to <code>hamster_connections_limit</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Metric</th><th scope="col">Look for</th></tr></thead><tbody><tr><td><code>hamster_requests_total{status="5xx"}</code></td><td>A rise in errors</td></tr><tr><td><code>hamster_php_pool_workers{state="live"}</code></td><td>Fewer than <code>state="target"</code></td></tr><tr><td><code>hamster_php_pool_workers{state="idle_ready"}</code></td><td><code>0</code> most of the time: every worker is busy</td></tr><tr><td><code>hamster_php_pool_execution_timeouts_total</code></td><td>Any growth: requests are too slow</td></tr><tr><td><code>hamster_proxy_upstream_down</code></td><td><code>1</code>: a service is not answering</td></tr><tr><td><code>hamster_tls_certificate_expiry_days</code></td><td>Under 14 days</td></tr><tr><td><code>hamster_connections_active</code></td><td>Close to <code>hamster_connections_limit</code></td></tr></tbody></table></div>
 <h2 id="logs">Logs<a class="anchor" href="#logs" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>By default, server messages go to the screen, the systemd journal or <code>docker logs</code>, and requests are not logged. To write both to files:</p>
 <div class="cmd"><pre tabindex="0"><span class="s">[server.log]</span>
@@ -161,7 +162,7 @@
 <h2 id="load-balancer">Behind a load balancer<a class="anchor" href="#load-balancer" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li>Point its health check at <code>/ready</code>. Bind the admin port to a private address it can reach.</li><li>If it handles HTTPS, leave <code>redirect_cleartext</code> off.</li><li>PHP sees the load balancer's address as the visitor's. Set your framework's trusted proxies, such as <code>trustProxies</code> in Laravel, to the load balancer's address.</li></ul>
 <h2 id="checklist">Before you go live<a class="anchor" href="#checklist" aria-hidden="true" tabindex="-1">#</a></h2>
-<ul><li><code>--validate</code> passes on the server itself.</li><li>HTTP redirects to HTTPS, and certificate renewal has been tried once.</li><li>Private folders answer <code>404</code> in a browser.</li><li>The admin port cannot be reached from the internet.</li><li>Logs are written and rotated.</li><li>The server starts by itself after a reboot.</li><li>You have a backup of <code>hamster.toml</code>, and of your application and its data.</li></ul>
+<ul><li><code>--validate</code> passes on the server itself.</li><li>HTTP redirects to HTTPS, and certificate renewal has been tried once.</li><li>Private folders answer <code>404</code> in a browser.</li><li>With PHP workers, the server log shows the <a href="/docs/laravel-symfony/#workers">number of workers and memory</a> you meant.</li><li>The admin port cannot be reached from the internet.</li><li>Logs are written and rotated.</li><li>The server starts by itself after a reboot.</li><li>You have a backup of <code>hamster.toml</code>, and of your application and its data.</li></ul>
 <h2 id="versions">Versions and upgrades<a class="anchor" href="#versions" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Version 1.0 promises that your configuration, commands, metrics and log format keep working through every 1.x release. The program and its <code>php-worker</code> folder must always come from the same version. How to upgrade: <a href="/docs/windows/#upgrade">Windows</a>, <a href="/docs/linux/#upgrade">Linux</a>. In Docker, change the image's version number and start the container again. What changed: <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">changelog</a>.</p>
 <div class="pager"><a class="prev" href="/docs/reverse-proxy/"><small>Previous</small>Reverse proxy</a><a class="next" href="/docs/troubleshooting/"><small>Next</small>Troubleshooting</a></div>

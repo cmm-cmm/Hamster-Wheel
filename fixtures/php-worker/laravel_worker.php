@@ -23,6 +23,7 @@ ini_set('html_errors', '0');
 require __DIR__ . '/laravel_stdout.php';
 $stdout = hamster_open_protocol_stdout();
 require __DIR__ . '/protocol.php';
+hamster_report_fatal_errors();
 require __DIR__ . '/laravel_request.php';
 
 use Illuminate\Support\Once;

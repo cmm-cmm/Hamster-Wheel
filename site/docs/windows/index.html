@@ -49,7 +49,7 @@
    "description": "Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.",
    "url": "https://hamsterwheel.konexforge.com/docs/windows/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -153,9 +153,10 @@ Rename-Item C:\hamster-wheel-1.0.1-windows-x86_64 C:\hamster</pre></div>
 <span class="k">name</span> = <span class="v">"main"</span></pre></div>
 <div class="cmd"><pre tabindex="0">.\hamster-wheel.exe --config hamster.toml --control status
 .\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-workers
 .\hamster-wheel.exe --config hamster.toml --control reload-certificates
 .\hamster-wheel.exe --config hamster.toml --control stop</pre></div>
-<p>Run these from the same Windows account as the server. Another account, even an administrator, gets <code>Access is denied</code>. <a href="/docs/operations/">Operations</a> explains what a reload can change.</p>
+<p>Run these from the same Windows account as the server. Another account, even an administrator, gets <code>Access is denied</code>. <a href="/docs/operations/">Operations</a> explains what a reload can change. <code>reload-workers</code> loads <a href="/docs/laravel-symfony/#deploy">new PHP code</a>.</p>
 <h2 id="service">Start with Windows<a class="anchor" href="#service" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The <code>winsw</code> folder has a template for running Hamster Wheel as a Windows service with <a href="https://github.com/winsw/winsw" target="_blank" rel="noopener">WinSW</a> 2.11.0. The template takes care of stopping cleanly, so PHP requests are not cut off.</p>
 <p>It needs a small helper built on your machine, a separate low-privilege account and a few permissions. Follow the steps in the <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/WINDOWS_OPERATIONS.md" target="_blank" rel="noopener">Windows operations guide</a>, section "WinSW deployment". Keep <code>[server.control]</code> in your configuration: the service uses it to stop the server.</p>

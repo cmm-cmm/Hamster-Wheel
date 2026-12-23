@@ -407,6 +407,10 @@ fn validates_php_pool_worker_and_queue_bounds() {
     for field in [
         "workers = 0",
         "workers = 65",
+        // PHP reads 256MB as 256 bytes.
+        "memory_limit = \"256MB\"",
+        "memory_limit = \"8M\"",
+        "memory_limit = \"\"",
         "queue_capacity = 0",
         "queue_capacity = 129",
         "max_requests = 0",
@@ -436,6 +440,36 @@ fn validates_php_pool_worker_and_queue_bounds() {
             Err(ConfigError::Validation(_))
         ));
     }
+
+    for (field, expected) in [
+        ("workers = \"many\"", "a number of workers or \"auto\""),
+        ("workers = -1", "a number of workers or \"auto\""),
+    ] {
+        let source = not_found_config(&format!("{base}{field}\n"));
+        let error = match config::compile_str(&source, &temporary.path) {
+            Err(error @ ConfigError::Parse { .. }) => error.to_string(),
+            Err(error) => panic!("{field}: {error}"),
+            Ok(_) => panic!("{field} was accepted"),
+        };
+        assert!(error.contains(expected), "{error}");
+    }
+
+    // Unset, both stay what 1.0 shipped with.
+    let source = not_found_config(base);
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    let (pool, sizing) = runtime.php_sizing().next().unwrap();
+    assert_eq!(pool.worker_count(), 1);
+    assert_eq!(pool.queue_capacity(), 8);
+    assert!(sizing.memory_limit.is_none());
+
+    let source = not_found_config(&format!(
+        "{base}workers = \"auto\"\nmemory_limit = \"64m\"\n"
+    ));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    let (pool, sizing) = runtime.php_sizing().next().unwrap();
+    assert_eq!(pool.worker_count(), sizing.auto_workers);
+    assert!((1..=64).contains(&pool.worker_count()));
+    assert_eq!(sizing.memory_limit.as_ref().unwrap().as_str(), "64M");
 
     let source = not_found_config(&format!("{base}workers = 4\nqueue_capacity = 32\n"));
     let runtime = config::compile_str(&source, &temporary.path).unwrap();
@@ -2194,4 +2228,94 @@ fn rejects_inconsistent_health_checks() {
         let message = validation_message(&proxy_config(&proxy));
         assert!(message.contains(expected), "{proxy}: {message}");
     }
+}
+
+#[tokio::test]
+async fn the_default_host_serves_names_no_host_has() {
+    let directory = TestDirectory::new();
+    std::fs::create_dir_all(directory.path.join("app")).unwrap();
+    std::fs::create_dir_all(directory.path.join("other")).unwrap();
+    std::fs::write(directory.path.join("app/index.html"), "app").unwrap();
+    std::fs::write(directory.path.join("other/index.html"), "other").unwrap();
+    let source = |default: &str, second: &str| {
+        format!(
+            "[server]\nlisten = \"127.0.0.1:8080\"\n\n\
+             [[hosts]]\nname = \"localhost\"\n{default}\n\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"static\"\nroot = \"app\"\n\n\
+             [[hosts]]\nname = \"other.test\"\n{second}\n\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"static\"\nroot = \"other\"\n"
+        )
+    };
+    let get = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+
+    let runtime = config::compile_str(&source("default = true", ""), &directory.path).unwrap();
+    let server = TestServer::start(runtime).await;
+    for (host, body) in [
+        ("localhost", "app"),
+        ("192.168.1.5:8080", "app"),
+        ("shop.example.com", "app"),
+        ("other.test", "other"),
+    ] {
+        let answer = server.request(&get(host)).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{host}: {answer}");
+        assert!(answer.ends_with(body), "{host}: {answer}");
+    }
+    // Any name, not any string.
+    let malformed = server.request(&get("bad host")).await;
+    assert!(malformed.starts_with("HTTP/1.1 400 "), "{malformed}");
+    server.stop().await;
+
+    let runtime = config::compile_str(&source("", ""), &directory.path).unwrap();
+    let server = TestServer::start(runtime).await;
+    let unknown = server.request(&get("192.168.1.5:8080")).await;
+    assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
+    server.stop().await;
+
+    let error =
+        match config::compile_str(&source("default = true", "default = true"), &directory.path) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("two default hosts were accepted"),
+        };
+    assert!(
+        error.contains("only one host may be the default"),
+        "{error}"
+    );
+
+    let redirecting = source("default = true", "").replacen(
+        "handler = \"static\"\nroot = \"app\"",
+        "handler = \"redirect\"\n[hosts.locations.redirect]\nto = \"https://{host}\"",
+        1,
+    );
+    let error = match config::compile_str(&redirecting, &directory.path) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a default host that echoes the client's host was accepted"),
+    };
+    assert!(error.contains("redirects to {host}"), "{error}");
+}
+
+/// The default host takes any name a client sends, so it does not widen what
+/// `redirect_cleartext` puts in a Location.
+#[tokio::test]
+async fn redirect_cleartext_does_not_follow_the_default_host() {
+    let directory = TestDirectory::new();
+    write_certificate(&directory.path, "site", &["localhost"]);
+    let certificates = certificate_table("site", "[\"localhost\"]", "");
+    let source = tls_config(
+        Some("127.0.0.1:8080"),
+        "redirect_cleartext = true",
+        &certificates,
+    )
+    .replace("[[hosts]]\n", "[[hosts]]\ndefault = true\n");
+    assert!(source.contains("default = true\n"), "{source}");
+    let runtime = config::compile_str(&source, &directory.path).unwrap();
+    let server = TestServer::start(runtime).await;
+    let known = server
+        .request("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(known.starts_with("HTTP/1.1 308 "), "{known}");
+    let unknown = server
+        .request("GET / HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n")
+        .await;
+    assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
+    server.stop().await;
 }

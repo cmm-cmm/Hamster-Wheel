@@ -171,7 +171,10 @@ handler = "php_worker"
 [hosts.locations.php]
 executable = "php/8.5/php.exe"
 script = "fixtures/php-worker/worker.php"
+# A number from 1 to 64, or "auto" (two per CPU, as far as memory allows).
 workers = 4
+# PHP's memory_limit for each worker. Absent: what php.ini says, or 128M.
+memory_limit = "256M"
 queue_capacity = 32
 # Ceiling on one application transaction, in seconds. Defaults to 5.
 request_timeout = 30
@@ -188,7 +191,7 @@ max_idle_time = 900
 # needs a worker script that supports it. See doc/PHP_WORKER.md.
 respond_before_cleanup = false
 # Linux only: boot the application once and fork the workers from it, so they
-# share its memory. OFF by default; code changes then need a reload.
+# share its memory. OFF by default.
 prefork = false
 # Largest response, in bytes, 8388608-4294967296. Defaults to 536870912 (512 MiB).
 max_response_size = 536870912
@@ -568,7 +571,7 @@ or reserved-operator-slot guarantee.
 
 The same binary is the client, and needs the same configuration file because
 that file names the endpoint:
-`hamster-wheel --config hamster.toml --control status|ping|stop|reload-certificates`.
+`hamster-wheel --config hamster.toml --control status|ping|stop|reload|reload-workers|reload-certificates`.
 The client reads only `[server.control]` and compiles nothing else, so a
 certificate that no longer loads does not stop `reload-certificates` from
 reaching the running server. The server's answer is printed verbatim and the
@@ -945,9 +948,13 @@ A client that sees 503 here should retry; a client that sees 413 should not.
 Host names and aliases use
 the router's restricted DNS-name grammar, do not include a port, and match
 requests exactly and ASCII case-insensitively. Handler names are case-sensitive;
-only `static`, `not_found`, and `php_worker` are supported. A static location
+only `static`, `not_found`, and `php_worker` are supported. One host may set
+`default = true` to also serve every name no host has (`doc/ROUTING.md`). A static location
 requires `root`; a PHP worker location requires `php.executable` and
-`php.script`. `workers` defaults to 1 and must be 1-64. `queue_capacity`
+`php.script`. `workers` defaults to 1 and must be 1-64, or `"auto"`; `memory_limit`
+is PHP's own for each worker (16M-1024G or `"-1"`; absent leaves it to
+`php.ini`). `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the server's
+environment replace both in every PHP location (`doc/PHP_SIZING.md`). `queue_capacity`
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at
@@ -978,7 +985,7 @@ not 0, because a body is charged to that budget before it is read. Everywhere
 this page speaks of the 1 MiB PHP body limit, read this value. `prefork` is a
 boolean, default false, accepted only on Linux: the pool boots one PHP process
 and forks its workers from it, so they share the booted application's memory;
-code changes then need a reload, and the worker script must call
+new code then needs `reload-workers`, and the worker script must call
 `hamster_ready()` (`doc/PHP_WORKER.md`, "Forked workers"). `php.env` may not
 set `HAMSTER_PREFORK`. `sendfile_root` is an optional directory, relative to
 the configuration file like every path, canonicalized when the configuration

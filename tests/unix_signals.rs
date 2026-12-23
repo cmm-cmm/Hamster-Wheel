@@ -209,6 +209,81 @@ async fn sighup_without_tls_leaves_the_server_running() {
     assert!(status.success());
 }
 
+/// SIGUSR2's default action ends the process, so a server with no PHP must
+/// take it and carry on.
+#[tokio::test]
+async fn sigusr2_without_php_workers_leaves_the_server_running() {
+    let scratch = Scratch::new("sigusr2-static");
+    fs::create_dir(scratch.file("public")).unwrap();
+    fs::write(scratch.file("public").join("index.html"), "page").unwrap();
+    let config = scratch.file("hamster.toml");
+    fs::write(&config, static_config("public")).unwrap();
+    let mut running = start(&config).await;
+    signal(&running.child, "USR2");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(running.child.try_wait().unwrap().is_none());
+    let answer = get(&running.address, "/").await;
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+}
+
+#[tokio::test]
+#[ignore = "requires the local PHP distribution at php/8.5/php"]
+async fn sigusr2_loads_new_php_code_and_sigusr1_does_not() {
+    let scratch = Scratch::new("sigusr2-php");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let release = scratch.file("release.php");
+    fs::write(&release, "<?php return 'v1';").unwrap();
+    let config = scratch.file("hamster.toml");
+    fs::write(
+        &config,
+        format!(
+            "[server]\nlisten = \"127.0.0.1:0\"\n\n[server.access_log]\npath = \"log.jsonl\"\n\n\
+             [[hosts]]\nname = \"localhost\"\naliases = [\"127.0.0.1\"]\n\n\
+             [[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\
+             [hosts.locations.php]\nexecutable = \"{}\"\nscript = \"{}\"\nworkers = 2\n\
+             [hosts.locations.php.env]\nHAMSTER_TEST_RELEASE = \"{}\"\n",
+            repo.join("php/8.5/php").display(),
+            repo.join("fixtures/php-worker/release_worker.php")
+                .display(),
+            release.display(),
+        ),
+    )
+    .unwrap();
+    let running = start(&config).await;
+    fs::write(&release, "<?php return 'v2';").unwrap();
+
+    signal(&running.child, "USR1");
+    timeout(Duration::from_secs(10), async {
+        while !lifecycle(&scratch.file("log.jsonl"))
+            .iter()
+            .any(|line| line.contains("reload_published"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SIGUSR1 should publish");
+    let answer = get(&running.address, "/").await;
+    assert!(answer.contains("\r\n\r\nv1 "), "{answer}");
+
+    signal(&running.child, "USR2");
+    timeout(Duration::from_secs(10), async {
+        // Both workers answer in turn once they are replaced.
+        let mut new = 0;
+        while new < 4 {
+            let answer = get(&running.address, "/").await;
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+            new = if answer.contains("\r\n\r\nv2 ") {
+                new + 1
+            } else {
+                0
+            };
+        }
+    })
+    .await
+    .expect("SIGUSR2 should replace the workers");
+}
+
 #[tokio::test]
 #[ignore = "requires the local PHP distribution at php/8.5/php"]
 async fn sigterm_lets_an_accepted_php_request_finish() {

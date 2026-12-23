@@ -784,9 +784,10 @@ A forked worker is ready 5-9 ms after `FORK`, instead of after a full boot.
 
 What changes for the application:
 
-- Code changes need a reload or restart. A replacement worker is forked from
-  the parent's boot, so it runs the code that was loaded when the parent
-  started.
+- Code changes need `reload-workers` (SIGUSR2) or a restart. A replacement
+  worker is forked from the parent's boot, so it runs the code that was loaded
+  when the parent started; `reload-workers` starts a new parent. A configuration
+  reload (SIGUSR1) keeps both.
 - Connections opened during boot are shared with every child. The bundled
   adapters drop them in the child: `laravel_worker.php` purges resolved
   database and Redis connections, `symfony_worker.php` closes initialized

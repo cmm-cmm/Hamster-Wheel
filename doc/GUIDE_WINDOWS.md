@@ -150,8 +150,8 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "C:/php/8.5/php.exe"
 script = "C:/hamster/php-worker/laravel_worker.php"
-workers = 4                   # Thường bằng số nhân CPU vật lý hoặc nhỏ hơn
-queue_capacity = 32
+workers = "auto"              # Hai worker mỗi CPU, trong mức bộ nhớ cho phép. Không ghi thì chỉ có 1 worker
+memory_limit = "256M"         # Cho mỗi worker. Không ghi thì theo php.ini
 startup_timeout = 30          # Nên đặt >= 30s trên Windows có Defender quét file lần đầu
 request_timeout = 30
 max_requests = 10000          # Tự động thay mới worker định kỳ tránh rò rỉ bộ nhớ app
@@ -241,6 +241,9 @@ Named pipe được bảo vệ bằng Windows DACL `D:P(A;;GA;;;SY)(A;;GA;;;OW)`
 # Reload cấu hình transactional (lỗi sẽ giữ nguyên generation cũ)
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --validate
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload
+
+# Nạp code PHP mới: thay lần lượt từng PHP worker, không rớt request
+.\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload-workers
 
 # Reload chứng chỉ TLS sau khi thay file PEM
 .\hamster-wheel.exe --config C:\hamster\hamster.toml --control reload-certificates

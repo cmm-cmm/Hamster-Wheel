@@ -49,7 +49,7 @@
    "description": "How hamster.toml is organized, how a request finds its handler, and the settings most sites need.",
    "url": "https://hamsterwheel.konexforge.com/docs/configuration/",
    "inLanguage": "en",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -150,7 +150,7 @@
 <ul><li>Double brackets, <code>[[hosts]]</code>, add an item to a list. Repeat them for more domains.</li><li>A <code>[[hosts.locations]]</code> belongs to the <code>[[hosts]]</code> above it, and <code>[hosts.locations.proxy]</code> to the location above it. The order matters.</li><li>Relative paths are looked up next to the configuration file.</li><li>An unknown or misspelled setting is an error, not ignored.</li></ul>
 <h2 id="hosts">Which host answers<a class="anchor" href="#hosts" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The domain in the browser's address bar must equal a <code>name</code> or an <code>alias</code>. Upper and lower case and the port do not matter. A request for any other name gets <code>404 Not Found</code>.</p>
-<p>There are no wildcards: write out each subdomain. To test by IP address, add that address to <code>aliases</code>.</p>
+<p>There are no wildcards: write out each subdomain. To test by IP address, add that address to <code>aliases</code>, or let one host answer every other name with <code>default = true</code> under its <code>[[hosts]]</code>.</p>
 <h2 id="locations">Which location answers<a class="anchor" href="#locations" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The longest matching <code>path</code> wins, whatever the order in the file. Matching goes by whole path parts: <code>/api</code> matches <code>/api</code> and <code>/api/users</code>, but not <code>/apix</code>. Regular expressions are not supported.</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col"><code>handler</code></th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>static</code></td><td>Serves files. See <a href="/docs/static-files/">static files</a></td></tr><tr><td><code>php_worker</code></td><td>Keeps a PHP application running. See <a href="/docs/laravel-symfony/">Laravel and Symfony</a></td></tr><tr><td><code>fastcgi</code></td><td>Runs PHP through PHP-FPM or <code>php-cgi</code>. See <a href="/docs/php-fpm/">classic PHP</a></td></tr><tr><td><code>proxy</code></td><td>Passes requests to another HTTP service. See <a href="/docs/reverse-proxy/">reverse proxy</a></td></tr><tr><td><code>redirect</code></td><td>Sends the browser to another address</td></tr><tr><td><code>not_found</code></td><td>Always answers <code>404</code>, to close off a path</td></tr></tbody></table></div>

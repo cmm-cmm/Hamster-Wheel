@@ -1,8 +1,10 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
     future::{Future, poll_fn},
     io,
     net::SocketAddr,
+    path::PathBuf,
     sync::Arc,
     task::Poll,
 };
@@ -23,6 +25,7 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
+    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV},
     request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
@@ -170,7 +173,11 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     };
 
-    let workers = match config.start_workers().await {
+    // Asked beside the boot, so the report costs no start-up time. Workers
+    // come first: on Windows that is what contains every child process.
+    let (workers, php_settings) = tokio::join!(config.start_workers(), php_settings(&config));
+    report_php_sizing(&config, &php_settings);
+    let workers = match workers {
         Ok(workers) => workers,
         Err(mut startup_error) => {
             // start_workers rolls back pools that completed startup. This
@@ -339,6 +346,11 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         Ok(task) => Some(tokio::spawn(task)),
         Err(error) => return Err(stop_workers_after(&config, error).await),
     };
+    #[cfg(not(windows))]
+    let mut worker_reload_task = match worker_reload_signal(Arc::clone(&generations)) {
+        Ok(task) => Some(tokio::spawn(task)),
+        Err(error) => return Err(stop_workers_after(&config, error).await),
+    };
     // Printed once at startup, beside the other readiness lines. A refused
     // request is only explainable if the operator can see what the ceiling was
     // set to, and a configured limit is not something a running server should
@@ -459,6 +471,11 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     }
     #[cfg(not(windows))]
     if let Some(task) = configuration_reload_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    #[cfg(not(windows))]
+    if let Some(task) = worker_reload_task.take() {
         task.abort();
         let _ = task.await;
     }
@@ -1485,6 +1502,48 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
     })
 }
 
+/// What each PHP binary of the configuration reports about itself.
+async fn php_settings(config: &RuntimeConfig) -> BTreeMap<PathBuf, PhpSettings> {
+    let mut probes = JoinSet::new();
+    let executables: BTreeSet<_> = config
+        .php_workers()
+        .iter()
+        .map(|pool| pool.executable().to_path_buf())
+        .collect();
+    for executable in executables {
+        probes.spawn(async move {
+            let settings = crate::php_sizing::probe(&executable).await;
+            (executable, settings)
+        });
+    }
+    let mut settings = BTreeMap::new();
+    while let Some(answer) = probes.join_next().await {
+        if let Ok((executable, Some(answer))) = answer {
+            settings.insert(executable, answer);
+        }
+    }
+    settings
+}
+
+/// Says how many workers each PHP pool runs, how much memory each may use,
+/// where both came from and how to change them.
+fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<PathBuf, PhpSettings>) {
+    let mut reported = false;
+    for (pool, sizing) in config.php_sizing() {
+        let php = php_settings.get(pool.executable());
+        log_info!("PHP worker pool {}: {}", pool.label(), sizing.summary(php));
+        for warning in sizing.warnings(php) {
+            log_warn!("PHP worker pool {} {warning}", pool.label());
+        }
+        reported = true;
+    }
+    if reported {
+        log_info!(
+            "To change them: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
+        );
+    }
+}
+
 /// Reloads the configuration on SIGUSR1.
 ///
 /// SIGHUP keeps its single tested meaning — reload the certificate files
@@ -1505,6 +1564,24 @@ fn configuration_reload_signal(
     })
 }
 
+/// Replaces the PHP workers on SIGUSR2, so a deployment's new code is served
+/// without a restart. `--control reload-workers` does this on Windows.
+#[cfg(not(windows))]
+fn worker_reload_signal(generations: Arc<Generations>) -> io::Result<impl Future<Output = ()>> {
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
+    Ok(async move {
+        while signal.recv().await.is_some() {
+            let config = generations.current();
+            if config.php_workers().is_empty() {
+                log_info!("SIGUSR2 ignored: no location has PHP workers to reload");
+                continue;
+            }
+            log_info!("Reloading PHP workers");
+            config.reload_workers().await;
+        }
+    })
+}
+
 /// Publishes a configuration reload, or reports why it was refused.
 ///
 /// Says the same things the control endpoint's answer says, because an
@@ -1521,6 +1598,11 @@ async fn report_configuration_reload(generations: &Generations) {
                 "Configuration reload published generation {} (was {serving})",
                 published.generation()
             );
+            if !published.php_workers().is_empty() {
+                log_info!(
+                    "PHP workers were kept, with the application code they started with; SIGUSR2 replaces them"
+                );
+            }
             lifecycle!(
                 event::RELOAD_PUBLISHED,
                 "generation" = published.generation(),

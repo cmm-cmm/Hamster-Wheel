@@ -103,6 +103,7 @@ Các lệnh vận hành (an toàn khi đang phục vụ):
 .\hamster-wheel.exe --config .\hamster.toml --control status
 .\hamster-wheel.exe --config .\hamster.toml --control reload
 .\hamster-wheel.exe --config .\hamster.toml --control reload-certificates
+.\hamster-wheel.exe --config .\hamster.toml --control reload-workers   # nạp code PHP mới
 .\hamster-wheel.exe --config .\hamster.toml --control stop
 ```
 
@@ -156,7 +157,10 @@ sudo systemctl reload hamster-wheel
 # 3. Reload riêng chứng chỉ TLS (gửi SIGHUP)
 sudo systemctl kill --signal=SIGHUP --kill-whom=main hamster-wheel
 
-# 4. Xem log
+# 4. Nạp code PHP mới (gửi SIGUSR2; reload ở bước 2 không làm việc này)
+sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel
+
+# 5. Xem log
 journalctl -u hamster-wheel -f
 ```
 
@@ -179,7 +183,8 @@ File unit mẫu nằm sẵn tại `systemd/hamster-wheel.service` (chỉnh lại
   [hosts.locations.php]
   executable = "/usr/bin/php"
   script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-  workers = 4
+  workers = "auto"       # hai worker mỗi CPU, trong mức bộ nhớ cho phép; không ghi thì chỉ có 1
+  memory_limit = "256M"  # cho mỗi worker
   prefork = true         # Chỉ trên Linux (cần pcntl): boot 1 lần rồi fork các worker
   max_requests = 10000
   ```
@@ -245,11 +250,12 @@ Reload cấu hình không cần khởi động lại container:
 ```sh
 docker kill --signal=SIGUSR1 hamster   # Reload hamster.toml
 docker kill --signal=SIGHUP  hamster   # Reload chứng chỉ TLS
+docker kill --signal=SIGUSR2 hamster   # Nạp code PHP mới được mount từ host
 ```
 
 ### 4.4. Ghép Hamster Wheel với image PHP chính thức (`php:8.5-cli-bookworm`)
 
-Image mặc định không nhúng PHP để giữ kích thước nhỏ và tách biệt chu kỳ cập nhật PHP. Để chạy ứng dụng PHP/Laravel trong một container gọn nhẹ:
+Image mặc định không nhúng PHP để giữ kích thước nhỏ và tách biệt chu kỳ cập nhật PHP. Để chạy ứng dụng PHP/Laravel trong một container gọn nhẹ (số worker và bộ nhớ đặt bằng `-e HAMSTER_PHP_WORKERS=auto -e HAMSTER_PHP_MEMORY_LIMIT=256M`, xem [`GUIDE_DOCKER.md`](GUIDE_DOCKER.md) mục 5):
 
 ```dockerfile
 FROM hamster-wheel:1.0.1 AS hamster
