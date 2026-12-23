@@ -1216,11 +1216,18 @@ async fn without_the_option_an_early_response_is_neither_offered_nor_accepted() 
     let server = TestServer::start_runtime(runtime).await;
     let mode = server.request(&close_request("/early-mode")).await;
     assert!(split_response(&mode).1.ends_with(b"unset"));
-    // The fixture falls back to an ordinary RESPONSE after its delay.
+    // The fixture falls back to an ordinary RESPONSE after its delay. PHP's
+    // usleep on Windows waits on a relative timer, which counts from the last
+    // clock tick and so ends up to 16 ms early by this clock; an early response
+    // would arrive within a few.
     let started = std::time::Instant::now();
-    let response = server.request(&close_request("/early?ms=200")).await;
+    let response = server.request(&close_request("/early?ms=400")).await;
+    let elapsed = started.elapsed();
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
-    assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+    assert!(
+        elapsed >= std::time::Duration::from_millis(300),
+        "answered after {elapsed:?}"
+    );
     server.stop().await;
 }
 
