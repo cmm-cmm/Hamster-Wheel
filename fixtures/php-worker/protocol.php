@@ -62,6 +62,41 @@ const HAMSTER_SHARED_BODY_MIN = 64 * 1024;
 /** The server reads a shared body in one call, so it stays short: 2 MiB. */
 const HAMSTER_SHARED_BODY_MAX = 2 * 1024 * 1024;
 
+hamster_guard_shared_jit();
+
+/**
+ * Turns OPcache's JIT off where using it is not safe: PHP before 8.6.1,
+ * 8.5.14, 8.4.29, 8.3.38 and 8.2.37 (CVE-2026-150691) keeps pointers to a
+ * compiling process's memory in the cache, and other processes on the same
+ * cache use them if that process is killed in the middle, as the server does
+ * at request_timeout. Workers forked from one parent share a cache, and so do
+ * all of a user's PHP processes on Windows. A spawned worker on Linux has its
+ * own, which dies with it.
+ */
+function hamster_guard_shared_jit(): void
+{
+    if (! hamster_prefork() && PHP_OS_FAMILY !== 'Windows') {
+        return;
+    }
+    if (hamster_shared_jit_is_fixed(PHP_VERSION_ID) || ! function_exists('opcache_get_status')) {
+        return;
+    }
+    $status = @opcache_get_status(false);
+    if (! is_array($status) || empty($status['jit']['on'])) {
+        return;
+    }
+    ini_set('opcache.jit', 'off');
+    fwrite(STDERR, 'OPcache runs without its JIT here: PHP ' . PHP_VERSION . ' can corrupt a cache that several'
+        . ' processes share when one of them is killed (CVE-2026-150691). PHP 8.5.14, 8.4.29 or 8.6.1 and later'
+        . " can use it\n");
+}
+
+function hamster_shared_jit_is_fixed(int $version): bool
+{
+    $fixed = [802 => 80237, 803 => 80338, 804 => 80429, 805 => 80514, 806 => 80601];
+    return $version >= ($fixed[intdiv($version, 100)] ?? ($version >= 80700 ? 0 : PHP_INT_MAX));
+}
+
 /** @return resource */
 function hamster_open_worker_stdin()
 {

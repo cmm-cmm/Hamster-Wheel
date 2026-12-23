@@ -12,7 +12,7 @@
 //! default. The default stays 1 worker for all of 1.x
 //! (`doc/PACKAGING_UPGRADE_ROLLBACK.md`, *Compatibility*).
 
-use std::{fmt, path::Path, process::Stdio, time::Duration};
+use std::{fmt, process::Stdio, time::Duration};
 
 use serde::{Deserialize, Deserializer, de};
 
@@ -25,6 +25,9 @@ use crate::{
 pub const WORKERS_ENV: &str = "HAMSTER_PHP_WORKERS";
 /// Overrides `memory_limit` of every `php_worker` location.
 pub const MEMORY_LIMIT_ENV: &str = "HAMSTER_PHP_MEMORY_LIMIT";
+
+/// Overrides `opcache` of every `php_worker` location.
+pub const OPCACHE_ENV: &str = "HAMSTER_PHP_OPCACHE";
 
 /// `php.workers` when neither the file nor the environment sets it.
 pub const DEFAULT_WORKERS: usize = 1;
@@ -160,11 +163,58 @@ fn php_bytes(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// The two settings as the environment gives them.
+/// `opcache`: how PHP's OPcache runs in the workers.
+///
+/// PHP's command line leaves it off (`opcache.enable_cli` is 0 unless a
+/// `php.ini` says otherwise, and the official images ship none), so a pool that
+/// sets nothing compiles its code without the optimizer and without the JIT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpcacheSetting {
+    Off,
+    On,
+    Jit,
+}
+
+impl OpcacheSetting {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            "jit" => Ok(Self::Jit),
+            _ => Err(format!("must be \"on\", \"jit\" or \"off\", not {value:?}")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Jit => "jit",
+        }
+    }
+
+    /// The `-d` settings that ask PHP for it. They win over `php.ini`.
+    pub(crate) const fn php_settings(self) -> &'static [&'static str] {
+        match self {
+            Self::Off => &["opcache.enable_cli=0"],
+            Self::On => &["opcache.enable=1", "opcache.enable_cli=1"],
+            // 64M is PHP's own buffer size since 8.4; it was 0, no JIT, before.
+            Self::Jit => &[
+                "opcache.enable=1",
+                "opcache.enable_cli=1",
+                "opcache.jit=tracing",
+                "opcache.jit_buffer_size=64M",
+            ],
+        }
+    }
+}
+
+/// The settings as the environment gives them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
     workers: Option<WorkersSetting>,
     memory_limit: Option<MemoryLimitSetting>,
+    opcache: Option<OpcacheSetting>,
 }
 
 impl Overrides {
@@ -194,6 +244,12 @@ impl Overrides {
                 .map(|value| {
                     MemoryLimitSetting::parse(&value)
                         .map_err(|error| format!("environment variable {MEMORY_LIMIT_ENV} {error}"))
+                })
+                .transpose()?,
+            opcache: value(OPCACHE_ENV)
+                .map(|value| {
+                    OpcacheSetting::parse(&value)
+                        .map_err(|error| format!("environment variable {OPCACHE_ENV} {error}"))
                 })
                 .transpose()?,
         })
@@ -230,6 +286,9 @@ pub struct PoolSizing {
     pub memory_limit: Option<MemoryLimitSetting>,
     pub memory_origin: Origin,
     replaced_memory: Option<MemoryLimitSetting>,
+    /// `None` leaves OPcache to PHP and its `php.ini`.
+    pub opcache: Option<OpcacheSetting>,
+    pub opcache_origin: Origin,
     limits: HostLimits,
     /// What `"auto"` gives here, whether or not it is in use.
     pub auto_workers: usize,
@@ -241,6 +300,7 @@ impl PoolSizing {
     pub fn new(
         file_workers: Option<WorkersSetting>,
         file_memory: Option<MemoryLimitSetting>,
+        file_opcache: Option<OpcacheSetting>,
         overrides: &Overrides,
         limits: HostLimits,
         pools: usize,
@@ -253,6 +313,11 @@ impl PoolSizing {
         let (memory_limit, memory_origin) = match (&overrides.memory_limit, &file_memory) {
             (Some(limit), _) => (Some(limit.clone()), Origin::Environment),
             (None, Some(limit)) => (Some(limit.clone()), Origin::File),
+            (None, None) => (None, Origin::Default),
+        };
+        let (opcache, opcache_origin) = match (overrides.opcache, file_opcache) {
+            (Some(setting), _) => (Some(setting), Origin::Environment),
+            (None, Some(setting)) => (Some(setting), Origin::File),
             (None, None) => (None, Origin::Default),
         };
         let auto_workers = auto_workers(limits, memory_limit.as_ref(), pools);
@@ -271,6 +336,8 @@ impl PoolSizing {
                 .filter(|file| Some(file) != memory_limit.as_ref()),
             memory_limit,
             memory_origin,
+            opcache,
+            opcache_origin,
             limits,
             auto_workers,
         }
@@ -330,8 +397,18 @@ impl PoolSizing {
             ),
             (None, _, None) => "left to PHP".to_owned(),
         };
+        let opcache = match (self.opcache, self.opcache_origin) {
+            (Some(setting), Origin::Environment) => {
+                format!("{} (from {OPCACHE_ENV})", setting.name())
+            }
+            (Some(setting), _) => format!("{} (from the configuration file)", setting.name()),
+            (None, _) => match php.map(|php| php.opcache) {
+                Some(state) => format!("{} (PHP's own settings)", state.name()),
+                None => "left to PHP".to_owned(),
+            },
+        };
         format!(
-            "{} worker{} ({workers}); memory_limit per worker {memory}",
+            "{} worker{} ({workers}); memory_limit per worker {memory}; OPcache {opcache}",
             self.workers,
             if self.workers == 1 { "" } else { "s" }
         )
@@ -346,6 +423,26 @@ impl PoolSizing {
                  set {WORKERS_ENV}=auto or workers = \"auto\" ({} here), or a number (doc/PHP_SIZING.md)",
                 self.auto_workers
             ));
+        }
+        match (self.opcache, php.map(|php| php.opcache)) {
+            (None, Some(OpcacheState::Off)) => warnings.push(format!(
+                "runs PHP without OPcache, which PHP leaves off for command-line programs; \
+                 a Laravel page took up to a third more CPU that way. \
+                 Set {OPCACHE_ENV}=jit or opcache = \"jit\" (doc/PHP_SIZING.md)"
+            )),
+            (Some(OpcacheSetting::On | OpcacheSetting::Jit), Some(OpcacheState::Missing)) => {
+                warnings.push(
+                    "asks for OPcache, but this PHP does not have the extension; \
+                     before PHP 8.5 the official images need docker-php-ext-install opcache"
+                        .to_owned(),
+                );
+            }
+            (Some(OpcacheSetting::Jit), Some(OpcacheState::On)) => warnings.push(
+                "asks for OPcache's JIT, but PHP runs without it: this build has none, or an \
+                 extension such as Xdebug turned it off"
+                    .to_owned(),
+            ),
+            _ => {}
         }
         let limit = match &self.memory_limit {
             Some(limit) => limit.bytes,
@@ -404,10 +501,31 @@ pub struct PhpSettings {
     pub memory_limit: String,
     /// The file that sets it, or `None` when none does.
     pub ini_file: Option<String>,
+    pub opcache: OpcacheState,
+}
+
+/// What OPcache does in this PHP's workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpcacheState {
+    Missing,
+    Off,
+    On,
+    Jit,
+}
+
+impl OpcacheState {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Jit => "jit",
+        }
+    }
 }
 
 /// Prints `memory_limit` and, on a second line, the last of PHP's files that
-/// sets it: later files win.
+/// sets it: later files win. The third line is OPcache's state.
 const PROBE: &str = r#"
 $from = '';
 $files = explode(',', (string) php_ini_loaded_file() . ',' . (string) php_ini_scanned_files());
@@ -418,14 +536,22 @@ foreach (array_filter(array_map('trim', $files)) as $file) {
     }
 }
 echo ini_get('memory_limit'), "\n", $from, "\n";
+$status = function_exists('opcache_get_status') ? @opcache_get_status(false) : false;
+if (!extension_loaded('Zend OPcache')) {
+    echo "missing\n";
+} elseif (!is_array($status) || empty($status['opcache_enabled'])) {
+    echo "off\n";
+} else {
+    echo empty($status['jit']['on']) ? "on\n" : "jit\n";
+}
 "#;
 
-/// Asks a PHP binary for its `memory_limit` and where it read it.
+/// Asks PHP, started as a pool starts it, for its `memory_limit`, where it
+/// read it, and whether OPcache runs.
 ///
 /// Only for the start-up report, so a binary that cannot answer, or not in
 /// time, costs nothing but the detail.
-pub async fn probe(executable: &Path) -> Option<PhpSettings> {
-    let mut command = tokio::process::Command::new(executable);
+pub async fn probe(mut command: tokio::process::Command) -> Option<PhpSettings> {
     command
         .arg("-r")
         .arg(PROBE)
@@ -454,6 +580,13 @@ fn parse_probe(answer: &str) -> Option<PhpSettings> {
             .next()
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
+        opcache: match lines.next()? {
+            "missing" => OpcacheState::Missing,
+            "off" => OpcacheState::Off,
+            "on" => OpcacheState::On,
+            "jit" => OpcacheState::Jit,
+            _ => return None,
+        },
     })
 }
 
@@ -526,7 +659,7 @@ mod tests {
         let machine = limits(2, 2048);
         let none = Overrides::default();
         let sizing = |file, memory: Option<&str>, overrides: &Overrides| {
-            PoolSizing::new(file, memory.map(size), overrides, machine, 1)
+            PoolSizing::new(file, memory.map(size), None, overrides, machine, 1)
         };
 
         let default = sizing(None, None, &none);
@@ -554,7 +687,7 @@ mod tests {
         assert_eq!(
             summary,
             "5 workers (from HAMSTER_PHP_WORKERS, replacing 3 in the file); \
-             memory_limit per worker 192M (from HAMSTER_PHP_MEMORY_LIMIT, replacing 256M in the file)"
+             memory_limit per worker 192M (from HAMSTER_PHP_MEMORY_LIMIT, replacing 256M in the file); OPcache left to PHP"
         );
     }
 
@@ -594,14 +727,16 @@ mod tests {
 
     #[test]
     fn the_summary_says_where_the_defaults_come_from() {
-        let sizing = PoolSizing::new(None, None, &Overrides::default(), limits(2, 1024), 1);
+        let sizing = PoolSizing::new(None, None, None, &Overrides::default(), limits(2, 1024), 1);
         let php = PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: OpcacheState::On,
         };
         assert_eq!(
             sizing.summary(Some(&php)),
-            "1 worker (the default; not set); memory_limit per worker 128M (PHP's own default; no php.ini sets it)"
+            "1 worker (the default; not set); memory_limit per worker 128M (PHP's own default; no php.ini sets it); \
+             OPcache on (PHP's own settings)"
         );
         let warnings = sizing.warnings(Some(&php));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -614,6 +749,7 @@ mod tests {
         let auto = PoolSizing::new(
             Some(WorkersSetting::Auto),
             None,
+            None,
             &Overrides::default(),
             limits(2, 1024),
             1,
@@ -622,9 +758,10 @@ mod tests {
             auto.summary(Some(&PhpSettings {
                 memory_limit: "-1".to_owned(),
                 ini_file: Some("/etc/php/8.5/cli/php.ini".to_owned()),
+                opcache: OpcacheState::On,
             })),
             "4 workers (workers = \"auto\", from 2 CPUs and a 1024 MiB memory limit); \
-             memory_limit per worker -1 (from /etc/php/8.5/cli/php.ini)"
+             memory_limit per worker -1 (from /etc/php/8.5/cli/php.ini); OPcache on (PHP's own settings)"
         );
         assert_eq!(auto.warnings(Some(&php)), Vec::<String>::new());
     }
@@ -634,6 +771,7 @@ mod tests {
         let sizing = PoolSizing::new(
             Some(WorkersSetting::Count(16)),
             None,
+            None,
             &Overrides::default(),
             limits(1, 256),
             1,
@@ -642,6 +780,7 @@ mod tests {
         let warnings = sizing.warnings(Some(&PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: OpcacheState::On,
         }));
         assert_eq!(warnings.len(), 1);
         assert!(
@@ -652,16 +791,17 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_answer_is_two_lines() {
+    fn the_probe_answer_is_three_lines() {
         assert_eq!(
-            parse_probe("128M\n\n"),
+            parse_probe("128M\n\non\n"),
             Some(PhpSettings {
                 memory_limit: "128M".to_owned(),
-                ini_file: None
+                ini_file: None,
+                opcache: OpcacheState::On,
             })
         );
         assert_eq!(
-            parse_probe("-1\n/etc/php.ini\n")
+            parse_probe("-1\n/etc/php.ini\noff\n")
                 .unwrap()
                 .ini_file
                 .as_deref(),
@@ -669,5 +809,74 @@ mod tests {
         );
         assert_eq!(parse_probe(""), None);
         assert_eq!(parse_probe("PHP Warning: something\n128M\n"), None);
+    }
+
+    #[test]
+    fn opcache_comes_from_the_environment_then_the_file_then_php() {
+        for (text, setting) in [
+            ("on", OpcacheSetting::On),
+            ("JIT", OpcacheSetting::Jit),
+            (" off ", OpcacheSetting::Off),
+        ] {
+            assert_eq!(OpcacheSetting::parse(text), Ok(setting));
+        }
+        assert!(OpcacheSetting::parse("1").is_err());
+        assert!(
+            OpcacheSetting::Jit
+                .php_settings()
+                .contains(&"opcache.jit=tracing")
+        );
+
+        let environment = Overrides::read(|name| (name == OPCACHE_ENV).then(|| "jit".into()));
+        let environment = environment.unwrap();
+        let error = Overrides::read(|name| (name == OPCACHE_ENV).then(|| "yes".into()));
+        assert!(error.unwrap_err().contains(OPCACHE_ENV));
+        let pool = |file, overrides: &Overrides| {
+            PoolSizing::new(
+                Some(WorkersSetting::Count(2)),
+                None,
+                file,
+                overrides,
+                limits(2, 1024),
+                1,
+            )
+        };
+        let from = |pool: &PoolSizing| (pool.opcache, pool.opcache_origin);
+        let file = Some(OpcacheSetting::On);
+        assert_eq!(
+            from(&pool(file, &environment)),
+            (Some(OpcacheSetting::Jit), Origin::Environment)
+        );
+        let none = Overrides::default();
+        assert_eq!(from(&pool(file, &none)), (file, Origin::File));
+        assert_eq!(from(&pool(None, &none)), (None, Origin::Default));
+    }
+
+    #[test]
+    fn a_pool_without_opcache_is_told_so_only_when_nothing_was_set() {
+        let warnings = |file, opcache| {
+            PoolSizing::new(
+                Some(WorkersSetting::Count(2)),
+                None,
+                file,
+                &Overrides::default(),
+                limits(2, 1024),
+                1,
+            )
+            .warnings(Some(&PhpSettings {
+                memory_limit: "128M".to_owned(),
+                ini_file: None,
+                opcache,
+            }))
+        };
+        let off = warnings(None, OpcacheState::Off);
+        assert!(off.len() == 1 && off[0].contains(OPCACHE_ENV), "{off:?}");
+        assert!(warnings(None, OpcacheState::On).is_empty());
+        assert!(warnings(Some(OpcacheSetting::Off), OpcacheState::Off).is_empty());
+        assert!(warnings(Some(OpcacheSetting::Jit), OpcacheState::Jit).is_empty());
+        let no_jit = warnings(Some(OpcacheSetting::Jit), OpcacheState::On);
+        assert!(no_jit.len() == 1 && no_jit[0].contains("JIT"), "{no_jit:?}");
+        let missing = warnings(Some(OpcacheSetting::On), OpcacheState::Missing);
+        assert!(missing.len() == 1 && missing[0].contains("extension"));
     }
 }

@@ -182,6 +182,9 @@ pub struct PhpWorkerConfig {
     /// PHP's `memory_limit`, passed as `-d memory_limit=`. `None` leaves it to
     /// the PHP binary's own settings.
     pub memory_limit: Option<Arc<str>>,
+    /// OPcache in the workers, passed as `-d opcache...`. `None` leaves it to
+    /// PHP.
+    pub opcache: Option<crate::php_sizing::OpcacheSetting>,
 }
 
 /// Default `php.max_response_size`: 512 MiB. A response larger than one
@@ -199,6 +202,7 @@ impl Default for PhpWorkerConfig {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: None,
         }
     }
 }
@@ -234,6 +238,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("max_request_body", &self.max_request_body)
             .field("prefork", &self.prefork)
             .field("memory_limit", &self.memory_limit)
+            .field("opcache", &self.opcache)
             .finish()
     }
 }
@@ -1946,18 +1951,30 @@ impl PhpWorker {
     }
 }
 
+/// PHP with the settings and environment of a pool, and no script yet.
+fn php_command(config: &PhpWorkerConfig) -> Command {
+    let mut command = Command::new(&config.executable);
+    // Before the script, so PHP takes them and the script never sees them.
+    if let Some(limit) = &config.memory_limit {
+        command.arg("-d").arg(format!("memory_limit={limit}"));
+    }
+    for setting in config
+        .opcache
+        .map_or(&[][..], |setting| setting.php_settings())
+    {
+        command.arg("-d").arg(setting);
+    }
+    command.envs(&config.env);
+    command
+}
+
 /// The command that starts a worker: its script, environment, pipes and
 /// process settings. A prefork parent is the same command with
 /// [`PREFORK_ENV`] added.
 pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
-    let mut command = Command::new(&config.executable);
-    if let Some(limit) = &config.memory_limit {
-        // Before the script, so PHP takes it and the script never sees it.
-        command.arg("-d").arg(format!("memory_limit={limit}"));
-    }
+    let mut command = php_command(config);
     command
         .arg(&config.script)
-        .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
@@ -2421,6 +2438,11 @@ impl PhpWorkerPool {
 
     pub fn executable(&self) -> &std::path::Path {
         &self.shared.config.worker.executable
+    }
+
+    /// PHP as this pool starts it, for asking it about its own settings.
+    pub(crate) fn php_command(&self) -> Command {
+        php_command(&self.shared.config.worker)
     }
 
     pub fn queue_capacity(&self) -> usize {
@@ -5225,6 +5247,7 @@ mod tests {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: None,
         };
 
         let rendered = format!("{config:?}");

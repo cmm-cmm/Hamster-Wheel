@@ -1,10 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     future::{Future, poll_fn},
     io,
     net::SocketAddr,
-    path::PathBuf,
     sync::Arc,
     task::Poll,
 };
@@ -25,7 +24,7 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
-    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV},
+    php_sizing::{MEMORY_LIMIT_ENV, OPCACHE_ENV, PhpSettings, WORKERS_ENV},
     request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
@@ -1502,24 +1501,22 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
     })
 }
 
-/// What each PHP binary of the configuration reports about itself.
-async fn php_settings(config: &RuntimeConfig) -> BTreeMap<PathBuf, PhpSettings> {
+/// What PHP reports about itself, by pool: each may set its own `php.ini`
+/// through `php.env`.
+async fn php_settings(config: &RuntimeConfig) -> BTreeMap<String, PhpSettings> {
     let mut probes = JoinSet::new();
-    let executables: BTreeSet<_> = config
-        .php_workers()
-        .iter()
-        .map(|pool| pool.executable().to_path_buf())
-        .collect();
-    for executable in executables {
+    for pool in config.php_workers() {
+        let label = pool.label().to_owned();
+        let command = pool.php_command();
         probes.spawn(async move {
-            let settings = crate::php_sizing::probe(&executable).await;
-            (executable, settings)
+            let settings = crate::php_sizing::probe(command).await;
+            (label, settings)
         });
     }
     let mut settings = BTreeMap::new();
     while let Some(answer) = probes.join_next().await {
-        if let Ok((executable, Some(answer))) = answer {
-            settings.insert(executable, answer);
+        if let Ok((label, Some(answer))) = answer {
+            settings.insert(label, answer);
         }
     }
     settings
@@ -1527,10 +1524,10 @@ async fn php_settings(config: &RuntimeConfig) -> BTreeMap<PathBuf, PhpSettings> 
 
 /// Says how many workers each PHP pool runs, how much memory each may use,
 /// where both came from and how to change them.
-fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<PathBuf, PhpSettings>) {
+fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<String, PhpSettings>) {
     let mut reported = false;
     for (pool, sizing) in config.php_sizing() {
-        let php = php_settings.get(pool.executable());
+        let php = php_settings.get(pool.label());
         log_info!("PHP worker pool {}: {}", pool.label(), sizing.summary(php));
         for warning in sizing.warnings(php) {
             log_warn!("PHP worker pool {} {warning}", pool.label());
@@ -1539,7 +1536,7 @@ fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<PathBuf, Ph
     }
     if reported {
         log_info!(
-            "To change them: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
+            "To change them: {WORKERS_ENV}, {MEMORY_LIMIT_ENV} and {OPCACHE_ENV} in the environment, or workers, memory_limit and opcache under [hosts.locations.php]"
         );
     }
 }

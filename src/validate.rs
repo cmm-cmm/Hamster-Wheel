@@ -133,7 +133,7 @@ pub fn report(config: &RuntimeConfig) -> String {
         // PHP is not run here, so a memory_limit left to it is only named.
         let _ = writeln!(
             out,
-            "php_sizing={} workers_setting={} workers_from={} auto_would_be={} memory_limit={} memory_limit_from={}",
+            "php_sizing={} workers_setting={} workers_from={} auto_would_be={} memory_limit={} memory_limit_from={} opcache={} opcache_from={}",
             single_line(pool.label()),
             sizing.setting,
             sizing.workers_origin.name(),
@@ -142,7 +142,9 @@ pub fn report(config: &RuntimeConfig) -> String {
                 .memory_limit
                 .as_ref()
                 .map_or("php", |limit| limit.as_str()),
-            sizing.memory_origin.name()
+            sizing.memory_origin.name(),
+            sizing.opcache.map_or("php", |setting| setting.name()),
+            sizing.opcache_origin.name()
         );
         for warning in sizing.warnings(None) {
             let _ = writeln!(out, "warning={} {warning}", single_line(pool.label()));
