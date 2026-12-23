@@ -206,7 +206,7 @@ khách.
 
 ## 7. Giới hạn của các số đo
 
-VM bốn vCPU, client chạy cùng máy, C16 nếu không ghi khác, trung vị của 2–5 lần
+VM bốn vCPU, client chạy cùng máy, C16 nếu không ghi khác, trung vị của 2–7 lần
 chạy xen kẽ. Trong một đợt các lần chạy thường lệch 0–10%, một ô function JIT tới
 40%, các ô so với FrankenPHP tới 19%. App thử là Laravel 12 mới tạo với Octane, không có DB thật: "đợi DB"
 là một lần ngủ 20 ms. Kết quả trên app thật sẽ khác, nhất là tỉ lệ giữa thời gian
