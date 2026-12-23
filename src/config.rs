@@ -23,6 +23,7 @@ use crate::fastcgi::{
     MAX_RESOLVE_CACHE_SECONDS as FASTCGI_MAX_RESOLVE_CACHE_SECONDS,
     MAX_SERVERS as FASTCGI_MAX_SERVERS,
 };
+use crate::php_opcache::{OpcacheSetting, PoolOpcache};
 use crate::php_sizing::{MemoryLimitSetting, Overrides, PoolSizing, WorkersSetting};
 use crate::php_worker::{
     DEFAULT_REQUEST_TIMEOUT, DEFAULT_STARTUP_TIMEOUT, MAX_QUEUE_CAPACITY, MAX_REQUEST_BODY,
@@ -436,6 +437,9 @@ struct RawPhpWorker {
     /// PHP's `memory_limit` for every worker, such as `"256M"`. Absent: PHP's
     /// own settings decide.
     memory_limit: Option<String>,
+    /// `"on"`, `"jit"` or `"off"`: PHP's OPcache in the workers. Absent: PHP's
+    /// own settings decide, which is off when no `php.ini` turns it on.
+    opcache: Option<String>,
     queue_capacity: Option<usize>,
     request_timeout: Option<u64>,
     startup_timeout: Option<u64>,
@@ -1790,9 +1794,18 @@ pub(crate) fn validate_raw(
                         .map_err(|error| {
                             ConfigError::Validation(format!("{context}.php.memory_limit {error}"))
                         })?;
+                    let opcache = php
+                        .opcache
+                        .as_deref()
+                        .map(OpcacheSetting::parse)
+                        .transpose()
+                        .map_err(|error| {
+                            ConfigError::Validation(format!("{context}.php.opcache {error}"))
+                        })?;
                     let sizing = PoolSizing::new(
                         php.workers,
                         memory_limit,
+                        opcache,
                         &php_overrides,
                         *host_limits.get_or_init(crate::host_limits::detect),
                         php_pool_count,
@@ -2815,8 +2828,9 @@ pub(crate) fn compile_validated_from(
                         .memory_limit
                         .as_ref()
                         .map(|limit| Arc::<str>::from(limit.as_str()));
+                    let opcache = sizing.opcache;
                     let fingerprint = format!(
-                        "{}|{}|{size}|{memory_limit:?}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{size}|{memory_limit:?}|{opcache:?}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2841,6 +2855,7 @@ pub(crate) fn compile_validated_from(
                                 max_request_body,
                                 prefork,
                                 memory_limit,
+                                opcache: PoolOpcache::new(opcache),
                             },
                             label,
                             workers: sizing.workers,

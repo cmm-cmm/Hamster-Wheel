@@ -17,7 +17,7 @@
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use crate::{config::RuntimeConfig, php_opcache::Host, php_sizing::PhpSettings};
+use crate::{config::RuntimeConfig, php_sizing::PhpSettings};
 
 /// The report for a configuration that compiled. `php` is what each pool's PHP
 /// said about its own settings, by label (`php_sizing::ask_php`); a pool that
@@ -155,15 +155,17 @@ pub fn report(config: &RuntimeConfig, php: &BTreeMap<String, PhpSettings>) -> St
         let opcache = php.and_then(|php| php.opcache.as_ref());
         let _ = writeln!(
             out,
-            "php_opcache={} {}",
+            "php_opcache={} opcache_setting={} opcache_from={} {}",
             single_line(pool.label()),
+            sizing.opcache.map_or("php", |setting| setting.name()),
+            sizing.opcache_origin.name(),
             opcache.map_or_else(
                 || "php=unknown opcache=unknown jit=unknown".to_owned(),
                 |opcache| opcache.fields()
             )
         );
         if let Some(warning) =
-            opcache.and_then(|opcache| opcache.warning(Host::current(), pool.prefork()))
+            opcache.and_then(|opcache| opcache.warning(sizing.opcache, pool.shares_opcache()))
         {
             let _ = writeln!(
                 out,

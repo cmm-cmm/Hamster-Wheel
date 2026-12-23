@@ -1,17 +1,169 @@
-//! Whether PHP's OPcache and JIT run in a pool's workers, and what to tell
-//! an operator who runs without OPcache.
+//! PHP's OPcache and JIT in a pool's workers: the `opcache` setting, what PHP
+//! really runs with, and what to tell an operator about it.
 //!
 //! A worker is a command-line PHP process, and there PHP leaves OPcache off
 //! unless `opcache.enable_cli` is set, also where the extension is loaded and
 //! on for a web server. Nothing else shows it: the application works, only
-//! slower. So the server asks PHP at start and warns. It changes nothing
-//! itself, and running without OPcache stays supported
-//! (`doc/PHP_SIZING.md`, *OPcache and JIT*).
+//! slower. So the server asks PHP at start and warns. Without `opcache` or
+//! `HAMSTER_PHP_OPCACHE` it changes nothing itself, and running without
+//! OPcache stays supported (`doc/PHP_SIZING.md`, *OPcache and JIT*).
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use crate::php_sizing::{OPCACHE_ENV, Origin, PROBE_TIMEOUT};
 
 /// Where the guide on this is, for the end of a warning.
 const GUIDE: &str = "(doc/PHP_SIZING.md, OPcache and JIT)";
+
+/// `opcache`: how PHP's OPcache runs in the workers of a pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpcacheSetting {
+    Off,
+    /// OPcache without the JIT.
+    On,
+    /// OPcache with the tracing JIT. Not the function JIT, which made Laravel
+    /// slower and its workers slow to start.
+    Jit,
+}
+
+impl OpcacheSetting {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            "jit" => Ok(Self::Jit),
+            _ => Err(format!("must be \"on\", \"jit\" or \"off\", not {value:?}")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Jit => "jit",
+        }
+    }
+
+    /// PHP's own settings for it. As `-d` they win over every `php.ini`.
+    const fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Off => &["-d", "opcache.enable_cli=0"],
+            Self::On => &[
+                "-d",
+                "opcache.enable=1",
+                "-d",
+                "opcache.enable_cli=1",
+                "-d",
+                "opcache.jit=disable",
+            ],
+            // 64M is PHP's own buffer since 8.4. It was 0, so no JIT, before.
+            Self::Jit => &[
+                "-d",
+                "opcache.enable=1",
+                "-d",
+                "opcache.enable_cli=1",
+                "-d",
+                "opcache.jit=tracing",
+                "-d",
+                "opcache.jit_buffer_size=64M",
+            ],
+        }
+    }
+}
+
+/// The setting as a pool's workers are started with it.
+#[derive(Clone, Debug, Default)]
+pub struct PoolOpcache {
+    /// `None` leaves OPcache to PHP and its `php.ini`.
+    setting: Option<OpcacheSetting>,
+    /// Set when `"jit"` runs without the JIT here; see [`Self::check_jit`].
+    /// Shared by every copy of the pool's worker configuration.
+    jit_refused: Arc<AtomicBool>,
+}
+
+impl PoolOpcache {
+    pub fn new(setting: Option<OpcacheSetting>) -> Self {
+        Self {
+            setting,
+            jit_refused: Arc::default(),
+        }
+    }
+
+    /// What to start PHP with, before the script.
+    pub(crate) fn arguments(&self) -> &'static [&'static str] {
+        match self.setting {
+            None => &[],
+            Some(OpcacheSetting::Jit) if self.jit_refused.load(Ordering::Acquire) => {
+                OpcacheSetting::On.arguments()
+            }
+            Some(setting) => setting.arguments(),
+        }
+    }
+
+    /// Decides whether `"jit"` may run the JIT, before workers are started
+    /// with it: not where they share a cache on a PHP without the fix for
+    /// CVE-2026-150691 (see [`fix_for`]). Only for Hamster's own setting. A JIT
+    /// that a `php.ini` turns on is the operator's, and is warned about.
+    ///
+    /// Asked again at every reload of the workers, which may be there to pick
+    /// up a new PHP.
+    pub(crate) async fn check_jit(&self, executable: &Path, shared_cache: bool) {
+        if self.setting == Some(OpcacheSetting::Jit) && shared_cache {
+            let safe = version_id(executable)
+                .await
+                .is_some_and(|version| fix_for(version).is_none());
+            self.jit_refused.store(!safe, Ordering::Release);
+        }
+    }
+}
+
+/// `PHP_VERSION_ID`, without any `php.ini` and so without its extensions.
+async fn version_id(executable: &Path) -> Option<u32> {
+    let mut command = tokio::process::Command::new(executable);
+    command
+        .args(["-n", "-r", "echo PHP_VERSION_ID;"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(crate::php_worker::CREATE_NO_WINDOW);
+    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+/// The first version with the fix for CVE-2026-150691 (GHSA-72xx-jh52-448m)
+/// that this one should move to, or `None` when it has it.
+///
+/// Without it the JIT keeps pointers to the compiling process's memory in the
+/// shared cache. A process killed in the middle leaves them there, and every
+/// other process on that cache may follow them. The server kills a worker at
+/// `request_timeout`, so this matters wherever workers share a cache: forked
+/// from one parent, or any PHP processes of one user on Windows. A spawned
+/// worker on Linux has a cache of its own, which ends with it.
+fn fix_for(version_id: u32) -> Option<&'static str> {
+    let (fixed, name) = match version_id / 100 {
+        802 => (80_237, "8.2.37"),
+        803 => (80_338, "8.3.38"),
+        804 => (80_429, "8.4.29"),
+        806 => (80_601, "8.6.1"),
+        branch if branch > 806 => return None,
+        // 8.0 and 8.1 are no longer maintained: move to a branch that is.
+        _ => (80_514, "8.5.14"),
+    };
+    (version_id < fixed).then_some(name)
+}
 
 /// The part of the probe (`php_sizing::PROBE`) that reports OPcache. It
 /// prints what PHP says and leaves the conclusions to [`Opcache::read`].
@@ -39,44 +191,7 @@ if ($loaded) {
         $say('running', 0);
     }
 }
-$directory = '';
-$directories = getenv('PHP_INI_SCAN_DIR');
-if ($directories === false) {
-    $directory = PHP_CONFIG_FILE_SCAN_DIR;
-} elseif ($directories !== '') {
-    foreach (explode(PATH_SEPARATOR, $directories) as $entry) {
-        $directory = $entry === '' ? PHP_CONFIG_FILE_SCAN_DIR : $entry;
-    }
-}
-if ($directory !== '' && is_dir($directory)) {
-    $place = rtrim($directory, '/\\') . DIRECTORY_SEPARATOR . 'hamster.ini';
-} else {
-    $place = php_ini_loaded_file()
-        ?: (PHP_OS_FAMILY === 'Windows' ? dirname(PHP_BINARY) : PHP_CONFIG_FILE_PATH) . DIRECTORY_SEPARATOR . 'php.ini';
-}
-$say('place', $place);
 "#;
-
-/// Which machine the advice is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Host {
-    /// A container, where a setting belongs in the image.
-    Container,
-    Unix,
-    Windows,
-}
-
-impl Host {
-    pub fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else if crate::host_limits::in_container() {
-            Self::Container
-        } else {
-            Self::Unix
-        }
-    }
-}
 
 /// A setting that keeps OPcache off, and the file that says so, if one does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +227,6 @@ pub struct Opcache {
     version: String,
     /// `PHP_VERSION_ID`, such as 80514.
     version_id: u32,
-    /// The file a setting can be added to, read after PHP's own.
-    place: String,
 }
 
 impl Opcache {
@@ -151,7 +264,6 @@ impl Opcache {
             state,
             version: (*answer.get("php")?).to_owned(),
             version_id: answer.get("php_id")?.parse().ok()?,
-            place: (*answer.get("place")?).to_owned(),
         })
     }
 
@@ -199,114 +311,79 @@ impl Opcache {
     }
 
     /// What the operator of a pool should hear about unasked, if anything.
-    /// `prefork` is the pool's own setting.
+    /// `setting` is the pool's own `opcache`; `shared_cache` whether its
+    /// workers share one.
     ///
-    /// JIT off is how PHP ships, so it is in [`Self::summary`] and not here.
-    pub fn warning(&self, host: Host, prefork: bool) -> Option<String> {
-        match &self.state {
-            State::Missing => Some(self.missing(host)),
-            State::Off(off) => Some(self.off(off, host)),
-            State::NotStarted => Some(format!(
-                "runs PHP without OPcache: it is turned on, but this PHP did not start it {GUIDE}"
-            )),
-            State::On(Jit::On(_)) if prefork || host == Host::Windows => self.shared_jit(),
-            State::On(_) => None,
-        }
-    }
-
-    fn missing(&self, host: Host) -> String {
-        let place = &self.place;
-        let how = match host {
-            Host::Windows => {
-                format!(
-                    "Put zend_extension=opcache and opcache.enable_cli=1 in {place} and restart"
-                )
+    /// JIT off is how PHP ships, so without a setting that asks for it, it is
+    /// in [`Self::summary`] and not here.
+    pub fn warning(&self, setting: Option<OpcacheSetting>, shared_cache: bool) -> Option<String> {
+        let unfixed = fix_for(self.version_id).filter(|_| shared_cache);
+        let version = &self.version;
+        let warning = match (setting, &self.state) {
+            (Some(OpcacheSetting::Off), _) => return None,
+            (_, State::Missing) => {
+                "runs PHP without OPcache, so it is slower than it can be: this PHP does not load \
+                 the extension. Install the OPcache package for this PHP, or add \
+                 zend_extension=opcache to its php.ini"
+                    .to_owned()
             }
-            Host::Container | Host::Unix => format!(
-                "Install the OPcache package for PHP {}.{}, put opcache.enable_cli=1 in {place} and {}",
-                self.version_id / 10_000,
-                self.version_id / 100 % 100,
-                if host == Host::Container {
-                    "rebuild the image"
-                } else {
-                    "restart"
-                }
+            (None, State::Off(off)) => format!(
+                "runs PHP without OPcache, so it is slower than it can be: {}. \
+                 Set {OPCACHE_ENV}=on, or jit to add PHP's JIT, or opcache = \"on\" in the file; \
+                 off keeps it off without this warning",
+                off.iter()
+                    .map(|Off { name, file }| match file {
+                        Some(file) => format!("{name} is 0 in {file}"),
+                        None => format!("{name} is 0, PHP's default for the command line"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ")
             ),
-        };
-        format!(
-            "runs PHP without OPcache, so it is slower than it can be: this PHP does not load the extension. {how} {GUIDE}"
-        )
-    }
-
-    fn off(&self, off: &[Off], host: Host) -> String {
-        let mut why = Vec::new();
-        // Changed in the file that says no, else set in one read after it.
-        let mut steps = Vec::new();
-        let mut unset = Vec::new();
-        for Off { name, file } in off {
-            if let Some(file) = file {
-                why.push(format!("{name} is 0 in {file}"));
-                steps.push(format!("set {name}=1 in {file}"));
-            } else {
-                why.push(format!("{name} is 0, PHP's default for the command line"));
-                unset.push(format!("{name}=1"));
+            (_, State::Off(_) | State::NotStarted) => {
+                "runs PHP without OPcache: it is turned on, but this PHP did not start it"
+                    .to_owned()
             }
-        }
-        let place = &self.place;
-        let done = if host == Host::Container {
-            "rebuild the image"
-        } else {
-            "restart"
+            (Some(OpcacheSetting::Jit), State::On(Jit::Off(reason))) => match unfixed {
+                Some(fixed) => format!(
+                    "runs OPcache without the JIT it was set to: on PHP {version} a worker killed \
+                     while the JIT compiles, as at request_timeout, can corrupt the others that \
+                     share its cache (CVE-2026-150691). Use PHP {fixed} or later"
+                ),
+                None => format!("runs OPcache without the JIT it was set to: {reason}"),
+            },
+            (None, State::On(Jit::On(_))) => format!(
+                "runs OPcache's JIT on PHP {version}, where a worker killed while it compiles, as \
+                 at request_timeout, can corrupt the others that share its cache \
+                 (CVE-2026-150691). Use PHP {} or later, or a distribution's build with that fix, \
+                 or set opcache.jit=disable",
+                unfixed?
+            ),
+            (_, State::On(_)) => return None,
         };
-        if !unset.is_empty() && host != Host::Container {
-            steps.push(format!("put {} in {place}", unset.join(" and ")));
-        }
-        steps.push(done.to_owned());
-        let mut how = steps.join(" and ");
-        if !unset.is_empty() && host == Host::Container {
-            // Last, so that the line can be copied to its end.
-            let _ = write!(
-                how,
-                " with this line in the Dockerfile: RUN printf '{}\\n' >> {place}",
-                unset.join("\\n")
-            );
-        }
-        format!(
-            "runs PHP without OPcache, so it is slower than it can be: {}. To turn it on, {how} {GUIDE}",
-            why.join(" and ")
-        )
+        Some(format!("{warning} {GUIDE}"))
     }
+}
 
-    /// CVE-2026-150691 (GHSA-72xx-jh52-448m): the JIT keeps pointers to the
-    /// compiling process's memory in the shared cache. A process killed in the
-    /// middle leaves them there, and every other process on that cache may
-    /// follow them. The server kills a worker at `request_timeout`, so this
-    /// matters wherever workers share a cache: forked from one parent, or any
-    /// PHP processes of one user on Windows. A spawned worker on Linux has a
-    /// cache of its own, which ends with it.
-    fn shared_jit(&self) -> Option<String> {
-        let fixed = match self.version_id / 100 {
-            802 => 80_237,
-            803 => 80_338,
-            804 => 80_429,
-            805 => 80_514,
-            806 => 80_601,
-            branch if branch > 806 => return None,
-            // No longer maintained: move to a branch that is.
-            _ => 80_514,
-        };
-        if self.version_id >= fixed {
-            return None;
-        }
-        Some(format!(
-            "runs OPcache's JIT on PHP {} with a cache its workers share: a worker killed while it \
-             compiles, as at request_timeout, can corrupt the others (CVE-2026-150691). \
-             Use PHP {}.{}.{} or later, or a distribution's build with that fix, or set opcache.jit=disable {GUIDE}",
-            self.version,
-            fixed / 10_000,
-            fixed / 100 % 100,
-            fixed % 100
-        ))
+/// Where the setting was taken from, for the end of the log line.
+pub fn describe_setting(
+    setting: Option<OpcacheSetting>,
+    origin: Origin,
+    replaced: Option<OpcacheSetting>,
+) -> String {
+    match (setting, origin) {
+        (Some(setting), Origin::Environment) => format!(
+            "from {OPCACHE_ENV}={}{}",
+            setting.name(),
+            replaced.map_or_else(String::new, |replaced| format!(
+                ", replacing {} in the file",
+                replaced.name()
+            ))
+        ),
+        (Some(setting), _) => format!(
+            "from opcache = \"{}\" in the configuration file",
+            setting.name()
+        ),
+        (None, _) => "PHP's own settings".to_owned(),
     }
 }
 
@@ -327,7 +404,6 @@ mod tests {
             ("opcache.jit", "disable"),
             ("opcache.jit_buffer_size", "64M"),
             ("running", "0"),
-            ("place", "/usr/local/etc/php/conf.d/hamster.ini"),
         ]);
         answer.extend(changes.iter().copied());
         answer.retain(|_, value| *value != "(absent)");
@@ -354,46 +430,28 @@ mod tests {
     }
 
     #[test]
-    fn php_as_it_ships_is_warned_about_with_the_line_that_changes_it() {
+    fn php_as_it_ships_is_warned_about_until_opcache_is_set() {
         let shipped = opcache(&[]);
         assert_eq!(shipped.summary(), "PHP 8.5.14, OPcache off, JIT off");
         assert_eq!(shipped.fields(), "php=8.5.14 opcache=off jit=off");
         assert_eq!(
-            shipped.warning(Host::Container, false).unwrap(),
+            shipped.warning(None, false).unwrap(),
             "runs PHP without OPcache, so it is slower than it can be: opcache.enable_cli is 0, \
-             PHP's default for the command line. To turn it on, rebuild the image with this line in the \
-             Dockerfile: RUN printf 'opcache.enable_cli=1\\n' >> /usr/local/etc/php/conf.d/hamster.ini \
+             PHP's default for the command line. Set HAMSTER_PHP_OPCACHE=on, or jit to add PHP's \
+             JIT, or opcache = \"on\" in the file; off keeps it off without this warning \
              (doc/PHP_SIZING.md, OPcache and JIT)"
         );
-        let linux = shipped.warning(Host::Unix, false).unwrap();
-        assert!(
-            linux.contains(
-                "put opcache.enable_cli=1 in /usr/local/etc/php/conf.d/hamster.ini and restart ("
-            ),
-            "{linux}"
-        );
-    }
+        assert_eq!(shipped.warning(Some(OpcacheSetting::Off), false), None);
 
-    #[test]
-    fn a_file_that_turns_it_off_is_the_one_to_change() {
-        let file = [("opcache.enable_cli.file", "C:\\php\\php.ini")];
-        let warning = opcache(&file).warning(Host::Windows, false).unwrap();
-        assert!(
-            warning.contains(
-                "opcache.enable_cli is 0 in C:\\php\\php.ini. \
-                 To turn it on, set opcache.enable_cli=1 in C:\\php\\php.ini and restart ("
-            ),
-            "{warning}"
-        );
-        let both = [
+        let file = opcache(&[
+            ("opcache.enable_cli.file", "C:\\php\\php.ini"),
             ("opcache.enable", "0"),
-            ("opcache.enable.file", "/etc/php.ini"),
-        ];
-        let warning = opcache(&both).warning(Host::Unix, false).unwrap();
+            ("opcache.enable.file", "C:\\php\\php.ini"),
+        ]);
+        let warning = file.warning(None, true).unwrap();
         assert!(
             warning.contains(
-                "set opcache.enable=1 in /etc/php.ini and put opcache.enable_cli=1 in \
-                 /usr/local/etc/php/conf.d/hamster.ini and restart"
+                "opcache.enable is 0 in C:\\php\\php.ini and opcache.enable_cli is 0 in C:\\php\\php.ini."
             ),
             "{warning}"
         );
@@ -407,18 +465,15 @@ mod tests {
             "PHP 8.3.38, without the OPcache extension"
         );
         assert_eq!(missing.fields(), "php=8.3.38 opcache=missing jit=off");
-        let warning = missing.warning(Host::Unix, false).unwrap();
-        assert!(
-            warning.contains("Install the OPcache package for PHP 8.3"),
-            "{warning}"
-        );
-        let warning = missing.warning(Host::Windows, false).unwrap();
-        assert!(warning.contains("zend_extension=opcache"), "{warning}");
-
         let failed = opcache(&[("opcache.enable_cli", "1")]);
         assert_eq!(failed.fields(), "php=8.5.14 opcache=off jit=off");
-        let warning = failed.warning(Host::Unix, false).unwrap();
-        assert!(warning.contains("did not start it"), "{warning}");
+        for setting in [None, Some(OpcacheSetting::On), Some(OpcacheSetting::Jit)] {
+            let warning = missing.warning(setting, false).unwrap();
+            assert!(warning.contains("does not load the extension"), "{warning}");
+            let warning = failed.warning(setting, false).unwrap();
+            assert!(warning.contains("did not start it"), "{warning}");
+        }
+        assert_eq!(missing.warning(Some(OpcacheSetting::Off), false), None);
     }
 
     #[test]
@@ -442,7 +497,13 @@ mod tests {
                 format!("PHP 8.5.14, OPcache on, JIT off ({reason})")
             );
             assert_eq!(on.fields(), "php=8.5.14 opcache=on jit=off");
-            assert_eq!(on.warning(Host::Windows, true), None);
+            assert_eq!(on.warning(None, true), None);
+            assert_eq!(on.warning(Some(OpcacheSetting::On), true), None);
+            let asked = on.warning(Some(OpcacheSetting::Jit), false).unwrap();
+            assert!(
+                asked.contains(&format!("the JIT it was set to: {reason}")),
+                "{asked}"
+            );
         }
     }
 
@@ -459,41 +520,90 @@ mod tests {
     #[test]
     fn jit_is_warned_about_only_where_a_killed_worker_can_reach_others() {
         let old = [("php", "8.5.13"), ("php_id", "80513")];
-        assert_eq!(with(&JIT, &old).warning(Host::Unix, false), None);
-        for (host, prefork) in [
-            (Host::Unix, true),
-            (Host::Container, true),
-            (Host::Windows, false),
+        assert_eq!(with(&JIT, &old).warning(None, false), None);
+        assert_eq!(with(&JIT, &[]).warning(None, true), None);
+        assert_eq!(with(&ON, &old).warning(None, true), None);
+        // Turned on in php.ini: left on, with a warning.
+        let warning = with(&JIT, &old).warning(None, true).unwrap();
+        assert!(
+            warning.starts_with("runs OPcache's JIT on PHP 8.5.13,"),
+            "{warning}"
+        );
+        assert!(warning.contains("Use PHP 8.5.14 or later"), "{warning}");
+        // Asked of Hamster: refused, and said so.
+        let refused = with(&ON, &old).warning(Some(OpcacheSetting::Jit), true);
+        let refused = refused.unwrap();
+        assert!(
+            refused.starts_with("runs OPcache without the JIT"),
+            "{refused}"
+        );
+        assert!(refused.contains("Use PHP 8.5.14 or later"), "{refused}");
+
+        for (id, fixed) in [
+            (80_100, Some("8.5.14")),
+            (80_236, Some("8.2.37")),
+            (80_337, Some("8.3.38")),
+            (80_338, None),
+            (80_428, Some("8.4.29")),
+            (80_429, None),
+            (80_513, Some("8.5.14")),
+            (80_514, None),
+            (80_600, Some("8.6.1")),
+            (80_601, None),
+            (80_700, None),
         ] {
-            let warning = with(&JIT, &old).warning(host, prefork).unwrap();
-            assert!(warning.contains("CVE-2026-150691"), "{warning}");
-            assert!(warning.contains("Use PHP 8.5.14 or later"), "{warning}");
-            assert_eq!(with(&JIT, &[]).warning(host, prefork), None);
-            assert_eq!(with(&ON, &old).warning(host, prefork), None);
+            assert_eq!(fix_for(id), fixed, "{id}");
         }
-        for (id, use_instead) in [
-            ("80100", Some("8.5.14")),
-            ("80236", Some("8.2.37")),
-            ("80337", Some("8.3.38")),
-            ("80338", None),
-            ("80428", Some("8.4.29")),
-            ("80429", None),
-            ("80600", Some("8.6.1")),
-            ("80601", None),
-            ("80700", None),
+    }
+
+    #[test]
+    fn the_setting_is_one_of_three_words() {
+        for (text, setting) in [
+            ("on", OpcacheSetting::On),
+            ("JIT", OpcacheSetting::Jit),
+            (" off ", OpcacheSetting::Off),
         ] {
-            let warning = with(&JIT, &[("php_id", id)]).warning(Host::Unix, true);
-            match use_instead {
-                Some(version) => {
-                    let warning = warning.unwrap();
-                    assert!(
-                        warning.contains(&format!("Use PHP {version} or later")),
-                        "{id}: {warning}"
-                    );
-                }
-                None => assert_eq!(warning, None, "{id}"),
-            }
+            assert_eq!(OpcacheSetting::parse(text), Ok(setting));
         }
+        for text in ["", "1", "true", "yes", "tracing", "function"] {
+            let error = OpcacheSetting::parse(text).unwrap_err();
+            assert!(error.contains("\"on\", \"jit\" or \"off\""), "{error}");
+        }
+    }
+
+    /// A PHP that does not say its version is not trusted with a shared cache.
+    #[tokio::test]
+    async fn the_jit_is_refused_when_the_version_is_unknown() {
+        let jit = PoolOpcache::new(Some(OpcacheSetting::Jit));
+        let nowhere = Path::new("no-such-php");
+        assert!(jit.arguments().contains(&"opcache.jit=tracing"));
+        jit.check_jit(nowhere, false).await;
+        assert!(jit.arguments().contains(&"opcache.jit=tracing"));
+        let workers = jit.clone();
+        jit.check_jit(nowhere, true).await;
+        assert_eq!(workers.arguments(), OpcacheSetting::On.arguments());
+
+        let off = PoolOpcache::new(Some(OpcacheSetting::Off));
+        off.check_jit(nowhere, true).await;
+        assert_eq!(off.arguments(), ["-d", "opcache.enable_cli=0"]);
+        assert!(PoolOpcache::default().arguments().is_empty());
+    }
+
+    #[test]
+    fn the_log_says_where_the_setting_came_from() {
+        let (on, jit) = (Some(OpcacheSetting::On), Some(OpcacheSetting::Jit));
+        assert_eq!(
+            describe_setting(jit, Origin::Environment, on),
+            "from HAMSTER_PHP_OPCACHE=jit, replacing on in the file"
+        );
+        assert_eq!(
+            describe_setting(on, Origin::File, None),
+            "from opcache = \"on\" in the configuration file"
+        );
+        assert_eq!(
+            describe_setting(None, Origin::Default, None),
+            "PHP's own settings"
+        );
     }
 
     #[test]

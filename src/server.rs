@@ -24,8 +24,7 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
-    php_opcache::Host,
-    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV, ask_php},
+    php_sizing::{MEMORY_LIMIT_ENV, OPCACHE_ENV, PhpSettings, WORKERS_ENV, ask_php},
     request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
@@ -1506,7 +1505,6 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
 /// where both came from and how to change them, and whether PHP runs with
 /// OPcache and JIT.
 fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, PhpSettings>) {
-    let host = Host::current();
     let mut reported = false;
     for (pool, sizing) in config.php_sizing() {
         let label = pool.label();
@@ -1517,8 +1515,12 @@ fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, P
         }
         match php.and_then(|php| php.opcache.as_ref()) {
             Some(opcache) => {
-                log_info!("PHP worker pool {label}: {}", opcache.summary());
-                if let Some(warning) = opcache.warning(host, pool.prefork()) {
+                log_info!(
+                    "PHP worker pool {label}: {}; {}",
+                    opcache.summary(),
+                    sizing.opcache_source()
+                );
+                if let Some(warning) = opcache.warning(sizing.opcache, pool.shares_opcache()) {
                     log_warn!("PHP worker pool {label} {warning}");
                 }
             }
@@ -1528,7 +1530,7 @@ fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, P
     }
     if reported {
         log_info!(
-            "To change workers and memory: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
+            "To change them: {WORKERS_ENV}, {MEMORY_LIMIT_ENV} and {OPCACHE_ENV} in the environment, or workers, memory_limit and opcache under [hosts.locations.php]"
         );
     }
 }

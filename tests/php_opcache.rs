@@ -18,6 +18,8 @@ use std::{
 /// distribution's own files (which load OPcache before PHP 8.5) are left out.
 struct Pool {
     directory: PathBuf,
+    /// `HAMSTER_PHP_OPCACHE` for the server.
+    variable: Option<&'static str>,
 }
 
 impl Pool {
@@ -47,14 +49,21 @@ impl Pool {
             ),
         )
         .unwrap();
-        Self { directory }
+        Self {
+            directory,
+            variable: None,
+        }
     }
 
     fn server(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hamster-wheel"));
         command
             .arg("--config")
-            .arg(self.directory.join("hamster.toml"));
+            .arg(self.directory.join("hamster.toml"))
+            .env_remove("HAMSTER_PHP_OPCACHE");
+        if let Some(value) = self.variable {
+            command.env("HAMSTER_PHP_OPCACHE", value);
+        }
         command
     }
 
@@ -149,7 +158,11 @@ fn a_php_without_opcache_is_warned_about_and_still_serves() {
     );
     let log = pool.start();
     let said = |text: &str| log.iter().filter(|line| line.contains(text)).count();
-    assert_eq!(said("OPcache off, JIT off"), 1, "{log:?}");
+    assert_eq!(
+        said("OPcache off, JIT off; PHP's own settings"),
+        1,
+        "{log:?}"
+    );
     assert_eq!(said("runs PHP without OPcache"), 1, "{log:?}");
 }
 
@@ -201,6 +214,44 @@ fn jit_is_reported_as_it_runs() {
 
 #[test]
 #[ignore = "requires repository php/8.5/php.exe"]
+fn the_variable_wins_over_the_file_and_the_file_over_php_ini() {
+    let mut pool = Pool::new("variable", load(), "opcache = \"on\"");
+    let (state, warnings) = pool.validate();
+    assert!(
+        state.starts_with("opcache_setting=on opcache_from=file "),
+        "{state}"
+    );
+    assert!(state.ends_with(" opcache=on jit=off"), "{state}");
+    assert_eq!(warnings, Vec::<String>::new());
+
+    pool.variable = Some("off");
+    let (state, warnings) = pool.validate();
+    assert!(
+        state.starts_with("opcache_setting=off opcache_from=environment "),
+        "{state}"
+    );
+    assert!(state.ends_with(" opcache=off jit=off"), "{state}");
+    assert_eq!(warnings, Vec::<String>::new(), "it was asked for");
+    let log = pool.start();
+    assert!(
+        log.iter().any(|line| line.ends_with(
+            "OPcache off, JIT off; from HAMSTER_PHP_OPCACHE=off, replacing on in the file"
+        )),
+        "{log:?}"
+    );
+
+    pool.variable = Some("yes");
+    let output = pool.server().arg("--validate").output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        error.contains("HAMSTER_PHP_OPCACHE must be \"on\", \"jit\" or \"off\""),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "requires repository php/8.5/php.exe"]
 fn a_php_without_the_extension_is_told_apart() {
     if version() >= 80_500 {
         // OPcache cannot be left out of PHP 8.5.
@@ -210,7 +261,7 @@ fn a_php_without_the_extension_is_told_apart() {
     let (state, warnings) = pool.validate();
     assert!(state.ends_with(" opcache=missing jit=off"), "{state}");
     assert!(
-        warnings[0].contains("this PHP does not load the extension"),
+        warnings[0].contains("does not load the extension"),
         "{warnings:?}"
     );
     assert!(!pool.start().is_empty());
