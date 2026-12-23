@@ -183,6 +183,31 @@ failure was total refusal. Adding a second threshold for partial capacity would
 need its own evidence. These values are
 observational; correctness does not poll them.
 
+## Slow requests
+
+`slow_request_ms = 1000` under `[hosts.locations.php]` writes one `warn` line to
+the server log (`doc/SERVER_LOG.md`) for each request answered later than that.
+Off when absent; available after 1.1.0.
+
+```text
+slow PHP request: GET /report status=200 total_ms=3204 waited_ms=2100 php_ms=1104 pid=4711 pool=example.com/
+```
+
+- `total_ms` runs from the moment the request's body was read to the start of
+  the answer. For a streamed response that is its first part, not its end; the
+  access log's `total_us` covers all of it.
+- `waited_ms` is the time until a worker took the request. A high value means
+  every worker was busy, so look at the other slow lines of that moment or at
+  the number of workers.
+- `php_ms` is the time from there on: the application itself, with its database
+  and API calls.
+- `status=504` is a request that ran into `request_timeout`, and
+  `pid=none` one that no worker took.
+- The query string is left out because it often carries credentials.
+
+The value belongs to the pool, so changing it needs a restart, like the pool's
+other settings. Each request of a pool without the setting costs one check.
+
 ## 0.2.0 Architecture
 
 Milestone 0.2.0 replaces the HTTP-owned single-worker transaction with a fixed

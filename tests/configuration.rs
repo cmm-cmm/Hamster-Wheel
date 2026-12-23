@@ -418,6 +418,8 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "max_requests = 0",
         "max_worker_age = 0",
         "max_idle_time = 0",
+        "slow_request_ms = 0",
+        "slow_request_ms = 3600001",
         // Below 16 MiB no PHP worker could stay under it after booting.
         "max_worker_memory = 16777215",
         "max_worker_memory = 1099511627777",
@@ -482,6 +484,7 @@ fn validates_php_pool_worker_and_queue_bounds() {
     assert_eq!(pool.max_worker_age(), None);
     assert_eq!(pool.max_worker_memory(), None);
     assert_eq!(pool.max_idle_time(), None);
+    assert_eq!(pool.slow_request(), None);
     // Omitting it must keep the historical five seconds, so making the value
     // configurable does not silently change an existing deployment.
     assert_eq!(
@@ -539,6 +542,13 @@ fn validates_php_pool_worker_and_queue_bounds() {
     assert_eq!(
         pool.max_worker_age(),
         Some(std::time::Duration::from_secs(3600))
+    );
+
+    let source = not_found_config(&format!("{base}slow_request_ms = 750\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert_eq!(
+        runtime.php_worker().unwrap().slow_request(),
+        Some(std::time::Duration::from_millis(750))
     );
 
     let source = not_found_config(&format!("{base}max_idle_time = 300\n"));

@@ -310,6 +310,8 @@ const MAX_PHP_MAX_RESPONSE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 /// replace every worker after every request.
 const MIN_WORKER_MEMORY: u64 = 16 * 1024 * 1024;
 const MAX_WORKER_MEMORY: u64 = 1024 * 1024 * 1024 * 1024;
+/// Largest `php.slow_request_ms`: an hour, as for `request_timeout`.
+const MAX_SLOW_REQUEST_MS: u64 = 3_600_000;
 
 const fn default_tls_http2() -> bool {
     true
@@ -451,6 +453,9 @@ struct RawPhpWorker {
     /// Seconds a worker that has served a request may stay idle before it is
     /// replaced.
     max_idle_time: Option<u64>,
+    /// Milliseconds after which a request to this pool is written to the
+    /// server log with the time it waited and the time PHP took.
+    slow_request_ms: Option<u64>,
     /// Directory an `X-Sendfile` response header may name a file beneath.
     /// Absent: the header is passed through untouched, as before.
     sendfile_root: Option<PathBuf>,
@@ -1306,7 +1311,8 @@ enum ValidatedHandler {
     PhpWorker {
         executable: PathBuf,
         script: PathBuf,
-        sizing: PoolSizing,
+        /// Boxed only to keep the variants of similar size.
+        sizing: Box<PoolSizing>,
         queue_capacity: usize,
         /// Whether `queue_capacity` follows the worker count.
         queue_follows_workers: bool,
@@ -1316,6 +1322,7 @@ enum ValidatedHandler {
         max_worker_age: Option<Duration>,
         max_worker_memory: Option<u64>,
         max_idle_time: Option<Duration>,
+        slow_request: Option<Duration>,
         env: BTreeMap<String, String>,
         respond_before_cleanup: bool,
         max_response_size: usize,
@@ -1868,6 +1875,14 @@ pub(crate) fn validate_raw(
                             )));
                         }
                     }
+                    if php
+                        .slow_request_ms
+                        .is_some_and(|value| !(1..=MAX_SLOW_REQUEST_MS).contains(&value))
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "{context}.php.slow_request_ms must be between 1 and {MAX_SLOW_REQUEST_MS}"
+                        )));
+                    }
                     if php.max_idle_time == Some(0) {
                         return Err(ConfigError::Validation(format!(
                             "{context}.php.max_idle_time must be at least 1 second when configured"
@@ -1970,7 +1985,7 @@ pub(crate) fn validate_raw(
                     ValidatedHandler::PhpWorker {
                         executable: resolve_path(base_directory, php.executable),
                         script: resolve_path(base_directory, php.script),
-                        sizing,
+                        sizing: Box::new(sizing),
                         queue_capacity,
                         queue_follows_workers: php.queue_capacity.is_none(),
                         request_timeout,
@@ -1979,6 +1994,7 @@ pub(crate) fn validate_raw(
                         max_worker_age: php.max_worker_age.map(Duration::from_secs),
                         max_worker_memory: php.max_worker_memory,
                         max_idle_time: php.max_idle_time.map(Duration::from_secs),
+                        slow_request: php.slow_request_ms.map(Duration::from_millis),
                         env: php.env,
                         respond_before_cleanup: php.respond_before_cleanup,
                         max_response_size,
@@ -2772,6 +2788,7 @@ pub(crate) fn compile_validated_from(
                     max_worker_age,
                     max_worker_memory,
                     max_idle_time,
+                    slow_request,
                     env,
                     respond_before_cleanup,
                     max_response_size,
@@ -2830,7 +2847,7 @@ pub(crate) fn compile_validated_from(
                         .map(|limit| Arc::<str>::from(limit.as_str()));
                     let opcache = sizing.opcache;
                     let fingerprint = format!(
-                        "{}|{}|{size}|{memory_limit:?}|{opcache:?}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
+                        "{}|{}|{size}|{memory_limit:?}|{opcache:?}|{request_timeout:?}|{startup_timeout:?}|{max_requests:?}|{max_worker_age:?}|{max_worker_memory:?}|{max_idle_time:?}|{slow_request:?}|{env:?}|{respond_before_cleanup}|{max_response_size}|{max_request_body}|{prefork}",
                         executable.display(),
                         script.display()
                     );
@@ -2866,11 +2883,12 @@ pub(crate) fn compile_validated_from(
                             max_worker_age,
                             max_worker_memory,
                             max_idle_time,
+                            slow_request,
                             body_budget: Arc::clone(&body_budget),
                         })),
                     };
                     php_pools.push(Arc::clone(&pool));
-                    php_sizing.push(sizing);
+                    php_sizing.push(*sizing);
                     Handler::php_worker_with_sendfile(pool, sendfile)
                 }
                 ValidatedHandler::Proxy {

@@ -976,7 +976,10 @@ finishes that request and is replaced. `max_idle_time` is an optional number of
 seconds, at least 1: a worker that has served and then received nothing for
 that long is replaced; one that has never served is not. Both default OFF and
 share the one-at-a-time recycle slot with `max_requests` and `max_worker_age`
-(`doc/PHP_WORKER.md`, "Recycling"). `respond_before_cleanup` is a boolean, default
+(`doc/PHP_WORKER.md`, "Recycling"). `slow_request_ms` is an optional number of
+milliseconds, 1 to 3600000, default OFF: a request answered later than that is
+written to the server log (`doc/PHP_WORKER.md`, "Slow requests"; after 1.1.0).
+`respond_before_cleanup` is a boolean, default
 false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
 meanwhile may already be written to its pipe, and gets `502` if that cleanup
