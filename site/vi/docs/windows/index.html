@@ -91,7 +91,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.0.1</span>
+      <span class="ver">v1.1.0</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
@@ -126,15 +126,15 @@
 <p class="lead">Chạy Hamster Wheel trên Windows 10, Windows 11 hoặc Windows Server 2019 trở lên, thêm PHP và cho khởi động cùng máy.</p>
 <h2 id="install">Tải về và giải nén<a class="anchor" href="#install" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Bạn cần Windows 64-bit. Không có trình cài đặt, cũng không phải cài thêm Visual C++ runtime.</p>
-<div class="cmd"><pre tabindex="0">$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.0.1"
-Invoke-WebRequest "$url/hamster-wheel-1.0.1-windows-x86_64.zip" -OutFile hamster-wheel.zip
-Invoke-WebRequest "$url/hamster-wheel-1.0.1-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
+<div class="cmd"><pre tabindex="0">$url = "https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.0"
+Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip" -OutFile hamster-wheel.zip
+Invoke-WebRequest "$url/hamster-wheel-1.1.0-windows-x86_64.zip.sha256" -OutFile hamster-wheel.zip.sha256
 
 <span class="c"># Phải in ra True</span>
 (Get-FileHash hamster-wheel.zip).Hash -eq (Get-Content hamster-wheel.zip.sha256).Split()[0]
 
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.0.1-windows-x86_64 C:\hamster</pre></div>
+Rename-Item C:\hamster-wheel-1.1.0-windows-x86_64 C:\hamster</pre></div>
 <p>Phần còn lại của trang này giả định bạn đặt ở <code>C:\hamster</code>. Bên trong có:</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Mục</th><th scope="col">Là gì</th></tr></thead><tbody><tr><td><code>hamster-wheel.exe</code></td><td>Máy chủ</td></tr><tr><td><code>hamster.toml</code></td><td>Cấu hình mẫu</td></tr><tr><td><code>public\</code></td><td>Trang chào mừng</td></tr><tr><td><code>php-worker\</code></td><td>Các script chạy ứng dụng Laravel, Symfony và PSR-15</td></tr><tr><td><code>winsw\</code></td><td>Các file để chạy như một Windows service</td></tr></tbody></table></div>
 <h2 id="run">Chạy thử<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
@@ -169,7 +169,7 @@ icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Admini
 <ol><li>Giải nén bản mới vào thư mục khác, ví dụ <code>C:\hamster-new</code>.</li><li>Kiểm tra cấu hình của bạn bằng chương trình mới: <code>C:\hamster-new\hamster-wheel.exe --config C:\hamster\hamster.toml --validate</code>.</li><li>Dừng máy chủ.</li><li>Giữ lại bản sao của <code>hamster-wheel.exe</code> và <code>php-worker</code> cũ, rồi thay cả hai bằng bản mới. Hai thứ này phải cùng phiên bản.</li><li>Khởi động lại máy chủ.</li></ol>
 <p>Muốn quay về bản cũ, hãy dừng máy chủ và khôi phục hai bản sao đó.</p>
 <div class="pager"><a class="prev" href="/vi/docs/quick-start/"><small>Trang trước</small>Bắt đầu nhanh</a><a class="next" href="/vi/docs/linux/"><small>Trang sau</small>Linux</a></div>
-<p class="doc-meta">Dành cho Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/windows.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+<p class="doc-meta">Dành cho Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/windows.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
 <aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#install">Tải về và giải nén</a></li><li><a href="#run">Chạy thử</a></li><li><a href="#php">Thêm PHP</a></li><li><a href="#control">Điều khiển máy chủ đang chạy</a></li><li><a href="#service">Khởi động cùng Windows</a></li><li><a href="#security">Bảo vệ file và cổng</a></li><li><a href="#upgrade">Nâng cấp</a></li></ul></nav></aside>
 </div>
@@ -182,7 +182,7 @@ icacls C:\hamster\certs\privkey.pem /inheritance:r /grant:r "SYSTEM:(F)" "Admini
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Ghi chú phát hành v1.1.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

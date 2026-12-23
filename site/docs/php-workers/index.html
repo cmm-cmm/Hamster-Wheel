@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.0.1</span>
+      <span class="ver">v1.1.0</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -194,7 +194,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN echo "memory_limit = 256M" &gt; /usr/local/etc/php/conf.d/memory-limit.ini</pre></div>
 <p>Without Docker, change <code>memory_limit</code> in the <code>php.ini</code> that <code>php --ini</code> names. Then build the image again and start a new container, or restart the server.</p>
 <div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
-<p class="doc-meta">For Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.1.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
 </div>
@@ -207,7 +207,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.0" target="_blank" rel="noopener">Release notes v1.1.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
