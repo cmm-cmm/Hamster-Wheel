@@ -154,7 +154,8 @@ Set both when you start the container:
 
 ```sh
 docker build -t my-app .
-docker run -d --init --name my-app -p 8080:8080 \
+docker run -d --init --name my-app \
+  -p 8080:8080 \
   --cpus 2 --memory 2g \
   -e HAMSTER_PHP_WORKERS=auto \
   -e HAMSTER_PHP_MEMORY_LIMIT=256M \
@@ -179,31 +180,7 @@ services:
       HAMSTER_PHP_MEMORY_LIMIT: 256M
 ```
 
-| Variable | In `hamster.toml` | Values |
-| --- | --- | --- |
-| `HAMSTER_PHP_WORKERS` | `workers` | `1` to `64`, or `auto` |
-| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` to `1024G`, or `-1` for no limit |
-
-A variable wins over the file. `auto` means two workers per processor core, as far as memory allows. It follows the container's `--cpus` and `--memory`; without them it counts the whole machine, so set them when a database runs there too.
-
-| Container | Memory limit | `auto` gives |
-| --- | --- | --- |
-| 1 CPU, 512 MB | `128M` | 2 workers |
-| 1 CPU, 1 GB | `256M` | 2 workers |
-| 2 CPU, 2 GB | `256M` | 4 workers |
-| 4 CPU, 4 GB | `256M` | 8 workers |
-| 4 CPU, 8 GB | `512M` | 8 workers |
-
-Use a higher number when pages mostly wait for a database. Keep workers × memory limit below the container's memory: when it runs out, the system kills workers in the middle of a request.
-
-See what is running, and where each value came from:
-
-```sh
-docker logs my-app 2>&1 | grep "worker pool"
-docker stats --no-stream my-app
-```
-
-[How to choose the values](docs:laravel-symfony#workers) has more.
+More in [PHP workers and memory](docs:php-workers): which values fit your container, how to check what is running, and what `502` and `503` mean. It also says how to do this with version 1.0.1, which does not know the two variables yet.
 
 ## New code {#deploy}
 
@@ -215,6 +192,8 @@ Workers keep the code they loaded.
 ```sh
 docker kill -s USR2 my-app
 ```
+
+> **Not with version 1.0.1 or earlier:** there this signal stops the server. Restart the container instead.
 
 ## Logs, reload and stop {#operate}
 

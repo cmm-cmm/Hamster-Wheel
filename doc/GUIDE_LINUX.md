@@ -225,7 +225,7 @@ passes = 2
 | Tín hiệu / Lệnh | Hành vi |
 | --- | --- |
 | `systemctl reload hamster-wheel` (`SIGUSR1`) | **Reload cấu hình transactional** (`hamster.toml`). Nếu file mới lỗi hoặc thay đổi khóa cần restart, thế hệ cũ tiếp tục phục vụ không gián đoạn. |
-| `systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel` (`SIGUSR2`) | **Nạp code PHP mới**: thay lần lượt từng PHP worker, không rớt request. Nếu code mới không khởi động được, worker cũ vẫn chạy và log ghi lý do. `systemctl reload` không nạp code PHP mới. |
+| `systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel` (`SIGUSR2`) | **Nạp code PHP mới**: thay lần lượt từng PHP worker, không rớt request. Nếu code mới không khởi động được, worker cũ vẫn chạy và log ghi lý do. `systemctl reload` không nạp code PHP mới. Bản 1.0.1 trở về trước sẽ dừng khi nhận `SIGUSR2`. |
 | `systemctl kill --signal=SIGHUP --kill-whom=main hamster-wheel` (`SIGHUP`) | **Chỉ reload chứng chỉ TLS** (và CA `client_auth` / `ocsp`), không bao giờ vô tình publish thay đổi chưa xong trong `hamster.toml`. |
 | `systemctl stop hamster-wheel` (`SIGTERM`) | Ngừng nhận kết nối mới, gửi HTTP/2 `GOAWAY`, drain kết nối đang chạy, gửi `SHUTDOWN` tới PHP worker rồi thoát sạch exit 0. |
 

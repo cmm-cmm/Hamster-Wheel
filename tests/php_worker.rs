@@ -1216,11 +1216,18 @@ async fn without_the_option_an_early_response_is_neither_offered_nor_accepted() 
     let server = TestServer::start_runtime(runtime).await;
     let mode = server.request(&close_request("/early-mode")).await;
     assert!(split_response(&mode).1.ends_with(b"unset"));
-    // The fixture falls back to an ordinary RESPONSE after its delay.
+    // The fixture falls back to an ordinary RESPONSE after its delay. PHP's
+    // usleep on Windows waits on a relative timer, which counts from the last
+    // clock tick and so ends up to 16 ms early by this clock; an early response
+    // would arrive within a few.
     let started = std::time::Instant::now();
-    let response = server.request(&close_request("/early?ms=200")).await;
+    let response = server.request(&close_request("/early?ms=400")).await;
+    let elapsed = started.elapsed();
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
-    assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+    assert!(
+        elapsed >= std::time::Duration::from_millis(300),
+        "answered after {elapsed:?}"
+    );
     server.stop().await;
 }
 
@@ -5319,7 +5326,8 @@ async fn a_streamed_response_reaches_the_client_as_it_is_written() {
         "the first event must not wait for the rest: {first:?}"
     );
     read_until(&mut stream, &mut received, b"data: event 2\n\n").await;
-    assert!(started.elapsed() >= Duration::from_millis(800));
+    // Two pauses of 400 ms, each up to one Windows timer tick shorter.
+    assert!(started.elapsed() >= Duration::from_millis(750));
     // The chunked body ends with its last-chunk marker, then the connection closes.
     read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
     let (_, body) = split_response(&received);

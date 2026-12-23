@@ -317,7 +317,7 @@ Workers keep the code they loaded. With the code inside the image, build it agai
 docker kill -s USR2 my-app
 ```
 
-If the new code does not start, the old workers keep serving and `docker logs` says why. `USR1` reloads `hamster.toml` only, not PHP code.
+If the new code does not start, the old workers keep serving and `docker logs` says why. `USR1` reloads `hamster.toml` only, not PHP code. Version 1.0.1 and earlier do not know `USR2` and stop on it.
 
 ---
 

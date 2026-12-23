@@ -57,6 +57,8 @@ max_requests = 10000
 HAMSTER_LARAVEL_PATH = "/var/www/app"
 ```
 
+> **With version 1.0.1 or earlier,** write `workers = 4` and leave out `memory_limit` and `default`, which it does not know. See [PHP workers and memory](docs:php-workers#older).
+
 On Windows, use `executable = "C:/php/8.5/php.exe"`, `script = "C:/hamster/php-worker/laravel_worker.php"` and your own application paths.
 
 **Your domain.** `default = true` makes this host answer whatever address the site is opened by. Once `name` and `aliases` hold your domains, remove it, so that nobody can make your application build links with a name of their choice.
@@ -132,7 +134,7 @@ One worker handles one request at a time. **If you leave out `workers`, you get 
 
 `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the environment replace both settings. This is handy [in Docker](docs:docker#workers). The server log shows the values in use and where they came from.
 
-When all workers are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`. [More on choosing values](gh:doc/PHP_SIZING.md).
+When all workers are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`. [PHP workers and memory](docs:php-workers) has a table by server size, how to check what is running, and the settings for version 1.0.1.
 
 ## Useful settings {#settings}
 
@@ -181,6 +183,8 @@ In Docker, with the code mounted from the host, it is `docker kill -s USR2 hamst
 One worker starts with the new code first. When it is ready, the others are replaced one at a time, and no request is dropped. If the new code does not start, the old workers stay and the server log says why. For a moment old and new code run side by side, so database migrations must suit both.
 
 A configuration reload does **not** load new PHP code.
+
+> **Not with version 1.0.1 or earlier:** there `SIGUSR2` stops the server, and `reload-workers` is unknown. Restart the server instead.
 
 ## See PHP errors {#errors}
 

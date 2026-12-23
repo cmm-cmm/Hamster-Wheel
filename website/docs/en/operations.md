@@ -103,7 +103,7 @@ jq -c 'select(.status >= 500) | {target, status, error, total_us}' /var/log/hams
 - `--validate` passes on the server itself.
 - HTTP redirects to HTTPS, and certificate renewal has been tried once.
 - Private folders answer `404` in a browser.
-- With PHP workers, the server log shows the [number of workers and memory](docs:laravel-symfony#workers) you meant.
+- With PHP workers, the server log shows the [number of workers and memory](docs:php-workers#check) you meant.
 - The admin port cannot be reached from the internet.
 - Logs are written and rotated.
 - The server starts by itself after a reboot.
