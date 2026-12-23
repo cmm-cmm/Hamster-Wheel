@@ -71,6 +71,7 @@ Khi mọi worker đều bận, request xếp hàng chờ: `queue_capacity`, mặ
 | `memory_limit` | của PHP, thường là 128 MB | Đặt mức bộ nhớ một request được dùng, như `"256M"` |
 | `opcache` | của PHP, thường là tắt | `"jit"` để bật [OPcache và JIT](docs:php-workers#opcache). Cần bản sau 1.1.0 |
 | `request_timeout` | 5 giây | Dừng request chạy quá lâu. Khách nhận `504` |
+| `slow_request_ms` | tắt | Ghi vào log máy chủ mỗi request trả lời chậm hơn số mili giây này, kèm thời gian đợi worker và thời gian PHP chạy. Cần bản sau 1.1.0 |
 | `startup_timeout` | 5 giây | Cho phép lần khởi động đầu chậm. Với Laravel, dùng 30 trở lên |
 | `max_requests` | không giới hạn | Thay worker sau số request này, để tránh rò rỉ bộ nhớ chậm |
 | `max_worker_memory` | không giới hạn | Thay worker có tiến trình lớn hơn số byte này |

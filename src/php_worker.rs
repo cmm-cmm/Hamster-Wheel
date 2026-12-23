@@ -284,6 +284,8 @@ pub struct PhpWorkerPoolConfig {
     /// it is replaced. PHP rarely returns memory to the system, so a worker
     /// that once served a heavy request keeps it until replaced.
     pub max_idle_time: Option<Duration>,
+    /// A request answered later than this is written to the server log.
+    pub slow_request: Option<Duration>,
     /// The process-wide request-body ceiling. Every PHP pool compiled from one
     /// configuration shares one budget, because the resource being bounded is
     /// process memory, not a pool.
@@ -2203,6 +2205,76 @@ struct PhpJob {
     /// proved it never received the request. Bounds the retry so a pool that
     /// is crash-looping cannot bounce one job forever.
     redispatches: u8,
+    /// Where to note that a worker took this job; only with `slow_request`.
+    taken: Option<Arc<Taken>>,
+}
+
+impl PhpJob {
+    /// Notes the worker that runs this job from now on. The last one counts,
+    /// for a job that was queued again.
+    fn note_taken(&self, pid: Option<u32>) {
+        if let Some(taken) = &self.taken {
+            *taken.0.lock().unwrap_or_else(|error| error.into_inner()) =
+                Some((Instant::now(), pid));
+        }
+    }
+}
+
+/// When a worker took a job, and its process.
+#[derive(Default)]
+struct Taken(std::sync::Mutex<Option<(Instant, Option<u32>)>>);
+
+/// A request of a pool with `slow_request`, timed from the moment its body
+/// was read, which is when it can go to a worker.
+struct SlowRequest {
+    threshold: Duration,
+    started: Instant,
+    method: hyper::Method,
+    /// Without the query, which may carry credentials.
+    path: String,
+    taken: Arc<Taken>,
+}
+
+impl SlowRequest {
+    fn new(threshold: Duration, request: &WorkerRequest) -> Self {
+        Self {
+            threshold,
+            started: Instant::now(),
+            method: request.method.clone(),
+            path: request.target.path().to_owned(),
+            taken: Arc::default(),
+        }
+    }
+
+    /// The line for the server log, or `None` for a request that was in time.
+    fn line(&self, now: Instant, status: StatusCode, label: &str) -> Option<String> {
+        let total = now.saturating_duration_since(self.started);
+        if total < self.threshold {
+            return None;
+        }
+        let taken = *self
+            .taken
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let share = match taken {
+            Some((at, pid)) => format!(
+                "waited_ms={} php_ms={} pid={}",
+                at.saturating_duration_since(self.started).as_millis(),
+                now.saturating_duration_since(at).as_millis(),
+                pid.map_or_else(|| "none".to_owned(), |pid| pid.to_string()),
+            ),
+            // Refused, or given up on, before a worker was free.
+            None => format!("waited_ms={} pid=none", total.as_millis()),
+        };
+        Some(format!(
+            "slow PHP request: {} {} status={} total_ms={} {share} pool={label}",
+            self.method,
+            self.path,
+            status.as_u16(),
+            total.as_millis(),
+        ))
+    }
 }
 
 enum PoolJobError {
@@ -2387,6 +2459,7 @@ impl PhpWorkerPool {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         };
         let slots = (0..workers)
@@ -2484,6 +2557,10 @@ impl PhpWorkerPool {
 
     pub fn max_idle_time(&self) -> Option<Duration> {
         self.shared.config.max_idle_time
+    }
+
+    pub fn slow_request(&self) -> Option<Duration> {
+        self.shared.config.slow_request
     }
 
     pub fn max_response_size(&self) -> usize {
@@ -2839,8 +2916,27 @@ impl PhpWorkerPool {
             Ok(admitted) => admitted,
             Err(error) => return body_admission_response(error),
         };
+        let slow = self
+            .shared
+            .config
+            .slow_request
+            .map(|threshold| SlowRequest::new(threshold, &admitted.request));
+        let taken = slow.as_ref().map(|slow| Arc::clone(&slow.taken));
+        let response = self.answer(admitted, taken).await;
+        if let Some(line) = slow.and_then(|slow| {
+            slow.line(Instant::now(), response.status(), &self.shared.config.label)
+        }) {
+            log_warn!("{line}");
+        }
+        response
+    }
 
-        match self.execute(admitted).await {
+    async fn answer(
+        &self,
+        admitted: AdmittedRequest,
+        taken: Option<Arc<Taken>>,
+    ) -> HandlerResponse {
+        match self.execute_noting(admitted, taken).await {
             Ok(response) => match http_response(response) {
                 Ok(response) => response,
                 Err(error) => {
@@ -2906,7 +3002,17 @@ impl PhpWorkerPool {
         }
     }
 
+    #[cfg(test)]
     async fn execute(&self, admitted: AdmittedRequest) -> Result<WorkerResponse, PoolExecuteError> {
+        self.execute_noting(admitted, None).await
+    }
+
+    /// Runs one request on a worker and notes in `taken` which and when.
+    async fn execute_noting(
+        &self,
+        admitted: AdmittedRequest,
+        taken: Option<Arc<Taken>>,
+    ) -> Result<WorkerResponse, PoolExecuteError> {
         if !self.shared.accepting.load(Ordering::Acquire) {
             return Err(PoolExecuteError::Unavailable);
         }
@@ -2929,6 +3035,7 @@ impl PhpWorkerPool {
             _body: admitted.body,
             response_tx,
             redispatches: 0,
+            taken,
         };
         let queued = match self.shared.dispatch_direct(job) {
             None => Ok(()),
@@ -3511,6 +3618,7 @@ async fn run_worker_generation(
             continue;
         }
         shared.mark_busy(slot, generation);
+        job.note_taken(worker.pid());
         let result = match sent {
             None => worker.begin(&job.request).await,
             Some(sent) => worker.receive_overlapped(sent).await,
@@ -4088,6 +4196,7 @@ async fn drain_and_stop_generation(
             continue;
         }
         shared.mark_busy(slot, generation);
+        job.note_taken(worker.pid());
         match worker.begin(&job.request).await {
             Ok(begun) => {
                 shared.record_success(slot, generation);
@@ -5121,6 +5230,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }))
     }
@@ -5167,6 +5277,7 @@ mod tests {
                     _body: BodyReservation::none(),
                     response_tx,
                     redispatches,
+                    taken: None,
                 },
                 response_rx,
             )
@@ -5219,6 +5330,7 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
             })
             .await
             .unwrap();
@@ -5296,6 +5408,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
@@ -5320,6 +5433,7 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
             })
             .await
             .unwrap();
@@ -5353,6 +5467,7 @@ mod tests {
             _body: BodyReservation::none(),
             response_tx,
             redispatches: 0,
+            taken: None,
         };
         (job, response_rx)
     }
@@ -5374,6 +5489,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         });
         let shared = &pool.shared;
@@ -5434,6 +5550,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(8);
@@ -5484,6 +5601,7 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
             })
             .await
             .unwrap();
@@ -5599,6 +5717,7 @@ mod tests {
                 request: request("GET", "/", "", Vec::new()),
                 response_tx,
                 redispatches: 0,
+                taken: None,
             }))
             .expect("the live mailbox must accept the job");
         let WorkerCommand::Job(delivered) = live_rx.recv().await.expect("job must be delivered");
@@ -6077,6 +6196,56 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         worker.shutdown().await.unwrap();
         assert_eq!(worker.state(), WorkerState::Stopped);
+    }
+
+    #[test]
+    fn only_a_request_past_the_threshold_is_slow() {
+        let slow = SlowRequest::new(
+            Duration::from_millis(500),
+            &request("GET", "/report", "token=secret", Vec::new()),
+        );
+        let at = |ms| slow.started + Duration::from_millis(ms);
+        assert_eq!(slow.line(at(499), StatusCode::OK, "site/"), None);
+        assert_eq!(
+            slow.line(at(700), StatusCode::SERVICE_UNAVAILABLE, "site/")
+                .unwrap(),
+            "slow PHP request: GET /report status=503 total_ms=700 waited_ms=700 pid=none pool=site/"
+        );
+        *slow.taken.0.lock().unwrap() = Some((at(100), Some(42)));
+        assert_eq!(
+            slow.line(at(700), StatusCode::OK, "site/").unwrap(),
+            "slow PHP request: GET /report status=200 total_ms=700 waited_ms=100 php_ms=600 pid=42 pool=site/"
+        );
+    }
+
+    /// Two requests for one worker: the second waits for the first, and its
+    /// line says so.
+    #[tokio::test]
+    #[ignore = "requires repository php/8.5/php.exe"]
+    async fn a_slow_request_is_split_into_its_wait_and_php() {
+        let pool = pool("worker.php", 1, 8);
+        let pid = pool.start().await.unwrap()[0].pid;
+        let timed = |pool: Arc<PhpWorkerPool>| async move {
+            let request = request("GET", "/delay", "ms=200", Vec::new());
+            let slow = SlowRequest::new(Duration::from_millis(150), &request);
+            let taken = Arc::clone(&slow.taken);
+            pool.execute_noting(admitted(request), Some(taken))
+                .await
+                .unwrap();
+            let (at, by) = slow.taken.0.lock().unwrap().unwrap();
+            assert_eq!(by, Some(pid));
+            (at - slow.started, at.elapsed())
+        };
+        let first = tokio::spawn(timed(Arc::clone(&pool)));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let second = tokio::spawn(timed(Arc::clone(&pool)));
+        let (waited, ran) = first.await.unwrap();
+        assert!(waited < Duration::from_millis(100), "{waited:?}");
+        assert!(ran >= Duration::from_millis(190), "{ran:?}");
+        let (waited, ran) = second.await.unwrap();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(ran >= Duration::from_millis(190), "{ran:?}");
+        pool.shutdown().await.unwrap();
     }
 
     #[tokio::test]

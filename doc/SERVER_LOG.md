@@ -60,7 +60,7 @@ once on stderr and writing continues in the current file.
 | Level | Examples |
 | --- | --- |
 | error | invalid worker response, no live worker, a static file error, a refused reload, a failed certificate reload, a failed access-log write |
-| warn | execution timeout, worker stopped unexpectedly, worker stderr, a FastCGI backend that is rate-limited, a failed TLS handshake summary, a non-loopback admin listener |
+| warn | execution timeout, a slow PHP request (`slow_request_ms`), worker stopped unexpectedly, worker stderr, a FastCGI backend that is rate-limited, a failed TLS handshake summary, a non-loopback admin listener |
 | info | startup and shutdown, listeners, pools ready, reload published, pool recovered |
 | debug | per-connection detail normal on a public listener, such as a client that closed during a graceful close |
 
