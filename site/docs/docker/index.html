@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Docker</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -233,7 +233,8 @@ CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
 <p>One worker handles one request at a time, and <code>memory_limit</code> is what one request may use before PHP stops it. When nothing sets them, you get <strong>1 worker with 128 MB</strong>: 1 is the server's default, and 128 MB is PHP's own, because the official PHP image has no <code>php.ini</code>. That is fine for a first try and too little for real visitors.</p>
 <p>Set both when you start the container:</p>
 <div class="cmd"><pre tabindex="0">docker build -t my-app .
-docker run -d --init --name my-app -p 8080:8080 \
+docker run -d --init --name my-app \
+  -p 8080:8080 \
   --cpus 2 --memory 2g \
   -e HAMSTER_PHP_WORKERS=auto \
   -e HAMSTER_PHP_MEMORY_LIMIT=256M \
@@ -252,18 +253,12 @@ docker run -d --init --name my-app -p 8080:8080 \
     environment:
       HAMSTER_PHP_WORKERS: auto
       HAMSTER_PHP_MEMORY_LIMIT: 256M</pre></div>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Variable</th><th scope="col">In <code>hamster.toml</code></th><th scope="col">Values</th></tr></thead><tbody><tr><td><code>HAMSTER_PHP_WORKERS</code></td><td><code>workers</code></td><td><code>1</code> to <code>64</code>, or <code>auto</code></td></tr><tr><td><code>HAMSTER_PHP_MEMORY_LIMIT</code></td><td><code>memory_limit</code></td><td><code>16M</code> to <code>1024G</code>, or <code>-1</code> for no limit</td></tr></tbody></table></div>
-<p>A variable wins over the file. <code>auto</code> means two workers per processor core, as far as memory allows. It follows the container's <code>--cpus</code> and <code>--memory</code>; without them it counts the whole machine, so set them when a database runs there too.</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Container</th><th scope="col">Memory limit</th><th scope="col"><code>auto</code> gives</th></tr></thead><tbody><tr><td>1 CPU, 512 MB</td><td><code>128M</code></td><td>2 workers</td></tr><tr><td>1 CPU, 1 GB</td><td><code>256M</code></td><td>2 workers</td></tr><tr><td>2 CPU, 2 GB</td><td><code>256M</code></td><td>4 workers</td></tr><tr><td>4 CPU, 4 GB</td><td><code>256M</code></td><td>8 workers</td></tr><tr><td>4 CPU, 8 GB</td><td><code>512M</code></td><td>8 workers</td></tr></tbody></table></div>
-<p>Use a higher number when pages mostly wait for a database. Keep workers × memory limit below the container's memory: when it runs out, the system kills workers in the middle of a request.</p>
-<p>See what is running, and where each value came from:</p>
-<div class="cmd"><pre tabindex="0">docker logs my-app 2&gt;&amp;1 | grep "worker pool"
-docker stats --no-stream my-app</pre></div>
-<p><a href="/docs/laravel-symfony/#workers">How to choose the values</a> has more.</p>
+<p>More in <a href="/docs/php-workers/">PHP workers and memory</a>: which values fit your container, how to check what is running, and what <code>502</code> and <code>503</code> mean. It also says how to do this with version 1.0.1, which does not know the two variables yet.</p>
 <h2 id="deploy">New code<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Workers keep the code they loaded.</p>
 <ul><li><strong>Code inside the image:</strong> build the image again and start a new container.</li><li><strong>Code mounted from the host:</strong> replace the workers. No request is dropped, and if the new code does not start, the old workers stay and the log says why.</li></ul>
 <div class="cmd"><pre tabindex="0">docker kill -s USR2 my-app</pre></div>
+<div class="note"><p><strong>Not with version 1.0.1 or earlier:</strong> there this signal stops the server. Restart the container instead.</p></div>
 <h2 id="operate">Logs, reload and stop<a class="anchor" href="#operate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker logs -f hamster-wheel
 
@@ -292,7 +287,7 @@ docker stop -t 30 hamster-wheel</pre></div>
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

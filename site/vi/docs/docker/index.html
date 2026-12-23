@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Tài liệu: Docker</summary>
 <nav aria-label="Tài liệu">
 <p>Bắt đầu</p><ul><li><a href="/vi/docs/">Tổng quan</a></li><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li></ul>
 <p>Cài đặt</p><ul><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/" aria-current="page">Docker</a></li></ul>
-<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Thiết lập website</p><ul><li><a href="/vi/docs/configuration/">Cấu hình</a></li><li><a href="/vi/docs/static-files/">File tĩnh</a></li><li><a href="/vi/docs/https/">HTTPS và HTTP/3</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/php-fpm/">PHP truyền thống (PHP-FPM)</a></li><li><a href="/vi/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Vận hành</p><ul><li><a href="/vi/docs/operations/">Vận hành</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -233,7 +233,8 @@ CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
 <p>Mỗi worker xử lý một request tại một thời điểm, còn <code>memory_limit</code> là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có <strong>1 worker với 128 MB</strong>: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có <code>php.ini</code>. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.</p>
 <p>Đặt cả hai khi chạy container:</p>
 <div class="cmd"><pre tabindex="0">docker build -t my-app .
-docker run -d --init --name my-app -p 8080:8080 \
+docker run -d --init --name my-app \
+  -p 8080:8080 \
   --cpus 2 --memory 2g \
   -e HAMSTER_PHP_WORKERS=auto \
   -e HAMSTER_PHP_MEMORY_LIMIT=256M \
@@ -252,18 +253,12 @@ docker run -d --init --name my-app -p 8080:8080 \
     environment:
       HAMSTER_PHP_WORKERS: auto
       HAMSTER_PHP_MEMORY_LIMIT: 256M</pre></div>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Biến môi trường</th><th scope="col">Trong <code>hamster.toml</code></th><th scope="col">Giá trị</th></tr></thead><tbody><tr><td><code>HAMSTER_PHP_WORKERS</code></td><td><code>workers</code></td><td><code>1</code> tới <code>64</code>, hoặc <code>auto</code></td></tr><tr><td><code>HAMSTER_PHP_MEMORY_LIMIT</code></td><td><code>memory_limit</code></td><td><code>16M</code> tới <code>1024G</code>, hoặc <code>-1</code> nếu không giới hạn</td></tr></tbody></table></div>
-<p>Biến môi trường được ưu tiên hơn file. <code>auto</code> là hai worker cho mỗi nhân CPU, trong mức bộ nhớ cho phép. Nó theo <code>--cpus</code> và <code>--memory</code> của container; nếu không đặt hai giới hạn này, nó tính cả máy, vì vậy hãy đặt chúng khi trên máy còn có cơ sở dữ liệu.</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Container</th><th scope="col">Giới hạn bộ nhớ mỗi worker</th><th scope="col"><code>auto</code> cho</th></tr></thead><tbody><tr><td>1 CPU, 512 MB</td><td><code>128M</code></td><td>2 worker</td></tr><tr><td>1 CPU, 1 GB</td><td><code>256M</code></td><td>2 worker</td></tr><tr><td>2 CPU, 2 GB</td><td><code>256M</code></td><td>4 worker</td></tr><tr><td>4 CPU, 4 GB</td><td><code>256M</code></td><td>8 worker</td></tr><tr><td>4 CPU, 8 GB</td><td><code>512M</code></td><td>8 worker</td></tr></tbody></table></div>
-<p>Dùng số lớn hơn khi các trang chủ yếu chờ cơ sở dữ liệu. Giữ số worker × giới hạn bộ nhớ thấp hơn bộ nhớ của container: khi hết bộ nhớ, hệ thống sẽ dừng worker ngay giữa request.</p>
-<p>Xem giá trị đang chạy và mỗi giá trị đến từ đâu:</p>
-<div class="cmd"><pre tabindex="0">docker logs my-app 2&gt;&amp;1 | grep "worker pool"
-docker stats --no-stream my-app</pre></div>
-<p>Xem thêm <a href="/vi/docs/laravel-symfony/#workers">cách chọn giá trị</a>.</p>
+<p>Xem thêm trang <a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a>: chọn giá trị theo cỡ container, kiểm tra giá trị đang chạy, và <code>502</code>, <code>503</code> nghĩa là gì. Trang đó cũng có cách đặt cho bản 1.0.1, vốn chưa nhận hai biến này.</p>
 <h2 id="deploy">Code mới<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Worker giữ nguyên code đã nạp.</p>
 <ul><li><strong>Code nằm trong image:</strong> build lại image và chạy container mới.</li><li><strong>Code mount từ máy chủ ngoài:</strong> thay các worker. Không request nào bị rớt, và nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log cho biết lý do.</li></ul>
 <div class="cmd"><pre tabindex="0">docker kill -s USR2 my-app</pre></div>
+<div class="note"><p><strong>Đừng dùng với bản 1.0.1 trở về trước:</strong> ở các bản đó, tín hiệu này làm máy chủ dừng hẳn. Hãy khởi động lại container.</p></div>
 <h2 id="operate">Log, reload và dừng<a class="anchor" href="#operate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">docker logs -f hamster-wheel
 
@@ -292,7 +287,7 @@ docker stop -t 30 hamster-wheel</pre></div>
         <a class="brand" href="/vi/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>Máy chủ web và ứng dụng PHP trong một chương trình. Miễn phí, mã nguồn mở, do KonexForge phát triển.</p>
       </div>
-      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
+      <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Ghi chú phát hành v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>

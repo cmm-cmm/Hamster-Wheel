@@ -19,6 +19,8 @@ Cài [Laravel Octane](https://laravel.com/docs/octane) 2 vào ứng dụng. Hams
 @@ # Everything else goes to Laravel => # Mọi thứ còn lại đi vào Laravel
 @@ # any other name or IP too => # nhận cả tên khác và địa chỉ IP
 
+> **Với bản 1.0.1 trở về trước,** ghi `workers = 4` và bỏ `memory_limit` cùng `default`, vì bản đó chưa nhận. Xem [PHP worker và bộ nhớ](docs:php-workers#older).
+
 Trên Windows, dùng `executable = "C:/php/8.5/php.exe"`, `script = "C:/hamster/php-worker/laravel_worker.php"` và đường dẫn ứng dụng của bạn.
 
 **Tên miền của bạn.** `default = true` cho host này trả lời dù website được mở bằng địa chỉ nào. Khi `name` và `aliases` đã có tên miền thật, hãy bỏ dòng này, để không ai khiến ứng dụng tạo liên kết với tên do họ tự chọn.
@@ -57,7 +59,7 @@ Mỗi worker xử lý một request tại một thời điểm. **Nếu không g
 
 Hai biến môi trường `HAMSTER_PHP_WORKERS` và `HAMSTER_PHP_MEMORY_LIMIT` thay cho hai thiết lập trên. Cách này tiện [khi dùng Docker](docs:docker#workers). Log máy chủ ghi giá trị đang dùng và nơi chúng được đặt.
 
-Khi mọi worker đều bận, request xếp hàng chờ: `queue_capacity`, mặc định tám chỗ cho mỗi worker. Khi hàng đợi đầy, khách nhận `503`. [Đọc thêm về cách chọn giá trị](gh:doc/PHP_SIZING.md) (tiếng Anh).
+Khi mọi worker đều bận, request xếp hàng chờ: `queue_capacity`, mặc định tám chỗ cho mỗi worker. Khi hàng đợi đầy, khách nhận `503`. Trang [PHP worker và bộ nhớ](docs:php-workers) có bảng chọn theo cỡ máy, cách kiểm tra giá trị đang chạy và cách đặt cho bản 1.0.1.
 
 ## Các thiết lập hữu ích {#settings}
 
@@ -101,6 +103,8 @@ Với Docker, khi code được mount từ máy chủ ngoài, dùng `docker kill
 Một worker sẽ khởi động với code mới trước. Khi nó sẵn sàng, các worker còn lại được thay lần lượt và không request nào bị rớt. Nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log máy chủ cho biết lý do. Trong chốc lát code cũ và mới chạy song song, nên migration cơ sở dữ liệu phải hợp với cả hai.
 
 Reload cấu hình **không** nạp code PHP mới.
+
+> **Đừng dùng với bản 1.0.1 trở về trước:** ở các bản đó, `SIGUSR2` làm máy chủ dừng hẳn và chưa có `reload-workers`. Hãy khởi động lại máy chủ.
 
 ## Xem lỗi PHP {#errors}
 

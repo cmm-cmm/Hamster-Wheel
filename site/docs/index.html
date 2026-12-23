@@ -105,14 +105,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/" aria-current="page">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Overview</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/" aria-current="page">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -123,6 +123,7 @@
 <h2 id="choose">What do you want to run?<a class="anchor" href="#choose" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">You have</th><th scope="col">Use</th><th scope="col">Guide</th></tr></thead><tbody><tr><td>HTML, CSS, images, a built front end</td><td><code>static</code></td><td><a href="/docs/static-files/">Static files</a></td></tr><tr><td>A Laravel, Symfony or PSR-15 application</td><td><code>php_worker</code></td><td><a href="/docs/laravel-symfony/">Laravel and Symfony</a></td></tr><tr><td>WordPress, a wiki or other traditional PHP</td><td><code>fastcgi</code></td><td><a href="/docs/php-fpm/">PHP-FPM and classic PHP</a></td></tr><tr><td>A Node, Go, Python or other HTTP service</td><td><code>proxy</code></td><td><a href="/docs/reverse-proxy/">Reverse proxy</a></td></tr></tbody></table></div>
 <p>One server can do all of these at once, each under its own domain or path. <a href="/docs/configuration/">Configuration</a> explains how they fit together.</p>
+<p>With a PHP application, also set the <a href="/docs/php-workers/">number of workers and their memory</a>: when you set nothing, you get one worker with 128 MB.</p>
 <h2 id="platform">Where do you want to run it?<a class="anchor" href="#platform" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li><a href="/docs/windows/">Windows</a>: a ZIP file, with nothing else to install.</li><li><a href="/docs/linux/">Linux</a>: a <code>.deb</code> package for Debian and Ubuntu, or a <code>.tar.gz</code> for other distributions.</li><li><a href="/docs/docker/">Docker</a>: a ready-made image on Docker Hub.</li></ul>
 <p>All builds are for 64-bit Intel and AMD processors (x86-64).</p>
@@ -142,7 +143,7 @@
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

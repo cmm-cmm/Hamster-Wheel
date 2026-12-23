@@ -111,14 +111,14 @@
 <nav class="docs-nav" aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav>
 <details class="docs-menu"><summary>Documentation: Classic PHP (PHP-FPM)</summary>
 <nav aria-label="Documentation">
 <p>Start here</p><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/quick-start/">Quick start</a></li></ul>
 <p>Install</p><ul><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li></ul>
-<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
+<p>Set up your site</p><ul><li><a href="/docs/configuration/">Configuration</a></li><li><a href="/docs/static-files/">Static files</a></li><li><a href="/docs/https/">HTTPS and HTTP/3</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/php-fpm/" aria-current="page">Classic PHP (PHP-FPM)</a></li><li><a href="/docs/reverse-proxy/">Reverse proxy</a></li></ul>
 <p>Run it</p><ul><li><a href="/docs/operations/">Operations</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
 </nav></details>
 <main id="main" class="prose">
@@ -179,7 +179,7 @@ Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9002'</pr
 <span class="k">root</span> = <span class="v">"/var/www/site"</span></pre></div>
 <h2 id="limits">Uploads and slow pages<a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li>Upload size is limited by PHP: raise <code>upload_max_filesize</code> and <code>post_max_size</code> in <code>php.ini</code>.</li><li><code>response_timeout</code> in <code>[hosts.locations.fastcgi]</code> is how long PHP may stay silent. The default is 60 seconds.</li><li>For PHP on another machine, use its numeric address, such as <code>10.0.0.5:9000</code>. Names are not accepted. Both machines must have the application at the same path.</li></ul>
-<div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/reverse-proxy/"><small>Next</small>Reverse proxy</a></div>
+<div class="pager"><a class="prev" href="/docs/php-workers/"><small>Previous</small>PHP workers and memory</a><a class="next" href="/docs/reverse-proxy/"><small>Next</small>Reverse proxy</a></div>
 <p class="doc-meta">For Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-fpm.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#linux">Linux with PHP-FPM</a></li><li><a href="#windows">Windows with php-cgi</a></li><li><a href="#routing">Which file runs</a></li><li><a href="#htaccess">Moving from Apache: .htaccess</a></li><li><a href="#limits">Uploads and slow pages</a></li></ul></nav></aside>
@@ -191,7 +191,7 @@ Start-Process -WindowStyle Hidden C:\php\8.5\php-cgi.exe '-b 127.0.0.1:9002'</pr
         <a class="brand" href="/"><img src="/assets/mascot-96.png" width="32" height="32" alt=""><span>Hamster <b>Wheel</b></span></a>
         <p>A web and PHP application server in one program. Free and open source, by KonexForge.</p>
       </div>
-      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
+      <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.0.1" target="_blank" rel="noopener">Release notes v1.0.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>

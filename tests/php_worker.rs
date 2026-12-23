@@ -5326,7 +5326,8 @@ async fn a_streamed_response_reaches_the_client_as_it_is_written() {
         "the first event must not wait for the rest: {first:?}"
     );
     read_until(&mut stream, &mut received, b"data: event 2\n\n").await;
-    assert!(started.elapsed() >= Duration::from_millis(800));
+    // Two pauses of 400 ms, each up to one Windows timer tick shorter.
+    assert!(started.elapsed() >= Duration::from_millis(750));
     // The chunked body ends with its last-chunk marker, then the connection closes.
     read_until(&mut stream, &mut received, b"\r\n0\r\n\r\n").await;
     let (_, body) = split_response(&received);

@@ -46,10 +46,10 @@ Nội dung trả lời khi có lỗi là một đoạn chữ ngắn, như `PHP W
 | `413 Payload Too Large` | Request lớn hơn `max_request_body` của PHP worker. Xem [tải lên](docs:laravel-symfony#uploads) |
 | `421 Misdirected Request` | Tên không có trong `names` của chứng chỉ. Xem [HTTPS](docs:https) |
 | `500` từ ứng dụng của bạn | Xem log của chính ứng dụng |
-| `502 PHP Worker Error` hoặc `PHP Worker Unavailable` | PHP bị crash, thoát giữa chừng, hoặc cần nhiều hơn [`memory_limit`](docs:laravel-symfony#workers). Log máy chủ có thông báo của PHP |
+| `502 PHP Worker Error` hoặc `PHP Worker Unavailable` | PHP bị crash, thoát giữa chừng, hoặc cần nhiều hơn [`memory_limit`](docs:php-workers). Log máy chủ có thông báo của PHP |
 | `502 FastCGI Unavailable` | PHP-FPM chưa chạy, hoặc không mở được socket. Xem [PHP-FPM](docs:php-fpm#linux) |
 | `502 Bad Gateway` | Dịch vụ phía sau `proxy` chưa chạy hoặc đã đóng kết nối |
-| `503 PHP Worker Queue Full` | Nhiều request hơn sức của worker. Tìm trang chậm, rồi tăng [worker](docs:laravel-symfony#workers) |
+| `503 PHP Worker Queue Full` | Nhiều request hơn sức của worker. Tìm trang chậm, rồi tăng [worker](docs:php-workers) |
 | `503 FastCGI Busy` | Mọi chỗ của PHP-FPM đều bận. Tăng `concurrency` cùng với `pm.max_children` |
 | `503 Request Body Memory Budget` | Quá nhiều dữ liệu tải lên cùng lúc. Tăng `max_body_memory` nếu còn bộ nhớ |
 | `504 PHP Worker Execution Timeout` | Trang chạy lâu hơn `request_timeout`. Mặc định chỉ 5 giây |
@@ -62,12 +62,12 @@ Nội dung trả lời khi có lỗi là một đoạn chữ ngắn, như `PHP W
 - **Laravel:** phải cài `laravel/octane` phiên bản 2, và `HAMSTER_LARAVEL_PATH` phải là thư mục chứa file `artisan`.
 - **Symfony:** chạy `cache:warmup` với cùng `APP_ENV`, bằng user tạo ra file mà máy chủ đọc được.
 - **`prefork`:** cần Linux và extension `pcntl` của PHP. Hãy thử tắt nó.
-- **Log có `out of memory`:** container hoặc máy có quá ít bộ nhớ cho chừng đó worker. Giảm số worker, hoặc cấp thêm bộ nhớ. Xem [Docker](docs:docker#workers).
+- **Log có `out of memory`:** container hoặc máy có quá ít bộ nhớ cho chừng đó worker. Giảm số worker, hoặc cấp thêm bộ nhớ. Xem [Docker](docs:php-workers#signs).
 - **Sau khi nâng cấp:** chương trình và thư mục `php-worker` phải cùng phiên bản.
 
 ## PHP chậm, hoặc mỗi lần chỉ tải được một trang {#slow}
 
-Có lẽ máy chủ chỉ chạy một worker, là mức mặc định. Tìm `worker pool` trong log máy chủ: dòng đó ghi số worker, bộ nhớ cho mỗi worker và nơi chúng được đặt. Sau đó đặt lại [worker và bộ nhớ](docs:laravel-symfony#workers).
+Có lẽ máy chủ chỉ chạy một worker, là mức mặc định. Tìm `worker pool` trong log máy chủ: dòng đó ghi số worker, bộ nhớ cho mỗi worker và nơi chúng được đặt. Sau đó đặt lại [worker và bộ nhớ](docs:php-workers).
 
 ## Đã sửa mà không thấy thay đổi {#no-effect}
 

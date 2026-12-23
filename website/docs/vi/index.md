@@ -17,6 +17,8 @@ Mới dùng lần đầu? Hãy đi từ [bắt đầu nhanh](docs:quick-start): 
 
 Một máy chủ làm được tất cả cùng lúc, mỗi phần ở một tên miền hoặc đường dẫn riêng. Trang [cấu hình](docs:configuration) giải thích cách ghép chúng lại.
 
+Với ứng dụng PHP, hãy đặt thêm [số worker và bộ nhớ](docs:php-workers): nếu không đặt gì, bạn chỉ có một worker với 128 MB.
+
 ## Bạn muốn chạy ở đâu? {#platform}
 
 - [Windows](docs:windows): một file ZIP, không phải cài thêm gì.

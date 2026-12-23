@@ -83,7 +83,7 @@ Tìm request bị lỗi trong log truy cập bằng [jq](https://jqlang.org):
 - `--validate` đạt ngay trên máy chủ thật.
 - HTTP chuyển hướng sang HTTPS, và đã thử gia hạn chứng chỉ một lần.
 - Các thư mục riêng tư trả `404` khi mở bằng trình duyệt.
-- Với PHP worker, log máy chủ ghi đúng [số worker và bộ nhớ](docs:laravel-symfony#workers) bạn muốn.
+- Với PHP worker, log máy chủ ghi đúng [số worker và bộ nhớ](docs:php-workers#check) bạn muốn.
 - Không truy cập được cổng admin từ internet.
 - Log được ghi và xoay vòng.
 - Máy chủ tự chạy lại sau khi khởi động lại máy.

@@ -61,28 +61,7 @@ Hoặc trong Compose:
 
 @@code
 
-| Biến môi trường | Trong `hamster.toml` | Giá trị |
-| --- | --- | --- |
-| `HAMSTER_PHP_WORKERS` | `workers` | `1` tới `64`, hoặc `auto` |
-| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` tới `1024G`, hoặc `-1` nếu không giới hạn |
-
-Biến môi trường được ưu tiên hơn file. `auto` là hai worker cho mỗi nhân CPU, trong mức bộ nhớ cho phép. Nó theo `--cpus` và `--memory` của container; nếu không đặt hai giới hạn này, nó tính cả máy, vì vậy hãy đặt chúng khi trên máy còn có cơ sở dữ liệu.
-
-| Container | Giới hạn bộ nhớ mỗi worker | `auto` cho |
-| --- | --- | --- |
-| 1 CPU, 512 MB | `128M` | 2 worker |
-| 1 CPU, 1 GB | `256M` | 2 worker |
-| 2 CPU, 2 GB | `256M` | 4 worker |
-| 4 CPU, 4 GB | `256M` | 8 worker |
-| 4 CPU, 8 GB | `512M` | 8 worker |
-
-Dùng số lớn hơn khi các trang chủ yếu chờ cơ sở dữ liệu. Giữ số worker × giới hạn bộ nhớ thấp hơn bộ nhớ của container: khi hết bộ nhớ, hệ thống sẽ dừng worker ngay giữa request.
-
-Xem giá trị đang chạy và mỗi giá trị đến từ đâu:
-
-@@code
-
-Xem thêm [cách chọn giá trị](docs:laravel-symfony#workers).
+Xem thêm trang [PHP worker và bộ nhớ](docs:php-workers): chọn giá trị theo cỡ container, kiểm tra giá trị đang chạy, và `502`, `503` nghĩa là gì. Trang đó cũng có cách đặt cho bản 1.0.1, vốn chưa nhận hai biến này.
 
 ## Code mới {#deploy}
 
@@ -92,6 +71,8 @@ Worker giữ nguyên code đã nạp.
 - **Code mount từ máy chủ ngoài:** thay các worker. Không request nào bị rớt, và nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log cho biết lý do.
 
 @@code
+
+> **Đừng dùng với bản 1.0.1 trở về trước:** ở các bản đó, tín hiệu này làm máy chủ dừng hẳn. Hãy khởi động lại container.
 
 ## Log, reload và dừng {#operate}
 

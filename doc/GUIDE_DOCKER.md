@@ -341,6 +341,8 @@ Worker giữ nguyên code đã nạp lúc khởi động. Reload cấu hình (`S
   docker logs --tail 5 my-app
   ```
 
+> **Bản 1.0.1 trở về trước** chưa nhận `SIGUSR2` và sẽ dừng hẳn khi nhận tín hiệu này: hãy khởi động lại container. Hai biến môi trường ở trên cũng chưa có ở các bản đó.
+
 Một worker chạy thử code mới trước. Nếu nó không khởi động được, các worker cũ vẫn phục vụ và log ghi lý do. Trong chốc lát code cũ và mới chạy song song, nên migration cơ sở dữ liệu phải hợp với cả hai.
 
 ### Mô hình B (Ứng dụng PHP cổ điển): Docker Compose với sidecar `php:8.5-fpm-bookworm`
