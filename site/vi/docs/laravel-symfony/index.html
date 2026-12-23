@@ -49,7 +49,7 @@
    "description": "Giữ ứng dụng PHP luôn được nạp sẵn giữa các request, để mỗi request không phải khởi động lại từ đầu.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/laravel-symfony/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -138,6 +138,7 @@ php artisan optimize</pre></div>
 <span class="s">[[hosts]]</span>
 <span class="k">name</span> = <span class="v">"localhost"</span>
 <span class="k">aliases</span> = [<span class="v">"127.0.0.1"</span>]
+<span class="k">default</span> = <span class="n">true</span>                <span class="c"># nhận cả tên khác và địa chỉ IP</span>
 
 <span class="c"># CSS và JavaScript đã build, gửi thẳng không qua PHP</span>
 <span class="s">[[hosts.locations]]</span>
@@ -159,7 +160,8 @@ php artisan optimize</pre></div>
 <span class="s">[hosts.locations.php]</span>
 <span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
 <span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/laravel_worker.php"</span>
-<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span>
 <span class="k">request_timeout</span> = <span class="n">30</span>
 <span class="k">startup_timeout</span> = <span class="n">30</span>
 <span class="k">max_requests</span> = <span class="n">10000</span>
@@ -167,6 +169,7 @@ php artisan optimize</pre></div>
 <span class="s">[hosts.locations.php.env]</span>
 <span class="k">HAMSTER_LARAVEL_PATH</span> = <span class="v">"/var/www/app"</span></pre></div>
 <p>Trên Windows, dùng <code>executable = "C:/php/8.5/php.exe"</code>, <code>script = "C:/hamster/php-worker/laravel_worker.php"</code> và đường dẫn ứng dụng của bạn.</p>
+<p><strong>Tên miền của bạn.</strong> <code>default = true</code> cho host này trả lời dù website được mở bằng địa chỉ nào. Khi <code>name</code> và <code>aliases</code> đã có tên miền thật, hãy bỏ dòng này, để không ai khiến ứng dụng tạo liên kết với tên do họ tự chọn.</p>
 <p><strong>File trong <code>public</code>.</strong> Request dưới <code>/</code> đi vào Laravel, và Laravel không gửi file. Hãy cho mỗi thư mục hoặc file công khai một location <code>static</code> riêng, như <code>/build</code> ở trên. Lưu ý <code>root</code> là <code>public</code>, không phải <code>public/build</code>.</p>
 <p><strong>File người dùng tải lên.</strong> <code>php artisan storage:link</code> tạo liên kết dẫn ra ngoài <code>public</code>, và máy chủ từ chối đi theo. Hãy lưu file công khai vào thư mục thật: trong <code>config/filesystems.php</code>, đặt <code>root</code> của disk <code>public</code> là <code>public_path('storage')</code>, rồi thêm location <code>static</code> cho <code>/storage</code>.</p>
 <p><strong>Quyền ghi.</strong> User chạy máy chủ phải ghi được vào <code>storage</code> và <code>bootstrap/cache</code>. Trên Linux, xem <a href="/vi/docs/linux/#permissions">phân quyền</a>.</p>
@@ -186,7 +189,8 @@ APP_ENV=prod php bin/console cache:warmup</pre></div>
 <span class="s">[hosts.locations.php]</span>
 <span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
 <span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/symfony_worker.php"</span>
-<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span>
 <span class="k">request_timeout</span> = <span class="n">30</span>
 <span class="k">startup_timeout</span> = <span class="n">30</span>
 
@@ -208,12 +212,15 @@ return [
     'stream_factory' =&gt; new Slim\Psr7\Factory\StreamFactory(),
     'uploaded_file_factory' =&gt; new Slim\Psr7\Factory\UploadedFileFactory(),
 ];</pre></div>
-<h2 id="workers">Bao nhiêu worker là đủ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
-<p>Mỗi worker xử lý một request tại một thời điểm. Hãy bắt đầu với một worker cho mỗi nhân CPU. Nếu ứng dụng chủ yếu chờ cơ sở dữ liệu hoặc dịch vụ khác, thử tăng lên. Mỗi worker giữ một bản ứng dụng riêng trong bộ nhớ, với Laravel thường từ 100 MB trở lên.</p>
-<p>Khi tất cả đều bận, request xếp hàng chờ: <code>queue_capacity</code>, mặc định tám chỗ cho mỗi worker. Khi hàng đợi đầy, khách nhận <code>503</code>.</p>
+<h2 id="workers">Bao nhiêu worker, bao nhiêu bộ nhớ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
+<p>Mỗi worker xử lý một request tại một thời điểm. <strong>Nếu không ghi <code>workers</code>, bạn có 1 worker.</strong> Nếu không ghi <code>memory_limit</code>, PHP dùng thiết lập của chính nó: giá trị trong <code>php.ini</code>, hoặc 128 MB.</p>
+<p><code>workers = "auto"</code> cho hai worker mỗi nhân CPU, trong phạm vi ba phần tư bộ nhớ. Nó theo giới hạn của container. Sau đó điều chỉnh:</p>
+<ul><li><strong>Các trang chủ yếu chờ</strong> cơ sở dữ liệu hoặc dịch vụ khác: dùng số lớn hơn.</li><li><strong>Có trang cần nhiều bộ nhớ</strong>, như xuất dữ liệu hoặc xử lý ảnh: tăng <code>memory_limit</code>, và giảm <code>workers</code> nếu không còn đủ chỗ cho cả hai.</li><li><strong>Giữ số worker × <code>memory_limit</code> thấp hơn bộ nhớ bạn có.</strong> Đây là mức trần, không phải phần giữ trước, nhưng khi hết bộ nhớ thì hệ thống sẽ dừng worker. Máy chủ cảnh báo điều này lúc khởi động.</li></ul>
+<p>Hai biến môi trường <code>HAMSTER_PHP_WORKERS</code> và <code>HAMSTER_PHP_MEMORY_LIMIT</code> thay cho hai thiết lập trên. Cách này tiện <a href="/vi/docs/docker/#workers">khi dùng Docker</a>. Log máy chủ ghi giá trị đang dùng và nơi chúng được đặt.</p>
+<p>Khi mọi worker đều bận, request xếp hàng chờ: <code>queue_capacity</code>, mặc định tám chỗ cho mỗi worker. Khi hàng đợi đầy, khách nhận <code>503</code>. <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md" target="_blank" rel="noopener">Đọc thêm về cách chọn giá trị</a> (tiếng Anh).</p>
 <h2 id="settings">Các thiết lập hữu ích<a class="anchor" href="#settings" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Đặt trong <code>[hosts.locations.php]</code>:</p>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Thiết lập</th><th scope="col">Mặc định</th><th scope="col">Dùng để</th></tr></thead><tbody><tr><td><code>request_timeout</code></td><td>5 giây</td><td>Dừng request chạy quá lâu. Khách nhận <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 giây</td><td>Cho phép lần khởi động đầu chậm. Với Laravel, dùng 30 trở lên</td></tr><tr><td><code>max_requests</code></td><td>không giới hạn</td><td>Thay worker sau số request này, để tránh rò rỉ bộ nhớ chậm</td></tr><tr><td><code>max_worker_memory</code></td><td>không giới hạn</td><td>Thay worker dùng nhiều hơn số byte này</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Nhận request lớn hơn, tối đa 6 MiB</td></tr><tr><td><code>prefork</code></td><td>tắt</td><td>Chỉ trên Linux: các worker dùng chung bộ nhớ. Cần extension <code>pcntl</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Thiết lập</th><th scope="col">Mặc định</th><th scope="col">Dùng để</th></tr></thead><tbody><tr><td><code>workers</code></td><td>1</td><td>Xử lý nhiều request cùng lúc hơn: một con số, hoặc <code>"auto"</code></td></tr><tr><td><code>memory_limit</code></td><td>của PHP, thường là 128 MB</td><td>Đặt mức bộ nhớ một request được dùng, như <code>"256M"</code></td></tr><tr><td><code>request_timeout</code></td><td>5 giây</td><td>Dừng request chạy quá lâu. Khách nhận <code>504</code></td></tr><tr><td><code>startup_timeout</code></td><td>5 giây</td><td>Cho phép lần khởi động đầu chậm. Với Laravel, dùng 30 trở lên</td></tr><tr><td><code>max_requests</code></td><td>không giới hạn</td><td>Thay worker sau số request này, để tránh rò rỉ bộ nhớ chậm</td></tr><tr><td><code>max_worker_memory</code></td><td>không giới hạn</td><td>Thay worker có tiến trình lớn hơn số byte này</td></tr><tr><td><code>max_request_body</code></td><td>1 MiB</td><td>Nhận request lớn hơn, tối đa 6 MiB</td></tr><tr><td><code>prefork</code></td><td>tắt</td><td>Chỉ trên Linux: các worker dùng chung bộ nhớ. Cần extension <code>pcntl</code></td></tr></tbody></table></div>
 <p>Worker chỉ được thay giữa hai request. Nếu một worker bị crash, worker mới sẽ thay vào và các worker khác vẫn làm việc bình thường.</p>
 <h2 id="uploads">Tải lên file lớn hơn 6 MB<a class="anchor" href="#uploads" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Một request tới PHP worker tối đa 6 MiB. Với file lớn hơn, hãy tải thẳng lên kho lưu trữ như S3, hoặc dùng <a href="/vi/docs/php-fpm/">PHP-FPM</a> cho riêng đường dẫn đó vì nó không có giới hạn này.</p>
@@ -223,16 +230,18 @@ return [
 <div class="cmd"><pre tabindex="0"><span class="k">sendfile_root</span> = <span class="v">"/var/www/app/storage/app"</span></pre></div>
 <p>Rồi gọi <code>Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTypeHeader()</code> một lần, ví dụ trong phương thức <code>boot</code> của một service provider. Sau đó <code>response()-&gt;download()</code> sẽ giao file cho máy chủ gửi.</p>
 <h2 id="deploy">Sau khi triển khai code mới<a class="anchor" href="#deploy" aria-hidden="true" tabindex="-1">#</a></h2>
-<p>Worker giữ nguyên code đã nạp, nên hãy khởi động lại máy chủ sau mỗi lần triển khai:</p>
+<p>Worker giữ nguyên code đã nạp, nên hãy thay chúng sau mỗi lần triển khai. Trên Linux:</p>
 <div class="cmd"><pre tabindex="0">php artisan optimize
-sudo systemctl restart hamster-wheel</pre></div>
-<p>Reload cấu hình không khởi động lại worker. Nếu chỉ có một máy chủ, khởi động lại sẽ gây gián đoạn ngắn trong lúc worker khởi động.</p>
+sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel</pre></div>
+<p>Với Docker, khi code được mount từ máy chủ ngoài, dùng <code>docker kill -s USR2 hamster-wheel</code>. Trên Windows, khi đã đặt <a href="/vi/docs/windows/#control"><code>[server.control]</code></a>, dùng <code>.\hamster-wheel.exe --config hamster.toml --control reload-workers</code>.</p>
+<p>Một worker sẽ khởi động với code mới trước. Khi nó sẵn sàng, các worker còn lại được thay lần lượt và không request nào bị rớt. Nếu code mới không khởi động được, worker cũ vẫn chạy tiếp và log máy chủ cho biết lý do. Trong chốc lát code cũ và mới chạy song song, nên migration cơ sở dữ liệu phải hợp với cả hai.</p>
+<p>Reload cấu hình <strong>không</strong> nạp code PHP mới.</p>
 <h2 id="errors">Xem lỗi PHP<a class="anchor" href="#errors" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Log của framework hoạt động như thường. Những gì PHP ghi ra luồng lỗi sẽ xuất hiện trong <a href="/vi/docs/operations/#logs">log máy chủ</a>. Đừng dùng <code>echo</code> để gỡ lỗi: với worker, nội dung đó không ra tới trang.</p>
 <div class="pager"><a class="prev" href="/vi/docs/https/"><small>Trang trước</small>HTTPS và HTTP/3</a><a class="next" href="/vi/docs/php-fpm/"><small>Trang sau</small>PHP truyền thống (PHP-FPM)</a></div>
 <p class="doc-meta">Dành cho Hamster Wheel 1.0.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/laravel-symfony.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
-<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#how">Cách hoạt động</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim và ứng dụng PSR-15 khác</a></li><li><a href="#workers">Bao nhiêu worker là đủ</a></li><li><a href="#settings">Các thiết lập hữu ích</a></li><li><a href="#uploads">Tải lên file lớn hơn 6 MB</a></li><li><a href="#streaming">Cập nhật trực tiếp và file tải về lớn</a></li><li><a href="#deploy">Sau khi triển khai code mới</a></li><li><a href="#errors">Xem lỗi PHP</a></li></ul></nav></aside>
+<aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#how">Cách hoạt động</a></li><li><a href="#laravel">Laravel</a></li><li><a href="#symfony">Symfony</a></li><li><a href="#psr15">Slim và ứng dụng PSR-15 khác</a></li><li><a href="#workers">Bao nhiêu worker, bao nhiêu bộ nhớ</a></li><li><a href="#settings">Các thiết lập hữu ích</a></li><li><a href="#uploads">Tải lên file lớn hơn 6 MB</a></li><li><a href="#streaming">Cập nhật trực tiếp và file tải về lớn</a></li><li><a href="#deploy">Sau khi triển khai code mới</a></li><li><a href="#errors">Xem lỗi PHP</a></li></ul></nav></aside>
 </div>
 <footer class="foot">
   <div class="wrap">

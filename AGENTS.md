@@ -10,7 +10,7 @@ document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMAR
 `doc/WORKER_LIFECYCLE_0_3.md`.
 
 `src/` holds `main.rs`, `lib.rs`, and the runtime modules `server`, `config`, `router`, `handler`,
-`static_files`, `php_worker`, `php_protocol`, `php_prefork`, `sendfile`, `sd_notify`, `proxy`, `tunnel`, `tls`, `http2`,
+`static_files`, `php_worker`, `php_sizing`, `host_limits`, `php_protocol`, `php_prefork`, `sendfile`, `sd_notify`, `proxy`, `tunnel`, `tls`, `http2`,
 `compression`, `conditional`, `content_coding`, `redirect`, `request_id`, `oplog`, `access_log`,
 `metrics`, `admin`, `validate`, `fastcgi` (FastCGI to operator-started `php-cgi` or PHP-FPM, see
 `doc/FASTCGI_V1.md`) and their helpers. The `*_profile.rs` modules plus `profiling.rs` are

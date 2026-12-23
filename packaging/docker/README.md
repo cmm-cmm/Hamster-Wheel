@@ -74,7 +74,7 @@ Always pass `--init` (or `init: true` in Compose) so signals are forwarded and c
 | `/usr/share/hamster-wheel/php-worker/` | PHP worker scripts and the Laravel, Symfony and PSR-15 adapters |
 | `/usr/share/doc/hamster-wheel/` | `LICENSE` and `THIRD_PARTY_LICENSES.md` |
 
-This image does **not** contain PHP. Add it with PHP-FPM or a combined image, both shown below.
+This image does **not** contain PHP, so it runs no PHP worker by itself. Add PHP with [PHP-FPM](#php-fpm-with-docker-compose) or a [combined image](#laravel-with-persistent-workers), and then choose [workers and memory](#workers-and-memory).
 
 Inside a container, listeners must bind to `0.0.0.0`, not `127.0.0.1`. Mounted configuration and certificate files must be readable by uid `10001`.
 
@@ -223,6 +223,7 @@ listen = "0.0.0.0:8080"
 [[hosts]]
 name = "localhost"
 aliases = ["127.0.0.1"]
+default = true                # any other name or IP too; remove it once name is your domain
 
 [[hosts.locations]]
 path = "/build"
@@ -236,7 +237,8 @@ handler = "php_worker"
 [hosts.locations.php]
 executable = "/usr/local/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"              # two per CPU, as far as memory allows
+memory_limit = "256M"         # for each worker
 request_timeout = 30
 startup_timeout = 30
 max_requests = 10000
@@ -247,6 +249,76 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 
 `symfony_worker.php` and `psr15_worker.php` are in the same directory. Always copy the binary and the worker scripts from the same image version.
 
+### Workers and Memory
+
+One worker handles **one request at a time**, and `memory_limit` is what one request may use before PHP stops it. When nothing sets them, you get **1 worker with 128 MB**: 1 is Hamster Wheel's default, and 128 MB is PHP's own, because the official PHP image has no `php.ini`. That is enough for a first try and too little for real traffic.
+
+Set both when you start the container. They win over `hamster.toml`:
+
+```sh
+docker build -t my-app .
+docker run -d --init --name my-app -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app
+```
+
+The same in `compose.yaml`:
+
+```yaml
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M
+```
+
+| Variable | In `hamster.toml` | Values |
+| --- | --- | --- |
+| `HAMSTER_PHP_WORKERS` | `workers` | `1` to `64`, or `auto`: two per CPU, as far as memory allows |
+| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` to `1024G`, or `-1` for no limit |
+
+`auto` reads the container's `--cpus` and `--memory`; without them it counts the whole machine. Some starting points:
+
+| Container | Memory limit | `auto` gives |
+| --- | --- | ---: |
+| 1 CPU, 512 MB | `128M` | 2 |
+| 1 CPU, 1 GB | `256M` | 2 |
+| 2 CPU, 2 GB | `256M` | 4 |
+| 4 CPU, 4 GB | `256M` | 8 |
+| 4 CPU, 8 GB | `512M` | 8 |
+
+Set a higher number when pages mostly wait for a database. Keep workers × memory limit below the container's memory, or the kernel kills workers when it runs out; the server warns about this when it starts.
+
+See what is running and why:
+
+```sh
+docker logs my-app 2>&1 | grep "worker pool"
+# PHP worker pool localhost/: 4 workers (HAMSTER_PHP_WORKERS=auto, from 2 CPUs and a 2048 MiB memory limit, ...
+docker stats --no-stream my-app
+```
+
+More on choosing values: [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md).
+
+### New Code
+
+Workers keep the code they loaded. With the code inside the image, build it again and start a new container. With the code mounted from the host, replace the workers without dropping a request:
+
+```sh
+docker kill -s USR2 my-app
+```
+
+If the new code does not start, the old workers keep serving and `docker logs` says why. `USR1` reloads `hamster.toml` only, not PHP code.
+
 ---
 
 ## Reload and Shutdown
@@ -255,6 +327,9 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 # Check the edited configuration, then reload it without dropping connections
 docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
 docker kill -s USR1 hamster-wheel
+
+# Load new PHP code (mounted from the host)
+docker kill -s USR2 hamster-wheel
 
 # Reload TLS certificates only
 docker kill -s HUP hamster-wheel
@@ -286,6 +361,7 @@ These measure the servers without Docker, and your application will differ. Meth
 ## Documentation and Support
 
 - **Every configuration key:** [hamster.reference.toml](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/hamster.reference.toml)
+- **PHP workers and memory:** [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md)
 - **Production deployment:** [DEPLOYMENT.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/DEPLOYMENT.md)
 - **Docker guide in Vietnamese:** [GUIDE_DOCKER.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/GUIDE_DOCKER.md)
 - **Report a bug:** [GitHub Issues](https://github.com/cmm-cmm/Hamster-Wheel/issues)

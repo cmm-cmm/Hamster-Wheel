@@ -359,7 +359,8 @@ cargo build --release --locked
 <span class="s">[hosts.locations.php]</span>
 <span class="k">executable</span> = <span class="v">"/usr/bin/php"</span>
 <span class="k">script</span> = <span class="v">"/usr/share/hamster-wheel/php-worker/laravel_worker.php"</span>
-<span class="k">workers</span> = <span class="n">4</span>
+<span class="k">workers</span> = <span class="v">"auto"</span>
+<span class="k">memory_limit</span> = <span class="v">"256M"</span>
 <span class="k">request_timeout</span> = <span class="n">30</span>
 <span class="k">startup_timeout</span> = <span class="n">30</span>
 

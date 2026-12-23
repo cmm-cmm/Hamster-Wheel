@@ -63,11 +63,12 @@ name = "main"
 ```powershell
 .\hamster-wheel.exe --config hamster.toml --control status
 .\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-workers
 .\hamster-wheel.exe --config hamster.toml --control reload-certificates
 .\hamster-wheel.exe --config hamster.toml --control stop
 ```
 
-Run these from the same Windows account as the server. Another account, even an administrator, gets `Access is denied`. [Operations](docs:operations) explains what a reload can change.
+Run these from the same Windows account as the server. Another account, even an administrator, gets `Access is denied`. [Operations](docs:operations) explains what a reload can change. `reload-workers` loads [new PHP code](docs:laravel-symfony#deploy).
 
 ## Start with Windows {#service}
 

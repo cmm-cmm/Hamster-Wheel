@@ -30,7 +30,7 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 
 ## 404 Not Found {#404}
 
-- **On every page:** the name in the address bar is not a host `name` or alias. Add it, or the IP address, to `aliases`.
+- **On every page, with the text `Unknown Host`:** the name in the address bar is not a host `name` or alias. Add it, or the IP address, to `aliases`, or put `default = true` on the host that should answer any name.
 - **CSS, JavaScript or images only:** `root` probably repeats the location's `path`. See [how a URL becomes a file](docs:static-files#mapping). With Laravel, each public folder also needs [its own location](docs:laravel-symfony#laravel).
 - **Only some addresses of a single-page application:** see [single-page applications](docs:static-files#spa).
 - **One file:** its name starts with a dot, or `deny_paths` or `deny_names` covers it.
@@ -46,7 +46,7 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 | `413 Payload Too Large` | The request is larger than `max_request_body` of the PHP workers. See [uploads](docs:laravel-symfony#uploads) |
 | `421 Misdirected Request` | The name is not in the certificate's `names`. See [HTTPS](docs:https) |
 | `500` from your application | Look in the application's own log |
-| `502 PHP Worker Error` or `PHP Worker Unavailable` | PHP crashed or ended during the request. The server log has PHP's message |
+| `502 PHP Worker Error` or `PHP Worker Unavailable` | PHP crashed or ended during the request, or needed more than [`memory_limit`](docs:laravel-symfony#workers). The server log has PHP's message |
 | `502 FastCGI Unavailable` | PHP-FPM is not running, or its socket cannot be opened. See [PHP-FPM](docs:php-fpm#linux) |
 | `502 Bad Gateway` | The service behind `proxy` is not running or closed the connection |
 | `503 PHP Worker Queue Full` | More requests than the workers can handle. Find slow pages, then add [workers](docs:laravel-symfony#workers) |
@@ -62,11 +62,16 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 - **Laravel:** `laravel/octane` version 2 must be installed, and `HAMSTER_LARAVEL_PATH` must be the folder that contains `artisan`.
 - **Symfony:** run `cache:warmup` for the same `APP_ENV`, as a user whose files the server can read.
 - **`prefork`:** it needs Linux and PHP's `pcntl` extension. Try without it.
+- **`out of memory` in the log:** the container or machine has too little memory for that many workers. Use fewer, or give it more. See [Docker](docs:docker#workers).
 - **After an upgrade:** the program and the `php-worker` folder must come from the same version.
+
+## PHP is slow, or only one page loads at a time {#slow}
+
+The server probably runs one worker, which is the default. Look for `worker pool` in the server log: it shows the number of workers, the memory for each and where both came from. Then set [workers and memory](docs:laravel-symfony#workers).
 
 ## My change has no effect {#no-effect}
 
-- **PHP code:** workers keep the old code. [Restart the server](docs:laravel-symfony#deploy).
+- **PHP code:** workers keep the old code. [Replace them](docs:laravel-symfony#deploy).
 - **Configuration:** it needs a reload, and some settings need a [restart](docs:operations#reload). Look for `Configuration reload refused` in the log.
 - **CSS or JavaScript:** the browser may hold an old copy. Reload with `Ctrl+Shift+R`.
 

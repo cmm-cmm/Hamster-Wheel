@@ -105,7 +105,7 @@ pub const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(3600);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// `CREATE_NO_WINDOW` process creation flag; see the worker spawn.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long a generation must stay READY, with at least one successful
 /// request, before its slot's failure history is forgiven.
 ///
@@ -129,6 +129,12 @@ const COOLDOWN_BASE: Duration = Duration::from_secs(30);
 /// this interval forever, which is the entire cost of never requiring an
 /// operator restart after a transient host problem.
 const COOLDOWN_MAX: Duration = Duration::from_secs(300);
+/// How long a failed transaction waits for its worker's exit status.
+const EXIT_STATUS_WAIT: Duration = Duration::from_millis(200);
+/// Least time between two reports of a full queue by one pool.
+const QUEUE_FULL_NOTICE_INTERVAL: Duration = Duration::from_secs(10);
+/// How often a reload looks whether every worker has been replaced.
+const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const RECYCLE_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// Least time between two readings of one worker's resident memory.
 const MEMORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -173,6 +179,9 @@ pub struct PhpWorkerConfig {
     /// Boots the application once and forks the workers from that process
     /// (`php.prefork`, Linux only). See `php_prefork`.
     pub prefork: bool,
+    /// PHP's `memory_limit`, passed as `-d memory_limit=`. `None` leaves it to
+    /// the PHP binary's own settings.
+    pub memory_limit: Option<Arc<str>>,
 }
 
 /// Default `php.max_response_size`: 512 MiB. A response larger than one
@@ -189,6 +198,7 @@ impl Default for PhpWorkerConfig {
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
+            memory_limit: None,
         }
     }
 }
@@ -223,6 +233,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("max_response_size", &self.max_response_size)
             .field("max_request_body", &self.max_request_body)
             .field("prefork", &self.prefork)
+            .field("memory_limit", &self.memory_limit)
             .finish()
     }
 }
@@ -296,6 +307,9 @@ pub enum WorkerSpawnReason {
     MaxMemory,
     /// The previous generation stayed idle for `max_idle_time`.
     MaxIdle,
+    /// A worker reload replaced the previous generation
+    /// ([`PhpWorkerPool::reload`]).
+    Reload,
 }
 
 impl WorkerSpawnReason {
@@ -304,7 +318,7 @@ impl WorkerSpawnReason {
     pub fn is_planned(self) -> bool {
         matches!(
             self,
-            Self::MaxRequests | Self::MaxAge | Self::MaxMemory | Self::MaxIdle
+            Self::MaxRequests | Self::MaxAge | Self::MaxMemory | Self::MaxIdle | Self::Reload
         )
     }
 }
@@ -660,8 +674,67 @@ impl ExitReport {
 impl fmt::Display for ExitReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Some(status) => write!(formatter, "{status}"),
-            None => formatter.write_str("unknown (a forked worker reports to its prefork parent)"),
+            Some(status) => write!(formatter, "{status}")?,
+            None => {
+                formatter.write_str("unknown (a forked worker reports to its prefork parent)")?;
+            }
+        }
+        out_of_memory::explain(self.0, formatter)
+    }
+}
+
+/// Says when a worker's death was the kernel's out-of-memory killer.
+///
+/// All the server sees is a closed pipe and SIGKILL, which reads like a bug
+/// in either program, while the cause is a container too small for its
+/// workers. The control group counts those kills, so when it has a new one
+/// the answer is certain; otherwise SIGKILL alone is only worth a hint.
+mod out_of_memory {
+    use std::{fmt, process::ExitStatus, sync::OnceLock};
+
+    use crate::host_limits;
+
+    static KILLS_AT_START: OnceLock<Option<u64>> = OnceLock::new();
+
+    /// Remembers the count before the first worker starts: a restarted
+    /// service may inherit a group with kills of its own.
+    pub(super) fn watch() {
+        KILLS_AT_START.get_or_init(host_limits::out_of_memory_kills);
+    }
+
+    pub(super) fn explain(
+        status: Option<ExitStatus>,
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        #[cfg(unix)]
+        let killed =
+            status.map(|status| std::os::unix::process::ExitStatusExt::signal(&status) == Some(9));
+        #[cfg(not(unix))]
+        let killed = status.map(|_| false);
+        if killed == Some(false) {
+            return Ok(());
+        }
+        let kills = KILLS_AT_START
+            .get()
+            .copied()
+            .flatten()
+            .zip(host_limits::out_of_memory_kills())
+            .map_or(0, |(before, now)| now.saturating_sub(before));
+        if kills > 0 {
+            let limit = host_limits::detect()
+                .memory
+                .map_or_else(String::new, |memory| format!(" with {}", memory.describe()));
+            write!(
+                formatter,
+                " (out of memory{limit}: the kernel has killed {kills} process(es) here since the server started; \
+                 lower the worker count or memory_limit, or allow more memory, doc/PHP_SIZING.md)"
+            )
+        } else if killed == Some(true) {
+            formatter.write_str(
+                " (often the kernel's out-of-memory killer; check the machine's kernel log)",
+            )
+        } else {
+            Ok(())
         }
     }
 }
@@ -1616,7 +1689,15 @@ impl PhpWorker {
         }
     }
 
-    async fn fail_transaction(&mut self, failure: TransactionFailure) -> PhpWorkerError {
+    async fn fail_transaction(&mut self, mut failure: TransactionFailure) -> PhpWorkerError {
+        // A worker that broke off by itself is on its way out; how it ended
+        // is the only clue to why, and the kill below would hide it.
+        if !failure.timed_out
+            && let WorkerSlot::Running(worker) = &mut self.inner
+            && let Ok(Ok(status)) = timeout(EXIT_STATUS_WAIT, worker.child.wait()).await
+        {
+            failure.message = format!("{}; process ended with status {status}", failure.message);
+        }
         // The kill is unconditional and stays that way. Protocol v1 has no
         // cancel frame, so an abandoned transaction's worker would write its
         // RESPONSE into the next request's read. The classification below
@@ -1870,6 +1951,10 @@ impl PhpWorker {
 /// [`PREFORK_ENV`] added.
 pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
     let mut command = Command::new(&config.executable);
+    if let Some(limit) = &config.memory_limit {
+        // Before the script, so PHP takes it and the script never sees it.
+        command.arg("-d").arg(format!("memory_limit={limit}"));
+    }
     command
         .arg(&config.script)
         .envs(&config.env)
@@ -2060,6 +2145,17 @@ struct PoolShared {
     /// `live_workers` transitions, and each is already serialized by the
     /// fetch that observed the crossing.
     outage_since_ms: AtomicU64,
+    /// Requests refused by a full queue since the last report of it, and when
+    /// that was, in milliseconds since `started` (0: never).
+    queue_refusals: AtomicU64,
+    queue_notice_ms: AtomicU64,
+    /// Counts worker reloads. A generation that started under an earlier
+    /// count replaces itself; see [`PhpWorkerPool::reload`].
+    epoch: watch::Sender<u64>,
+    /// The count under which each slot's READY generation started.
+    slot_epochs: Vec<AtomicU64>,
+    /// Held for the length of a reload, so two cannot interleave.
+    reloading: Mutex<()>,
     started: Instant,
     /// The prefork parent the workers are forked from (`php.prefork`).
     #[cfg(target_os = "linux")]
@@ -2248,6 +2344,11 @@ impl PhpWorkerPool {
                 total_execution_timeouts: AtomicU64::new(0),
                 recycle_owner: AtomicUsize::new(0),
                 outage_since_ms: AtomicU64::new(0),
+                queue_refusals: AtomicU64::new(0),
+                queue_notice_ms: AtomicU64::new(0),
+                epoch: watch::Sender::new(0),
+                slot_epochs: (0..workers).map(|_| AtomicU64::new(0)).collect(),
+                reloading: Mutex::new(()),
                 started: Instant::now(),
                 #[cfg(target_os = "linux")]
                 zygote,
@@ -2293,6 +2394,11 @@ impl PhpWorkerPool {
                 total_execution_timeouts: AtomicU64::new(0),
                 recycle_owner: AtomicUsize::new(0),
                 outage_since_ms: AtomicU64::new(0),
+                queue_refusals: AtomicU64::new(0),
+                queue_notice_ms: AtomicU64::new(0),
+                epoch: watch::Sender::new(0),
+                slot_epochs: (0..workers).map(|_| AtomicU64::new(0)).collect(),
+                reloading: Mutex::new(()),
                 started: Instant::now(),
                 #[cfg(target_os = "linux")]
                 zygote,
@@ -2311,6 +2417,10 @@ impl PhpWorkerPool {
     #[cfg(unix)]
     pub(crate) fn has_env(&self) -> bool {
         !self.shared.config.worker.env.is_empty()
+    }
+
+    pub fn executable(&self) -> &std::path::Path {
+        &self.shared.config.worker.executable
     }
 
     pub fn queue_capacity(&self) -> usize {
@@ -2397,6 +2507,7 @@ impl PhpWorkerPool {
             }
             *lifecycle = PoolLifecycle::Starting;
         }
+        out_of_memory::watch();
 
         #[cfg(target_os = "linux")]
         if let Some(zygote) = &self.shared.zygote
@@ -2582,6 +2693,83 @@ impl PhpWorkerPool {
         }
     }
 
+    /// Replaces every worker with one that loads the application as it is on
+    /// disk now, one at a time and each only between two requests, so nothing
+    /// in flight is cut and the others keep serving. Returns how many were
+    /// replaced.
+    ///
+    /// The new code is booted once before any worker is touched: with
+    /// `prefork` as the next parent, otherwise in a worker that is stopped
+    /// again. If it does not reach READY the reload is refused and the workers
+    /// that are running stay as they are.
+    ///
+    /// A worker in a long request is replaced when it finishes. Waiting for it
+    /// is given up after a while, which is an error here but not there: it
+    /// still replaces itself.
+    pub async fn reload(&self) -> Result<usize, String> {
+        let _reloading = self.shared.reloading.lock().await;
+        if !self.shared.accepting.load(Ordering::Acquire) || !self.shared.spawn_gate.is_serving() {
+            return Err("the pool is not serving".to_owned());
+        }
+        self.boot_new_code().await.map_err(|error| {
+            format!("the new code did not start, so nothing was replaced: {error}")
+        })?;
+
+        let mut epoch = 0;
+        self.shared.epoch.send_modify(|current| {
+            *current += 1;
+            epoch = *current;
+        });
+        let config = &self.shared.config;
+        let budget = config.request_timeout
+            + (config.startup_timeout + SHUTDOWN_TIMEOUT) * config.workers as u32;
+        let deadline = Instant::now() + budget;
+        loop {
+            let replaced = self
+                .shared
+                .slot_epochs
+                .iter()
+                .filter(|slot| slot.load(Ordering::Acquire) >= epoch)
+                .count();
+            if replaced == config.workers {
+                return Ok(replaced);
+            }
+            if !self.shared.spawn_gate.is_serving() {
+                return Err("the server is stopping".to_owned());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{replaced} of {} workers were replaced within {} s; the others follow when their requests end",
+                    config.workers,
+                    budget.as_secs()
+                ));
+            }
+            tokio::time::sleep(RELOAD_POLL_INTERVAL).await;
+        }
+    }
+
+    async fn boot_new_code(&self) -> Result<(), String> {
+        let config = &self.shared.config;
+        #[cfg(target_os = "linux")]
+        if let Some(zygote) = &self.shared.zygote {
+            return zygote.renew(config.startup_timeout).await;
+        }
+        let mut trial = PhpWorker::with_pool_timeouts(
+            config.worker.clone(),
+            config.startup_timeout,
+            config.request_timeout,
+            Arc::clone(&config.label),
+        );
+        trial
+            .start_guarded(&self.shared.spawn_gate, None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = trial.shutdown().await {
+            log_warn!("PHP worker pool {}: trial worker: {error}", config.label);
+        }
+        Ok(())
+    }
+
     /// Stops the prefork parent, if this pool has one, and says what went
     /// wrong if it did not stop cleanly.
     async fn stop_zygote(&self) -> Option<String> {
@@ -2624,6 +2812,7 @@ impl PhpWorkerPool {
                 }
             },
             Err(PoolExecuteError::QueueFull) => {
+                self.shared.note_queue_full();
                 simple_response(StatusCode::SERVICE_UNAVAILABLE, "PHP Worker Queue Full")
             }
             Err(PoolExecuteError::Unavailable) => simple_response(
@@ -2684,7 +2873,12 @@ impl PhpWorkerPool {
         if !self.shared.accepting.load(Ordering::Acquire) {
             return Err(PoolExecuteError::Unavailable);
         }
-        if self.shared.live_workers.load(Ordering::Acquire) == 0 {
+        // A planned replacement of the only live worker is not an outage: it
+        // boots at once, so the request waits for it in the queue. If that
+        // boot fails the permit is released and requests are refused again.
+        if self.shared.live_workers.load(Ordering::Acquire) == 0
+            && self.shared.recycle_owner.load(Ordering::Acquire) == 0
+        {
             return Err(PoolExecuteError::Unavailable);
         }
         let jobs_tx = self
@@ -3013,6 +3207,39 @@ impl PoolShared {
         });
     }
 
+    /// The reload count now, and a receiver that has seen it.
+    fn current_epoch(&self) -> (u64, watch::Receiver<u64>) {
+        let mut receiver = self.epoch.subscribe();
+        let epoch = *receiver.borrow_and_update();
+        (epoch, receiver)
+    }
+
+    /// Counts a request refused by a full queue and reports it, at most once
+    /// per [`QUEUE_FULL_NOTICE_INTERVAL`]. Without the line a client's 503 has
+    /// no trace here, and it is the first sign of too few workers.
+    fn note_queue_full(&self) {
+        self.queue_refusals.fetch_add(1, Ordering::Relaxed);
+        let now = self.elapsed_ms().max(1);
+        let last = self.queue_notice_ms.load(Ordering::Relaxed);
+        if (last != 0 && now.saturating_sub(last) < QUEUE_FULL_NOTICE_INTERVAL.as_millis() as u64)
+            || self
+                .queue_notice_ms
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let refused = self.queue_refusals.swap(0, Ordering::Relaxed);
+        log_warn!(
+            "PHP worker pool {} is full: {refused} request(s) answered 503 since the last such line; \
+             all {} worker(s) are busy and {} requests wait. Raise workers (HAMSTER_PHP_WORKERS) \
+             or queue_capacity (doc/PHP_SIZING.md)",
+            self.config.label,
+            self.config.workers,
+            self.config.queue_capacity
+        );
+    }
+
     fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -3074,6 +3301,7 @@ fn spawn_initial_generation(tasks: &mut JoinSet<GenerationExit>, spec: InitialGe
     let slot = spec.slot;
     let generation = spec.generation;
     let fallback_idle_tx = spec.idle_tx.clone();
+    let epoch = spec.shared.current_epoch();
     tasks.spawn(async move {
         let task = tokio::spawn(run_worker_generation(
             spec.slot,
@@ -3086,6 +3314,7 @@ fn spawn_initial_generation(tasks: &mut JoinSet<GenerationExit>, spec: InitialGe
             spec.worker_shutdown_rx,
             spec.shared,
             Some(spec.spawned_at),
+            epoch,
         ));
         match task.await {
             Ok(exit) => exit,
@@ -3125,6 +3354,7 @@ async fn run_worker_generation(
     mut shutdown_rx: watch::Receiver<bool>,
     shared: Arc<PoolShared>,
     already_ready_at: Option<Instant>,
+    (epoch, mut epoch_rx): (u64, watch::Receiver<u64>),
 ) -> GenerationExit {
     let spawned_at = already_ready_at.unwrap_or_else(Instant::now);
     if already_ready_at.is_none() {
@@ -3133,6 +3363,7 @@ async fn run_worker_generation(
             .expect("started PHP generation must have a PID");
         shared.mark_ready(slot, generation, pid, spawn_reason, spawned_at);
     }
+    shared.slot_epochs[slot].store(epoch, Ordering::Release);
     if spawn_reason.is_planned() {
         shared.release_recycle(slot);
     }
@@ -3178,6 +3409,11 @@ async fn run_worker_generation(
                     } else {
                         continue;
                     }
+                }
+                // The pool owns the sender, so this only resolves on a reload.
+                _ = epoch_rx.changed() => {
+                    plan.reload();
+                    continue;
                 }
                 _ = async {
                     match wake {
@@ -3245,6 +3481,10 @@ async fn run_worker_generation(
                     && let Err(error) = worker.finish_body(body).await
                 {
                     return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                }
+                if epoch_rx.has_changed().unwrap_or(false) {
+                    epoch_rx.mark_unchanged();
+                    plan.reload();
                 }
                 let recycle_reason = plan.after_request(request_count, Instant::now());
                 if let Some(pending) = begun.pending_cleanup {
@@ -3438,9 +3678,18 @@ struct RecyclePlan {
     /// A reading skipped because the last was too recent, to be taken then.
     memory_due_at: Option<Instant>,
     retry: Option<(Instant, WorkerSpawnReason)>,
+    /// A worker reload asked for this generation's replacement. Stays set: it
+    /// is due after every request and on every wake until it gets the permit.
+    reload: bool,
 }
 
 impl RecyclePlan {
+    /// Makes the generation due for replacement now.
+    fn reload(&mut self) {
+        self.reload = true;
+        self.retry = Some((Instant::now(), WorkerSpawnReason::Reload));
+    }
+
     fn new(config: &PhpWorkerPoolConfig, spawned_at: Instant, pid: Option<u32>) -> Self {
         Self {
             max_requests: config.max_requests,
@@ -3453,6 +3702,7 @@ impl RecyclePlan {
             memory_read_at: None,
             memory_due_at: None,
             retry: None,
+            reload: false,
         }
     }
 
@@ -3477,6 +3727,9 @@ impl RecyclePlan {
     /// due for a planned recycle.
     fn after_request(&mut self, request_count: u64, now: Instant) -> Option<WorkerSpawnReason> {
         self.last_served = Some(now);
+        if self.reload {
+            return Some(WorkerSpawnReason::Reload);
+        }
         if self
             .max_requests
             .is_some_and(|maximum| request_count >= maximum)
@@ -3573,6 +3826,7 @@ mod recycle_plan_tests {
             memory_read_at: None,
             memory_due_at: None,
             retry: None,
+            reload: false,
         }
     }
 
@@ -3862,6 +4116,9 @@ async fn replacement_generation_task(mut spec: GenerationSpec) -> GenerationExit
     spec.shared.update_slot(spec.slot, |snapshot| {
         snapshot.state = WorkerLifecycleState::Bootstrapping;
     });
+    // Taken before the process starts: a reload that begins while it boots
+    // may be about code it has already read past, so it counts as a change.
+    let epoch = spec.shared.current_epoch();
     let mut worker = PhpWorker::with_pool_timeouts(
         spec.shared.worker_configs[spec.slot].clone(),
         spec.shared.config.startup_timeout,
@@ -3887,6 +4144,7 @@ async fn replacement_generation_task(mut spec: GenerationSpec) -> GenerationExit
                 spec.worker_shutdown_rx,
                 spec.shared,
                 None,
+                epoch,
             )
             .await
         }
@@ -4430,8 +4688,16 @@ async fn terminate_child(child: &mut Child) {
 }
 
 async fn startup_io_context(child: &mut Child, error: ProtocolError) -> String {
-    match child.try_wait() {
-        Ok(Some(status)) => format!("process exited before READY with status {status}: {error}"),
+    // Its pipe closes a moment before it can be reaped.
+    let status = match timeout(EXIT_STATUS_WAIT, child.wait()).await {
+        Ok(status) => status.map(Some),
+        Err(_) => Ok(None),
+    };
+    match status {
+        Ok(Some(status)) => format!(
+            "process exited before READY with status {}: {error}",
+            ExitReport(Some(status))
+        ),
         Ok(None) => error.to_string(),
         Err(wait_error) => format!("{error}; process status unavailable: {wait_error}"),
     }
@@ -4954,6 +5220,7 @@ mod tests {
             max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
+            memory_limit: None,
         };
 
         let rendered = format!("{config:?}");

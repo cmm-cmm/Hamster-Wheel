@@ -6,9 +6,11 @@ Key facts:
 
 - Configuration is one TOML file. `hamster-wheel --config hamster.toml --validate` checks it without starting anything.
 - Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
+- New PHP code: a configuration reload does not load it. `SIGUSR2` (`docker kill -s USR2`), or `--control reload-workers` on Windows, replaces the workers without dropping a request.
+- PHP workers: `workers` is 1 unless set; one worker handles one request at a time. `workers = "auto"` or `HAMSTER_PHP_WORKERS=auto` gives two per CPU as far as memory allows. `memory_limit` or `HAMSTER_PHP_MEMORY_LIMIT` sets PHP's limit per worker (PHP's own 128M otherwise). The environment wins over the file; the server log shows the values and their origin.
 - TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
 - A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
-- Hosts are matched exactly, without wildcards; an unknown Host gets 404. Locations are longest-prefix, without regular expressions.
+- Hosts are matched exactly, without wildcards; an unknown Host gets 404 unless one host has `default = true`. Locations are longest-prefix, without regular expressions.
 - Laravel needs `composer require laravel/octane:^2` and `HAMSTER_LARAVEL_PATH`. Worker request bodies are at most 6 MiB (default 1 MiB).
 - FastCGI `servers` takes a numeric `IP:port` or `unix:/path`, not a host name. `.htaccess` is not read.
 - PHP is not bundled. Tested with PHP 8.3 and 8.5; with PHP 8.5 use 8.5.12 or later, Non Thread Safe on Windows.
@@ -22,7 +24,7 @@ Key facts:
 - [Quick start](https://hamsterwheel.konexforge.com/docs/quick-start/): Get a page on screen in a few minutes, then replace it with your own site.
 - [Install on Windows](https://hamsterwheel.konexforge.com/docs/windows/): Run Hamster Wheel on Windows 10, Windows 11 or Windows Server 2019 and later, add PHP, and start it with the machine.
 - [Install on Linux](https://hamsterwheel.konexforge.com/docs/linux/): Install the package on Debian or Ubuntu, or the archive on other distributions, and run Hamster Wheel as a systemd service.
-- [Run with Docker](https://hamsterwheel.konexforge.com/docs/docker/): Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+- [Run with Docker](https://hamsterwheel.konexforge.com/docs/docker/): Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.
 - [Configuration](https://hamsterwheel.konexforge.com/docs/configuration/): How hamster.toml is organized, how a request finds its handler, and the settings most sites need.
 - [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
 - [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
@@ -262,11 +264,12 @@ name = "main"
 ```powershell
 .\hamster-wheel.exe --config hamster.toml --control status
 .\hamster-wheel.exe --config hamster.toml --control reload
+.\hamster-wheel.exe --config hamster.toml --control reload-workers
 .\hamster-wheel.exe --config hamster.toml --control reload-certificates
 .\hamster-wheel.exe --config hamster.toml --control stop
 ```
 
-Run these from the same Windows account as the server. Another account, even an administrator, gets `Access is denied`. [Operations](https://hamsterwheel.konexforge.com/docs/operations/) explains what a reload can change.
+Run these from the same Windows account as the server. Another account, even an administrator, gets `Access is denied`. [Operations](https://hamsterwheel.konexforge.com/docs/operations/) explains what a reload can change. `reload-workers` loads [new PHP code](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy).
 
 ## Start with Windows
 
@@ -359,6 +362,7 @@ Edit `/etc/hamster-wheel/hamster.toml` before you start the service: set `root` 
 | --- | --- |
 | Start, stop, restart | `sudo systemctl start hamster-wheel` (or `stop`, `restart`) |
 | Apply a changed configuration | `sudo systemctl reload hamster-wheel` |
+| Load new PHP code | `sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel` |
 | Load renewed certificates | `sudo systemctl kill -s HUP --kill-whom=main hamster-wheel` |
 | See messages | `journalctl -u hamster-wheel -f` |
 
@@ -399,7 +403,7 @@ sudo apt-get purge hamster-wheel    # removes them too
 
 # Run with Docker
 
-Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application.
+Use the official image for static sites and proxies, with PHP-FPM in Docker Compose, or build one image for a Laravel application and choose its workers and memory.
 
 The image is `cmmcmm/hamster-wheel` on [Docker Hub](https://hub.docker.com/r/cmmcmm/hamster-wheel), with a copy at `ghcr.io/cmm-cmm/hamster-wheel`. It is for `linux/amd64` and runs as a normal user (uid 10001), not root.
 
@@ -545,6 +549,76 @@ CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 
 Use the `hamster.toml` from [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version.
 
+## Workers and memory
+
+One worker handles one request at a time, and `memory_limit` is what one request may use before PHP stops it. When nothing sets them, you get **1 worker with 128 MB**: 1 is the server's default, and 128 MB is PHP's own, because the official PHP image has no `php.ini`. That is fine for a first try and too little for real visitors.
+
+Set both when you start the container:
+
+```sh
+docker build -t my-app .
+docker run -d --init --name my-app -p 8080:8080 \
+  --cpus 2 --memory 2g \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  my-app
+```
+
+Or in Compose:
+
+```yaml compose.yaml
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "8080:8080"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      HAMSTER_PHP_WORKERS: auto
+      HAMSTER_PHP_MEMORY_LIMIT: 256M
+```
+
+| Variable | In `hamster.toml` | Values |
+| --- | --- | --- |
+| `HAMSTER_PHP_WORKERS` | `workers` | `1` to `64`, or `auto` |
+| `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` to `1024G`, or `-1` for no limit |
+
+A variable wins over the file. `auto` means two workers per processor core, as far as memory allows. It follows the container's `--cpus` and `--memory`; without them it counts the whole machine, so set them when a database runs there too.
+
+| Container | Memory limit | `auto` gives |
+| --- | --- | --- |
+| 1 CPU, 512 MB | `128M` | 2 workers |
+| 1 CPU, 1 GB | `256M` | 2 workers |
+| 2 CPU, 2 GB | `256M` | 4 workers |
+| 4 CPU, 4 GB | `256M` | 8 workers |
+| 4 CPU, 8 GB | `512M` | 8 workers |
+
+Use a higher number when pages mostly wait for a database. Keep workers × memory limit below the container's memory: when it runs out, the system kills workers in the middle of a request.
+
+See what is running, and where each value came from:
+
+```sh
+docker logs my-app 2>&1 | grep "worker pool"
+docker stats --no-stream my-app
+```
+
+[How to choose the values](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers) has more.
+
+## New code
+
+Workers keep the code they loaded.
+
+- **Code inside the image:** build the image again and start a new container.
+- **Code mounted from the host:** replace the workers. No request is dropped, and if the new code does not start, the old workers stay and the log says why.
+
+```sh
+docker kill -s USR2 my-app
+```
+
 ## Logs, reload and stop
 
 ```sh
@@ -553,6 +627,9 @@ docker logs -f hamster-wheel
 # Check the edited configuration, then apply it
 docker exec hamster-wheel hamster-wheel --config /etc/hamster-wheel/hamster.toml --validate
 docker kill -s USR1 hamster-wheel
+
+# Load new PHP code that is mounted from the host
+docker kill -s USR2 hamster-wheel
 
 # Load renewed certificates
 docker kill -s HUP hamster-wheel
@@ -606,7 +683,7 @@ root = "/srv/www/public"
 
 The domain in the browser's address bar must equal a `name` or an `alias`. Upper and lower case and the port do not matter. A request for any other name gets `404 Not Found`.
 
-There are no wildcards: write out each subdomain. To test by IP address, add that address to `aliases`.
+There are no wildcards: write out each subdomain. To test by IP address, add that address to `aliases`, or let one host answer every other name with `default = true` under its `[[hosts]]`.
 
 ## Which location answers
 
@@ -936,6 +1013,7 @@ listen = "0.0.0.0:8080"
 [[hosts]]
 name = "localhost"
 aliases = ["127.0.0.1"]
+default = true                # any other name or IP too
 
 # Built CSS and JavaScript, served without PHP
 [[hosts.locations]]
@@ -957,7 +1035,8 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"
+memory_limit = "256M"
 request_timeout = 30
 startup_timeout = 30
 max_requests = 10000
@@ -967,6 +1046,8 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 ```
 
 On Windows, use `executable = "C:/php/8.5/php.exe"`, `script = "C:/hamster/php-worker/laravel_worker.php"` and your own application paths.
+
+**Your domain.** `default = true` makes this host answer whatever address the site is opened by. Once `name` and `aliases` hold your domains, remove it, so that nobody can make your application build links with a name of their choice.
 
 **Files in `public`.** Requests under `/` go to Laravel, which does not send files. Give each public folder or file its own `static` location, as for `/build` above. Note that `root` is `public`, not `public/build`.
 
@@ -996,7 +1077,8 @@ handler = "php_worker"
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/symfony_worker.php"
-workers = 4
+workers = "auto"
+memory_limit = "256M"
 request_timeout = 30
 startup_timeout = 30
 
@@ -1026,11 +1108,19 @@ return [
 ];
 ```
 
-## How many workers
+## How many workers, how much memory
 
-One worker handles one request at a time. Start with one per processor core. If your application mostly waits for a database or another service, try more. Each worker holds its own copy of the application in memory, often 100 MB or more for Laravel.
+One worker handles one request at a time. **If you leave out `workers`, you get 1.** If you leave out `memory_limit`, PHP's own setting holds: what `php.ini` says, or 128 MB.
 
-When all are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`.
+`workers = "auto"` gives two workers per processor core, as far as three quarters of the memory allows. It follows the limits of a container. Then adjust:
+
+- **Pages mostly wait** for a database or another service: use a higher number.
+- **A page needs much memory**, for an export or images: raise `memory_limit`, and lower `workers` if both no longer fit.
+- **Keep workers × `memory_limit` below the memory you have.** It is a ceiling, not a reservation, but when memory runs out the system kills workers. The server warns when it starts.
+
+`HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the environment replace both settings. This is handy [in Docker](https://hamsterwheel.konexforge.com/docs/docker/#workers). The server log shows the values in use and where they came from.
+
+When all workers are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`. [More on choosing values](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md).
 
 ## Useful settings
 
@@ -1038,10 +1128,12 @@ These go in `[hosts.locations.php]`:
 
 | Setting | Default | Use it to |
 | --- | --- | --- |
+| `workers` | 1 | Handle more requests at once: a number, or `"auto"` |
+| `memory_limit` | PHP's own, often 128 MB | Set what one request may use, such as `"256M"` |
 | `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
 | `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
 | `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |
-| `max_worker_memory` | never | Replace a worker that uses more than this many bytes |
+| `max_worker_memory` | never | Replace a worker whose process is larger than this many bytes |
 | `max_request_body` | 1 MiB | Accept larger requests, up to 6 MiB |
 | `prefork` | off | Linux only: share memory between workers. Needs PHP's `pcntl` extension |
 
@@ -1065,14 +1157,18 @@ Then call `Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTy
 
 ## After you deploy new code
 
-Workers keep the code they loaded, so restart the server after each deployment:
+Workers keep the code they loaded, so replace them after each deployment. On Linux:
 
 ```sh
 php artisan optimize
-sudo systemctl restart hamster-wheel
+sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel
 ```
 
-A configuration reload does not restart workers. On a single server a restart means a short pause while workers start.
+In Docker, with the code mounted from the host, it is `docker kill -s USR2 hamster-wheel`. On Windows, with [`[server.control]`](https://hamsterwheel.konexforge.com/docs/windows/#control) set, it is `.\hamster-wheel.exe --config hamster.toml --control reload-workers`.
+
+One worker starts with the new code first. When it is ready, the others are replaced one at a time, and no request is dropped. If the new code does not start, the old workers stay and the server log says why. For a moment old and new code run side by side, so database migrations must suit both.
+
+A configuration reload does **not** load new PHP code.
 
 ## See PHP errors
 
@@ -1310,6 +1406,8 @@ cannot reload in place: server.listen changed, which owns a socket, a pipe, a fi
 
 On Linux and in Docker the message is in the log.
 
+A reload does not load new PHP code. See [after you deploy new code](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy).
+
 ## Stop cleanly
 
 `Ctrl+C`, `systemctl stop`, `docker stop` and `--control stop` all do the same: stop accepting, let current requests finish, end the PHP workers. Docker waits only 10 seconds by default, so use `docker stop -t 30` or `stop_grace_period`.
@@ -1335,6 +1433,7 @@ Metrics worth an alert:
 | --- | --- |
 | `hamster_requests_total{status="5xx"}` | A rise in errors |
 | `hamster_php_pool_workers{state="live"}` | Fewer than `state="target"` |
+| `hamster_php_pool_workers{state="idle_ready"}` | `0` most of the time: every worker is busy |
 | `hamster_php_pool_execution_timeouts_total` | Any growth: requests are too slow |
 | `hamster_proxy_upstream_down` | `1`: a service is not answering |
 | `hamster_tls_certificate_expiry_days` | Under 14 days |
@@ -1383,6 +1482,7 @@ jq -c 'select(.status >= 500) | {target, status, error, total_us}' /var/log/hams
 - `--validate` passes on the server itself.
 - HTTP redirects to HTTPS, and certificate renewal has been tried once.
 - Private folders answer `404` in a browser.
+- With PHP workers, the server log shows the [number of workers and memory](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers) you meant.
 - The admin port cannot be reached from the internet.
 - Logs are written and rotated.
 - The server starts by itself after a reboot.
@@ -1426,7 +1526,7 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 
 ## 404 Not Found
 
-- **On every page:** the name in the address bar is not a host `name` or alias. Add it, or the IP address, to `aliases`.
+- **On every page, with the text `Unknown Host`:** the name in the address bar is not a host `name` or alias. Add it, or the IP address, to `aliases`, or put `default = true` on the host that should answer any name.
 - **CSS, JavaScript or images only:** `root` probably repeats the location's `path`. See [how a URL becomes a file](https://hamsterwheel.konexforge.com/docs/static-files/#mapping). With Laravel, each public folder also needs [its own location](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel).
 - **Only some addresses of a single-page application:** see [single-page applications](https://hamsterwheel.konexforge.com/docs/static-files/#spa).
 - **One file:** its name starts with a dot, or `deny_paths` or `deny_names` covers it.
@@ -1442,7 +1542,7 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 | `413 Payload Too Large` | The request is larger than `max_request_body` of the PHP workers. See [uploads](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#uploads) |
 | `421 Misdirected Request` | The name is not in the certificate's `names`. See [HTTPS](https://hamsterwheel.konexforge.com/docs/https/) |
 | `500` from your application | Look in the application's own log |
-| `502 PHP Worker Error` or `PHP Worker Unavailable` | PHP crashed or ended during the request. The server log has PHP's message |
+| `502 PHP Worker Error` or `PHP Worker Unavailable` | PHP crashed or ended during the request, or needed more than [`memory_limit`](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers). The server log has PHP's message |
 | `502 FastCGI Unavailable` | PHP-FPM is not running, or its socket cannot be opened. See [PHP-FPM](https://hamsterwheel.konexforge.com/docs/php-fpm/#linux) |
 | `502 Bad Gateway` | The service behind `proxy` is not running or closed the connection |
 | `503 PHP Worker Queue Full` | More requests than the workers can handle. Find slow pages, then add [workers](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers) |
@@ -1458,11 +1558,16 @@ Error answers are short texts, such as `PHP Worker Queue Full`. Look for that te
 - **Laravel:** `laravel/octane` version 2 must be installed, and `HAMSTER_LARAVEL_PATH` must be the folder that contains `artisan`.
 - **Symfony:** run `cache:warmup` for the same `APP_ENV`, as a user whose files the server can read.
 - **`prefork`:** it needs Linux and PHP's `pcntl` extension. Try without it.
+- **`out of memory` in the log:** the container or machine has too little memory for that many workers. Use fewer, or give it more. See [Docker](https://hamsterwheel.konexforge.com/docs/docker/#workers).
 - **After an upgrade:** the program and the `php-worker` folder must come from the same version.
+
+## PHP is slow, or only one page loads at a time
+
+The server probably runs one worker, which is the default. Look for `worker pool` in the server log: it shows the number of workers, the memory for each and where both came from. Then set [workers and memory](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#workers).
 
 ## My change has no effect
 
-- **PHP code:** workers keep the old code. [Restart the server](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy).
+- **PHP code:** workers keep the old code. [Replace them](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy).
 - **Configuration:** it needs a reload, and some settings need a [restart](https://hamsterwheel.konexforge.com/docs/operations/#reload). Look for `Configuration reload refused` in the log.
 - **CSS or JavaScript:** the browser may hold an old copy. Reload with `Ctrl+Shift+R`.
 

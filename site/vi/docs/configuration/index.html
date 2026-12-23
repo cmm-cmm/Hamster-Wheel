@@ -49,7 +49,7 @@
    "description": "hamster.toml được sắp xếp thế nào, một request tìm tới đúng nơi xử lý ra sao, và những thiết lập hầu hết website đều cần.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/configuration/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -150,7 +150,7 @@
 <ul><li>Hai dấu ngoặc vuông, <code>[[hosts]]</code>, thêm một mục vào danh sách. Lặp lại để có thêm tên miền.</li><li>Một <code>[[hosts.locations]]</code> thuộc về <code>[[hosts]]</code> ở phía trên nó, và <code>[hosts.locations.proxy]</code> thuộc về location phía trên nó. Thứ tự là quan trọng.</li><li>Đường dẫn tương đối được tính từ nơi đặt file cấu hình.</li><li>Thiết lập lạ hoặc viết sai tên sẽ báo lỗi, không bị bỏ qua.</li></ul>
 <h2 id="hosts">Host nào trả lời<a class="anchor" href="#hosts" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Tên miền trên thanh địa chỉ phải trùng với một <code>name</code> hoặc <code>alias</code>. Không phân biệt chữ hoa chữ thường, và không xét số cổng. Request tới tên khác sẽ nhận <code>404 Not Found</code>.</p>
-<p>Không có ký tự đại diện: hãy ghi rõ từng tên miền phụ. Muốn thử bằng địa chỉ IP, thêm địa chỉ đó vào <code>aliases</code>.</p>
+<p>Không có ký tự đại diện: hãy ghi rõ từng tên miền phụ. Muốn thử bằng địa chỉ IP, thêm địa chỉ đó vào <code>aliases</code>, hoặc cho một host trả lời mọi tên còn lại bằng <code>default = true</code> dưới <code>[[hosts]]</code> của nó.</p>
 <h2 id="locations">Location nào trả lời<a class="anchor" href="#locations" aria-hidden="true" tabindex="-1">#</a></h2>
 <p><code>path</code> khớp dài nhất sẽ được chọn, bất kể thứ tự trong file. So khớp theo từng phần trọn vẹn của đường dẫn: <code>/api</code> khớp <code>/api</code> và <code>/api/users</code>, nhưng không khớp <code>/apix</code>. Không hỗ trợ biểu thức chính quy.</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col"><code>handler</code></th><th scope="col">Làm gì</th></tr></thead><tbody><tr><td><code>static</code></td><td>Phục vụ file. Xem <a href="/vi/docs/static-files/">file tĩnh</a></td></tr><tr><td><code>php_worker</code></td><td>Giữ ứng dụng PHP luôn chạy. Xem <a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></td></tr><tr><td><code>fastcgi</code></td><td>Chạy PHP qua PHP-FPM hoặc <code>php-cgi</code>. Xem <a href="/vi/docs/php-fpm/">PHP truyền thống</a></td></tr><tr><td><code>proxy</code></td><td>Chuyển request tới dịch vụ HTTP khác. Xem <a href="/vi/docs/reverse-proxy/">reverse proxy</a></td></tr><tr><td><code>redirect</code></td><td>Đưa trình duyệt sang địa chỉ khác</td></tr><tr><td><code>not_found</code></td><td>Luôn trả <code>404</code>, để đóng một đường dẫn</td></tr></tbody></table></div>

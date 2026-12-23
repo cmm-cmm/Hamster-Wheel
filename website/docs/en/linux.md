@@ -59,6 +59,7 @@ Edit `/etc/hamster-wheel/hamster.toml` before you start the service: set `root` 
 | --- | --- |
 | Start, stop, restart | `sudo systemctl start hamster-wheel` (or `stop`, `restart`) |
 | Apply a changed configuration | `sudo systemctl reload hamster-wheel` |
+| Load new PHP code | `sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel` |
 | Load renewed certificates | `sudo systemctl kill -s HUP --kill-whom=main hamster-wheel` |
 | See messages | `journalctl -u hamster-wheel -f` |
 

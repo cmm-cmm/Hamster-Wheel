@@ -97,6 +97,10 @@ Leave `[server.log]` and `[server.access_log]` without a `path` in a container
 and the runtime collects them from stdout and stderr; with a path, mount a
 volume writable by uid 10001.
 
+With a PHP application, size its workers there too: `-e HAMSTER_PHP_WORKERS=auto
+-e HAMSTER_PHP_MEMORY_LIMIT=256M`, or the same keys in the file. Without either,
+one worker with PHP's 128M answers one request at a time (`doc/PHP_SIZING.md`).
+
 ## 4. Logs
 
 | Log | Holds | Without a path | Rotation |
@@ -173,11 +177,18 @@ New certificate files are read by SIGHUP, without touching anything else:
 systemctl kill --signal=SIGHUP --kill-whom=main hamster-wheel
 ```
 
-PHP code changes: a worker loads the application once, at its start. With
-`prefork = true` every replacement is forked from that one boot, so new code
-needs a reload or restart (`doc/PHP_WORKER.md`); without it, a worker that is
-recycled by `max_requests` or `max_worker_age` boots the new code, and a
-restart replaces them all at once.
+PHP code changes: a worker loads the application once, at its start, and a
+configuration reload keeps the workers. SIGUSR2 (`--control reload-workers` on
+Windows) replaces them without refusing a request:
+
+```sh
+systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel   # or: docker kill -s USR2 hamster
+```
+
+One worker boots the new code first; if it fails, the old workers stay and the
+server log says why (`doc/PHP_SIZING.md`, *Load new PHP code*). Without it, a
+worker recycled by `max_requests` or `max_worker_age` boots whatever code is
+there then, so old and new code answer side by side for as long as that takes.
 
 ## 7. Stop and upgrade
 
@@ -209,5 +220,7 @@ when the balancer sets the header itself.
 - [ ] Cleartext goes to HTTPS: `redirect_cleartext = true`, or the balancer
       redirects (see above).
 - [ ] `docker stop -t` or `TimeoutStopSec` covers the slowest request.
-- [ ] `max_body_memory`, `max_connections` and the PHP `workers` and
-      `queue_capacity` fit the machine's memory.
+- [ ] PHP `workers` is set (it is 1 otherwise) and `workers` x `memory_limit`
+      fits the machine's memory; the server warns at start when it does not
+      (`doc/PHP_SIZING.md`).
+- [ ] `max_body_memory` and `max_connections` fit it too.

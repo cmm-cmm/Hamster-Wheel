@@ -27,6 +27,8 @@ cannot reload in place: server.listen changed, which owns a socket, a pipe, a fi
 
 On Linux and in Docker the message is in the log.
 
+A reload does not load new PHP code. See [after you deploy new code](docs:laravel-symfony#deploy).
+
 ## Stop cleanly {#stop}
 
 `Ctrl+C`, `systemctl stop`, `docker stop` and `--control stop` all do the same: stop accepting, let current requests finish, end the PHP workers. Docker waits only 10 seconds by default, so use `docker stop -t 30` or `stop_grace_period`.
@@ -52,6 +54,7 @@ Metrics worth an alert:
 | --- | --- |
 | `hamster_requests_total{status="5xx"}` | A rise in errors |
 | `hamster_php_pool_workers{state="live"}` | Fewer than `state="target"` |
+| `hamster_php_pool_workers{state="idle_ready"}` | `0` most of the time: every worker is busy |
 | `hamster_php_pool_execution_timeouts_total` | Any growth: requests are too slow |
 | `hamster_proxy_upstream_down` | `1`: a service is not answering |
 | `hamster_tls_certificate_expiry_days` | Under 14 days |
@@ -100,6 +103,7 @@ jq -c 'select(.status >= 500) | {target, status, error, total_us}' /var/log/hams
 - `--validate` passes on the server itself.
 - HTTP redirects to HTTPS, and certificate renewal has been tried once.
 - Private folders answer `404` in a browser.
+- With PHP workers, the server log shows the [number of workers and memory](docs:laravel-symfony#workers) you meant.
 - The admin port cannot be reached from the internet.
 - Logs are written and rotated.
 - The server starts by itself after a reboot.

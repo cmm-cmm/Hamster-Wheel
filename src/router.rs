@@ -1,4 +1,13 @@
-use std::{cmp::Reverse, fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    cmp::Reverse,
+    fmt,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use hyper::{
     HeaderMap, Request, StatusCode, Version,
@@ -166,6 +175,11 @@ impl VirtualHost {
 
 pub struct HostRouter {
     hosts: Vec<VirtualHost>,
+    /// Serves a hostname no entry of `hosts` has (`hosts.default`); an index
+    /// into `hosts`.
+    default_host: Option<usize>,
+    /// Whether an unknown host has been reported in the log yet.
+    unknown_host_reported: AtomicBool,
     /// Answers every cleartext request to a configured host with a redirect
     /// to HTTPS instead of routing it (`server.tls.redirect_cleartext`).
     cleartext_redirect: Option<Arc<crate::redirect::Redirect>>,
@@ -185,6 +199,8 @@ impl HostRouter {
         }
         Ok(Self {
             hosts,
+            default_host: None,
+            unknown_host_reported: AtomicBool::new(false),
             cleartext_redirect: None,
         })
     }
@@ -201,6 +217,31 @@ impl HostRouter {
             VirtualHost::new("localhost", Arc::clone(&locations))?,
             VirtualHost::new("127.0.0.1", locations)?,
         ])
+    }
+
+    /// Has the host named `hostname` serve every name not configured.
+    pub(crate) fn with_default_host(mut self, hostname: Option<&str>) -> Self {
+        self.default_host = hostname.and_then(|hostname| {
+            self.hosts
+                .iter()
+                .position(|host| host.hostname.eq_ignore_ascii_case(hostname))
+        });
+        self
+    }
+
+    /// Reports the first request for a host nobody configured. The usual case
+    /// is a new deployment opened by its IP address or its real domain while
+    /// the file still says `localhost`, where the 404 alone reads as a missing
+    /// page. Once, because scanners send any number of these.
+    fn note_unknown_host(&self, request: &Request<RequestBody>) {
+        if self.unknown_host_reported.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let hostname = request_hostname(request.headers()).unwrap_or("?");
+        log_warn!(
+            "A request for host {hostname:?} was answered 404 Unknown Host: no [[hosts]] entry has that name. \
+             Add it to aliases, or set default = true on the host that should serve any name (reported once)"
+        );
     }
 
     pub(crate) fn with_cleartext_redirect(
@@ -221,11 +262,16 @@ impl HostRouter {
     }
 
     fn find_hostname(&self, hostname: &str) -> Result<&LocationRouter, RouteError> {
+        self.find_named(hostname)
+            .or_else(|| self.hosts.get(self.default_host?))
+            .map(|host| host.locations.as_ref())
+            .ok_or(RouteError::UnknownHost)
+    }
+
+    fn find_named(&self, hostname: &str) -> Option<&VirtualHost> {
         self.hosts
             .iter()
             .find(|host| host.hostname.eq_ignore_ascii_case(hostname))
-            .map(|host| host.locations.as_ref())
-            .ok_or(RouteError::UnknownHost)
     }
 
     pub fn route(&self, headers: &HeaderMap, path: &str) -> Result<&Handler, RouteError> {
@@ -247,6 +293,18 @@ impl HostRouter {
             // host is refused exactly as it would be over HTTPS, and the
             // Location never names a host this server does not serve. A
             // location that denies the path still redirects: HTTPS denies it.
+            // The default host does not count here: it takes any name, and a
+            // redirect to a name the client made up is not worth sending.
+            let named = request_hostname(request.headers())
+                .is_ok_and(|hostname| self.find_named(hostname).is_some());
+            let routed = if !named && matches!(routed, Ok(_) | Err(RouteError::Denied)) {
+                Err(RouteError::UnknownHost)
+            } else {
+                routed
+            };
+            if matches!(routed, Err(RouteError::UnknownHost)) {
+                self.note_unknown_host(&request);
+            }
             return Ok(match routed {
                 Ok(_) | Err(RouteError::Denied) => redirect.respond(&request),
                 Err(error) => simple_response(error.status(), error.message()),
@@ -254,7 +312,12 @@ impl HostRouter {
         }
         let handler = match routed {
             Ok(handler) => handler,
-            Err(error) => return Ok(simple_response(error.status(), error.message())),
+            Err(error) => {
+                if error == RouteError::UnknownHost {
+                    self.note_unknown_host(&request);
+                }
+                return Ok(simple_response(error.status(), error.message()));
+            }
         };
         handler.serve(request, connection, body_read_timeout).await
     }

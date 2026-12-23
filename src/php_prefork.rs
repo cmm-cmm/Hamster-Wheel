@@ -51,6 +51,9 @@ use crate::{
     php_worker::{PREFORK_ENV, PhpWorkerConfig, spawn_stderr_drain, worker_command},
 };
 
+/// How long an ended parent's standard error is still waited for.
+const STDERR_WAIT: Duration = Duration::from_millis(200);
+
 /// The booted parent of one pool's workers.
 pub(crate) struct Zygote {
     config: PhpWorkerConfig,
@@ -69,10 +72,50 @@ struct Parent {
 }
 
 impl Parent {
+    /// Waits for the last of this process's standard error, but not for long:
+    /// the workers it forked share that pipe, so it stays open for as long as
+    /// one of them lives. What they write is still logged after this returns.
+    async fn stderr_drained(self) {
+        let _ = timeout(STDERR_WAIT, self.stderr_task).await;
+    }
+
     async fn discard(mut self) {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
-        let _ = self.stderr_task.await;
+        self.stderr_drained().await;
+    }
+
+    /// Asks this process to exit, and kills it if it does not within `budget`.
+    async fn stop(mut self, budget: Duration) -> Result<(), String> {
+        let graceful = timeout(budget, async {
+            write_frame(&mut self.stdin, &encode_shutdown()).await?;
+            let acknowledgment = read_frame(&mut self.stdout).await?;
+            decode_shutdown_ack(&acknowledgment)?;
+            self.stdin.shutdown().await?;
+            self.child.wait().await.map_err(ProtocolError::Io)
+        })
+        .await;
+        match graceful {
+            Ok(Ok(status)) if status.success() => {
+                self.stderr_drained().await;
+                Ok(())
+            }
+            Ok(Ok(status)) => {
+                self.stderr_drained().await;
+                Err(format!("prefork parent exited with status {status}"))
+            }
+            Ok(Err(error)) => {
+                self.discard().await;
+                Err(format!("prefork parent shutdown failed: {error}"))
+            }
+            Err(_) => {
+                self.discard().await;
+                Err(format!(
+                    "prefork parent did not stop within {} ms and was killed",
+                    budget.as_millis()
+                ))
+            }
+        }
     }
 }
 
@@ -290,38 +333,26 @@ impl Zygote {
     /// Asks the parent to exit, and kills it if it does not within `budget`.
     /// The workers are stopped on their own connections before this.
     pub(crate) async fn shutdown(&self, budget: Duration) -> Result<(), String> {
-        let Some(mut parent) = self.parent.lock().await.take() else {
-            return Ok(());
-        };
-        let graceful = timeout(budget, async {
-            write_frame(&mut parent.stdin, &encode_shutdown()).await?;
-            let acknowledgment = read_frame(&mut parent.stdout).await?;
-            decode_shutdown_ack(&acknowledgment)?;
-            parent.stdin.shutdown().await?;
-            parent.child.wait().await.map_err(ProtocolError::Io)
-        })
-        .await;
-        match graceful {
-            Ok(Ok(status)) if status.success() => {
-                let _ = parent.stderr_task.await;
-                Ok(())
-            }
-            Ok(Ok(status)) => {
-                let _ = parent.stderr_task.await;
-                Err(format!("prefork parent exited with status {status}"))
-            }
-            Ok(Err(error)) => {
-                parent.discard().await;
-                Err(format!("prefork parent shutdown failed: {error}"))
-            }
-            Err(_) => {
-                parent.discard().await;
-                Err(format!(
-                    "prefork parent did not stop within {} ms and was killed",
-                    budget.as_millis()
-                ))
-            }
+        match self.parent.lock().await.take() {
+            Some(parent) => parent.stop(budget).await,
+            None => Ok(()),
         }
+    }
+
+    /// Boots a second parent and, only if it reaches READY, replaces the first
+    /// one with it, so that later workers run the application as it is on disk
+    /// now. Workers already forked keep serving. On an error nothing changes.
+    pub(crate) async fn renew(&self, budget: Duration) -> Result<(), String> {
+        let mut slot = self.parent.lock().await;
+        let (parent, _) = self.spawn_parent(Instant::now() + budget).await?;
+        let previous = slot.replace(parent);
+        drop(slot);
+        if let Some(previous) = previous
+            && let Err(message) = previous.stop(budget).await
+        {
+            log_warn!("PHP worker pool {}: {message}", self.label);
+        }
+        Ok(())
     }
 }
 

@@ -20,6 +20,7 @@ pub mod fastcgi_profile;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 mod handler;
+mod host_limits;
 mod http2;
 mod http3;
 mod lingering_close;
@@ -28,6 +29,7 @@ pub mod oplog;
 #[cfg(target_os = "linux")]
 mod php_prefork;
 mod php_protocol;
+pub mod php_sizing;
 pub mod php_worker;
 #[cfg(feature = "profiling")]
 pub mod profiling;

@@ -25,6 +25,7 @@ listen = "0.0.0.0:8080"
 [[hosts]]
 name = "localhost"
 aliases = ["127.0.0.1"]
+default = true                # any other name or IP too
 
 # Built CSS and JavaScript, served without PHP
 [[hosts.locations]]
@@ -46,7 +47,8 @@ compress = ["zstd", "br", "gzip"]
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/laravel_worker.php"
-workers = 4
+workers = "auto"
+memory_limit = "256M"
 request_timeout = 30
 startup_timeout = 30
 max_requests = 10000
@@ -56,6 +58,8 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 ```
 
 On Windows, use `executable = "C:/php/8.5/php.exe"`, `script = "C:/hamster/php-worker/laravel_worker.php"` and your own application paths.
+
+**Your domain.** `default = true` makes this host answer whatever address the site is opened by. Once `name` and `aliases` hold your domains, remove it, so that nobody can make your application build links with a name of their choice.
 
 **Files in `public`.** Requests under `/` go to Laravel, which does not send files. Give each public folder or file its own `static` location, as for `/build` above. Note that `root` is `public`, not `public/build`.
 
@@ -85,7 +89,8 @@ handler = "php_worker"
 [hosts.locations.php]
 executable = "/usr/bin/php"
 script = "/usr/share/hamster-wheel/php-worker/symfony_worker.php"
-workers = 4
+workers = "auto"
+memory_limit = "256M"
 request_timeout = 30
 startup_timeout = 30
 
@@ -115,11 +120,19 @@ return [
 ];
 ```
 
-## How many workers {#workers}
+## How many workers, how much memory {#workers}
 
-One worker handles one request at a time. Start with one per processor core. If your application mostly waits for a database or another service, try more. Each worker holds its own copy of the application in memory, often 100 MB or more for Laravel.
+One worker handles one request at a time. **If you leave out `workers`, you get 1.** If you leave out `memory_limit`, PHP's own setting holds: what `php.ini` says, or 128 MB.
 
-When all are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`.
+`workers = "auto"` gives two workers per processor core, as far as three quarters of the memory allows. It follows the limits of a container. Then adjust:
+
+- **Pages mostly wait** for a database or another service: use a higher number.
+- **A page needs much memory**, for an export or images: raise `memory_limit`, and lower `workers` if both no longer fit.
+- **Keep workers × `memory_limit` below the memory you have.** It is a ceiling, not a reservation, but when memory runs out the system kills workers. The server warns when it starts.
+
+`HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the environment replace both settings. This is handy [in Docker](docs:docker#workers). The server log shows the values in use and where they came from.
+
+When all workers are busy, requests wait in a queue: `queue_capacity`, eight per worker by default. When the queue is full, visitors get `503`. [More on choosing values](gh:doc/PHP_SIZING.md).
 
 ## Useful settings {#settings}
 
@@ -127,10 +140,12 @@ These go in `[hosts.locations.php]`:
 
 | Setting | Default | Use it to |
 | --- | --- | --- |
+| `workers` | 1 | Handle more requests at once: a number, or `"auto"` |
+| `memory_limit` | PHP's own, often 128 MB | Set what one request may use, such as `"256M"` |
 | `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
 | `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
 | `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |
-| `max_worker_memory` | never | Replace a worker that uses more than this many bytes |
+| `max_worker_memory` | never | Replace a worker whose process is larger than this many bytes |
 | `max_request_body` | 1 MiB | Accept larger requests, up to 6 MiB |
 | `prefork` | off | Linux only: share memory between workers. Needs PHP's `pcntl` extension |
 
@@ -154,14 +169,18 @@ Then call `Symfony\Component\HttpFoundation\BinaryFileResponse::trustXSendfileTy
 
 ## After you deploy new code {#deploy}
 
-Workers keep the code they loaded, so restart the server after each deployment:
+Workers keep the code they loaded, so replace them after each deployment. On Linux:
 
 ```sh
 php artisan optimize
-sudo systemctl restart hamster-wheel
+sudo systemctl kill --signal=SIGUSR2 --kill-whom=main hamster-wheel
 ```
 
-A configuration reload does not restart workers. On a single server a restart means a short pause while workers start.
+In Docker, with the code mounted from the host, it is `docker kill -s USR2 hamster-wheel`. On Windows, with [`[server.control]`](docs:windows#control) set, it is `.\hamster-wheel.exe --config hamster.toml --control reload-workers`.
+
+One worker starts with the new code first. When it is ready, the others are replaced one at a time, and no request is dropped. If the new code does not start, the old workers stay and the server log says why. For a moment old and new code run side by side, so database migrations must suit both.
+
+A configuration reload does **not** load new PHP code.
 
 ## See PHP errors {#errors}
 

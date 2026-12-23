@@ -49,7 +49,7 @@
    "description": "Cài gói trên Debian hoặc Ubuntu, dùng bản nén trên các bản Linux khác, và chạy Hamster Wheel như một service systemd.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/linux/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-22",
+   "dateModified": "2026-12-23",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -152,7 +152,7 @@ sudo cp systemd/hamster-wheel.service /etc/systemd/system/
 sudo systemctl daemon-reload</pre></div>
 <p>Sửa <code>/etc/hamster-wheel/hamster.toml</code> trước khi khởi động service: đặt <code>root</code> là <code>/usr/share/hamster-wheel/public</code> hoặc website của bạn.</p>
 <h2 id="commands">Các lệnh hằng ngày<a class="anchor" href="#commands" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Để</th><th scope="col">Chạy</th></tr></thead><tbody><tr><td>Khởi động, dừng, khởi động lại</td><td><code>sudo systemctl start hamster-wheel</code> (hoặc <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Áp dụng cấu hình đã sửa</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Nạp chứng chỉ đã gia hạn</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>Xem thông báo</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Để</th><th scope="col">Chạy</th></tr></thead><tbody><tr><td>Khởi động, dừng, khởi động lại</td><td><code>sudo systemctl start hamster-wheel</code> (hoặc <code>stop</code>, <code>restart</code>)</td></tr><tr><td>Áp dụng cấu hình đã sửa</td><td><code>sudo systemctl reload hamster-wheel</code></td></tr><tr><td>Nạp code PHP mới</td><td><code>sudo systemctl kill -s USR2 --kill-whom=main hamster-wheel</code></td></tr><tr><td>Nạp chứng chỉ đã gia hạn</td><td><code>sudo systemctl kill -s HUP --kill-whom=main hamster-wheel</code></td></tr><tr><td>Xem thông báo</td><td><code>journalctl -u hamster-wheel -f</code></td></tr></tbody></table></div>
 <p>Reload không làm ngắt kết nối. Nếu cấu hình mới có lỗi, cấu hình cũ vẫn được dùng. Trang <a href="/vi/docs/operations/#reload">vận hành</a> liệt kê những thay đổi cần khởi động lại.</p>
 <h2 id="permissions">Cho service quyền truy cập website<a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Service chạy bằng user <code>hamster-wheel</code> và gần như chỉ được đọc hệ thống. Nhờ vậy, thiệt hại được hạn chế nếu ứng dụng bị xâm nhập. Điều này ảnh hưởng tới bạn ở ba điểm.</p>

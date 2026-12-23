@@ -41,6 +41,8 @@ pub enum Command {
     ReloadCertificates,
     /// Re-read the configuration file and publish it, or refuse it.
     Reload,
+    /// Replace the PHP workers with ones running the code on disk now.
+    ReloadWorkers,
 }
 
 impl Command {
@@ -51,6 +53,7 @@ impl Command {
             "stop" => Some(Self::Stop),
             "reload-certificates" => Some(Self::ReloadCertificates),
             "reload" => Some(Self::Reload),
+            "reload-workers" => Some(Self::ReloadWorkers),
             _ => None,
         }
     }
@@ -62,15 +65,17 @@ impl Command {
             Self::Stop => "stop",
             Self::ReloadCertificates => "reload-certificates",
             Self::Reload => "reload",
+            Self::ReloadWorkers => "reload-workers",
         }
     }
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ping,
         Self::Status,
         Self::Stop,
         Self::ReloadCertificates,
         Self::Reload,
+        Self::ReloadWorkers,
     ];
 }
 
@@ -212,6 +217,47 @@ mod protocol {
             },
             Command::ReloadCertificates => reload_certificates(&config).await,
             Command::Reload => reload(generations).await,
+            Command::ReloadWorkers => reload_workers(&config).await,
+        }
+    }
+
+    /// How long `reload-workers` waits for its result before it answers that
+    /// the reload is still running: well within [`EXCHANGE_TIMEOUT`], which an
+    /// application's boot can exceed.
+    const RELOAD_WORKERS_WAIT: Duration = Duration::from_secs(4);
+
+    /// Reloads the PHP workers in a task of its own, which goes on whether or
+    /// not the client waits. Its outcome is in the log either way.
+    async fn reload_workers(config: &Arc<RuntimeConfig>) -> Response {
+        if config.php_workers().is_empty() {
+            return Response::error("no_php_workers", "no location has PHP workers to reload");
+        }
+        let config = Arc::clone(config);
+        let reload = tokio::spawn(async move { config.reload_workers().await });
+        match tokio::time::timeout(RELOAD_WORKERS_WAIT, reload).await {
+            Err(_) => Response::ok("state=running\nresult=see the server log".to_owned()),
+            Ok(Err(error)) => Response::error("reload_failed", &error.to_string()),
+            Ok(Ok(results)) => {
+                let mut details = String::from("state=finished\n");
+                for (pool, result) in results {
+                    match result {
+                        Ok(count) => {
+                            let _ = writeln!(
+                                details,
+                                "php_pool={} replaced={count}",
+                                single_line(pool.label())
+                            );
+                        }
+                        Err(error) => {
+                            return Response::error(
+                                "reload_failed",
+                                &format!("{}: {error}", pool.label()),
+                            );
+                        }
+                    }
+                }
+                Response::ok(details)
+            }
         }
     }
 
@@ -227,6 +273,11 @@ mod protocol {
                     "Configuration reload published generation {} (was {serving})",
                     published.generation()
                 );
+                if !published.php_workers().is_empty() {
+                    log_info!(
+                        "PHP workers were kept, with the application code they started with; --control reload-workers replaces them"
+                    );
+                }
                 lifecycle!(
                     crate::access_log::event::RELOAD_PUBLISHED,
                     "generation" = published.generation(),
