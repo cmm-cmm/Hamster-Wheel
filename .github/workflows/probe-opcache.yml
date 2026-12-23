@@ -1,0 +1,24 @@
+name: Probe OPcache sharing on Windows
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install PHP 8.5 NTS
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5 | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          php/8.5/php.exe -v
+          php/8.5/php.exe --ini
+      - run: python probe/run.py php/8.5/php.exe
