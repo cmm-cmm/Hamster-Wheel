@@ -40,7 +40,8 @@ normal Windows file permissions; do not place secrets in the repository.
 
 Compiles the file as a start would and prints what it would serve, without
 binding a listener, spawning a worker or creating a log file, so it is safe
-while the current server is running. Exit 0 means the file compiles; exit 1
+while the current server is running. It runs `php.exe` for a moment to report
+OPcache and JIT (`php_opcache=`, `doc/PHP_SIZING.md`). Exit 0 means the file compiles; exit 1
 reports the first error on stderr. Run it before every controlled restart: a
 configuration that fails to compile fails startup, and a server stopped by
 `--control stop` with a broken replacement file on disk will not come back.

@@ -32,6 +32,7 @@ use crate::{
     body_budget::{BodyBudget, BodyReservation},
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
+    php_opcache::PoolOpcache,
     php_protocol::{
         MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, StreamFrame,
         WorkerHttpVersion, WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready,
@@ -182,6 +183,8 @@ pub struct PhpWorkerConfig {
     /// PHP's `memory_limit`, passed as `-d memory_limit=`. `None` leaves it to
     /// the PHP binary's own settings.
     pub memory_limit: Option<Arc<str>>,
+    /// OPcache and JIT in the workers (`php.opcache`).
+    pub opcache: PoolOpcache,
 }
 
 /// Default `php.max_response_size`: 512 MiB. A response larger than one
@@ -199,6 +202,7 @@ impl Default for PhpWorkerConfig {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: PoolOpcache::default(),
         }
     }
 }
@@ -234,6 +238,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("max_request_body", &self.max_request_body)
             .field("prefork", &self.prefork)
             .field("memory_limit", &self.memory_limit)
+            .field("opcache", &self.opcache)
             .finish()
     }
 }
@@ -1946,18 +1951,25 @@ impl PhpWorker {
     }
 }
 
+/// PHP with a pool's settings and environment, and no script yet.
+fn php_command(config: &PhpWorkerConfig) -> Command {
+    let mut command = Command::new(&config.executable);
+    // Before the script, so PHP takes them and the script never sees them.
+    if let Some(limit) = &config.memory_limit {
+        command.arg("-d").arg(format!("memory_limit={limit}"));
+    }
+    command.args(config.opcache.arguments());
+    command.envs(&config.env);
+    command
+}
+
 /// The command that starts a worker: its script, environment, pipes and
 /// process settings. A prefork parent is the same command with
 /// [`PREFORK_ENV`] added.
 pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
-    let mut command = Command::new(&config.executable);
-    if let Some(limit) = &config.memory_limit {
-        // Before the script, so PHP takes it and the script never sees it.
-        command.arg("-d").arg(format!("memory_limit={limit}"));
-    }
+    let mut command = php_command(config);
     command
         .arg(&config.script)
-        .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
@@ -2426,6 +2438,26 @@ impl PhpWorkerPool {
         &self.shared.config.worker.executable
     }
 
+    /// Whether the workers keep PHP's OPcache in one place: forked from one
+    /// parent, or on Windows, where all of a user's PHP processes share it.
+    pub fn shares_opcache(&self) -> bool {
+        self.prefork() || cfg!(windows)
+    }
+
+    /// Before PHP is started for this pool; see [`PoolOpcache::check_jit`].
+    pub(crate) async fn check_jit(&self) {
+        let worker = &self.shared.config.worker;
+        worker
+            .opcache
+            .check_jit(&worker.executable, self.shares_opcache())
+            .await;
+    }
+
+    /// PHP as this pool starts it, for asking it about its own settings.
+    pub(crate) fn php_command(&self) -> Command {
+        php_command(&self.shared.config.worker)
+    }
+
     pub fn queue_capacity(&self) -> usize {
         self.shared.config.queue_capacity
     }
@@ -2511,6 +2543,7 @@ impl PhpWorkerPool {
             *lifecycle = PoolLifecycle::Starting;
         }
         out_of_memory::watch();
+        self.check_jit().await;
 
         #[cfg(target_os = "linux")]
         if let Some(zygote) = &self.shared.zygote
@@ -2752,6 +2785,7 @@ impl PhpWorkerPool {
     }
 
     async fn boot_new_code(&self) -> Result<(), String> {
+        self.check_jit().await;
         let config = &self.shared.config;
         #[cfg(target_os = "linux")]
         if let Some(zygote) = &self.shared.zygote {
@@ -5231,6 +5265,7 @@ mod tests {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: PoolOpcache::default(),
         };
 
         let rendered = format!("{config:?}");

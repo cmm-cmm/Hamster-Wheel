@@ -274,6 +274,20 @@ fn php_runtime_with_env_options(
         .expect("PHP runtime config with env should compile")
 }
 
+/// Nothing on standard error but the one warning that depends on this PHP's
+/// own settings.
+#[cfg(windows)]
+fn assert_no_unexpected(diagnostics: &[String]) {
+    let unexpected: Vec<_> = diagnostics
+        .iter()
+        .filter(|line| !line.contains("runs without OPcache"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+}
+
 fn marker_path(name: &str) -> PathBuf {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3321,10 +3335,7 @@ async fn ctrl_c_stops_server_and_reaps_pool() {
     };
     assert!(status.success());
     let diagnostics = stderr_task.await.unwrap();
-    assert!(
-        diagnostics.is_empty(),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
+    assert_no_unexpected(&diagnostics);
     let _ = tokio::fs::remove_file(config_path).await;
 }
 
@@ -3627,10 +3638,7 @@ async fn a_closed_stdout_does_not_turn_ctrl_c_into_a_panic() {
         status.success(),
         "exit {status:?}, diagnostics: {diagnostics:?}"
     );
-    assert!(
-        diagnostics.is_empty(),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
+    assert_no_unexpected(&diagnostics);
     for worker in &server.workers {
         assert_eq!(
             worker.exit_code(),
@@ -3730,10 +3738,7 @@ async fn ctrl_c_drains_an_in_flight_php_request() {
         0,
         "the worker must stop through SHUTDOWN, not the console event"
     );
-    assert!(
-        diagnostics.is_empty(),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
+    assert_no_unexpected(&diagnostics);
 }
 
 /// Ctrl+Break in the server's console reloads TLS certificates and nothing
@@ -3789,10 +3794,7 @@ async fn ctrl_break_reload_leaves_php_workers_serving() {
             worker.pid
         );
     }
-    assert!(
-        diagnostics.is_empty(),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
+    assert_no_unexpected(&diagnostics);
 }
 
 /// A pool whose bootstrap outlasts the default five-second READY budget, as a
@@ -5840,18 +5842,22 @@ struct ReleasePool {
 
 impl ReleasePool {
     async fn start(name: &str, workers: usize, options: &str) -> Self {
+        Self::start_with_env(name, workers, options, &[]).await
+    }
+
+    async fn start_with_env(
+        name: &str,
+        workers: usize,
+        options: &str,
+        env: &[(&str, &str)],
+    ) -> Self {
         let release = marker_path(name).with_extension("php");
         std::fs::write(&release, "<?php return 'v1';").unwrap();
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/php-worker/release_worker.php");
         let path = release.to_str().unwrap().replace('\\', "\\\\");
-        let runtime = php_runtime_with_env_options(
-            workers,
-            &script,
-            &[("HAMSTER_TEST_RELEASE", path.as_str())],
-            false,
-            options,
-        );
+        let env = [&[("HAMSTER_TEST_RELEASE", path.as_str())], env].concat();
+        let runtime = php_runtime_with_env_options(workers, &script, &env, false, options);
         Self {
             server: TestServer::start_runtime(Arc::new(runtime)).await,
             release,
@@ -5867,6 +5873,11 @@ impl ReleasePool {
         get_release(self.server.address).await
     }
 
+    /// How OPcache runs in a worker, as the worker says.
+    async fn opcache(&self) -> String {
+        get_release_path(self.server.address, "/opcache").await.1
+    }
+
     async fn stop(self) {
         self.server.stop().await;
         let _ = std::fs::remove_file(&self.release);
@@ -5874,8 +5885,12 @@ impl ReleasePool {
 }
 
 async fn get_release(address: SocketAddr) -> (String, String) {
+    get_release_path(address, "/").await
+}
+
+async fn get_release_path(address: SocketAddr, path: &str) -> (String, String) {
     let mut stream = TcpStream::connect(address).await.unwrap();
-    stream.write_all(&close_request("/")).await.unwrap();
+    stream.write_all(&close_request(path)).await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
     let answer = String::from_utf8_lossy(&answer).into_owned();
@@ -5962,6 +5977,47 @@ async fn a_worker_reload_serves_new_code_and_loses_no_request() {
 
 /// With one worker nothing else can serve while it is replaced, so requests
 /// wait in the queue.
+/// With OPcache on, a new worker must not be handed the old worker's compiled
+/// code. On Windows the two share one cache, and PHP looks at a file again
+/// only `opcache.revalidate_freq` (2 s) after it last did.
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
+async fn a_worker_reload_serves_new_code_with_opcache_on() {
+    let settings = marker_path("opcache-ini");
+    std::fs::create_dir(&settings).unwrap();
+    std::fs::write(settings.join("hamster.ini"), "opcache.enable_cli=1\n").unwrap();
+    let scanned = format!(
+        "{}{}",
+        default_scan_directory(),
+        settings.to_str().unwrap().replace('\\', "\\\\")
+    );
+
+    let pool =
+        ReleasePool::start_with_env("opcache", 2, "", &[("PHP_INI_SCAN_DIR", &scanned)]).await;
+    // Dated back: OPcache keeps no file younger than two seconds.
+    let dated = |code: &str, minutes: u64| {
+        pool.deploy(code);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&pool.release)
+            .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(minutes * 60))
+            .unwrap();
+    };
+    dated("<?php return 'v1';", 60);
+    assert_eq!(pool.server.runtime.reload_workers().await[0].1, Ok(2));
+    assert!(pool.get().await.1.starts_with("v1 "));
+    dated("<?php return 'v2';", 30);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(pool.server.runtime.reload_workers().await[0].1, Ok(2));
+    for _ in 0..4 {
+        let (_, body) = pool.get().await;
+        assert!(body.starts_with("v2 "), "old code after the reload: {body}");
+    }
+    pool.stop().await;
+    std::fs::remove_dir_all(&settings).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires repository php/8.5/php.exe"]
 async fn a_reload_of_the_only_worker_loses_no_request() {
@@ -6016,6 +6072,118 @@ async fn memory_limit_reaches_every_worker() {
         assert!(body.ends_with(" 192M"), "{body}");
     }
     pool.stop().await;
+}
+
+/// `php.opcache` in the workers themselves, over a `php.ini` that says the
+/// opposite.
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe with OPcache"]
+async fn opcache_reaches_every_worker_and_wins_over_php_ini() {
+    let settings = marker_path("opcache-setting");
+    std::fs::create_dir(&settings).unwrap();
+    let ini = settings.join("hamster.ini");
+    let scanned = format!(
+        "{}{}",
+        default_scan_directory(),
+        settings.to_str().unwrap().replace('\\', "\\\\")
+    );
+    for (php_ini, options, expected) in [
+        ("opcache.enable_cli=0\n", "", "off"),
+        ("opcache.enable_cli=1\nopcache.jit=disable\n", "", "on"),
+        (
+            "opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=16M\n",
+            "opcache = \"off\"",
+            "off",
+        ),
+        (
+            "opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=16M\n",
+            "opcache = \"on\"",
+            "on",
+        ),
+        (
+            "opcache.enable=0\nopcache.enable_cli=0\n",
+            "opcache = \"on\"",
+            "on",
+        ),
+    ] {
+        std::fs::write(&ini, php_ini).unwrap();
+        let options = format!("{options}\nmax_requests = 1");
+        let env = [("PHP_INI_SCAN_DIR", scanned.as_str())];
+        let pool = ReleasePool::start_with_env("opcache-setting", 1, &options, &env).await;
+        // The second answer is a replacement's.
+        for _ in 0..2 {
+            assert_eq!(pool.opcache().await, expected, "{php_ini} {options}");
+        }
+        pool.stop().await;
+    }
+    std::fs::remove_dir_all(&settings).unwrap();
+}
+
+/// `opcache = "jit"` runs the tracing JIT, except where workers share a cache
+/// on a PHP without the fix for CVE-2026-150691.
+async fn the_jit_runs_unless_it_is_unsafe(options: &str, shared: bool) {
+    let version: u32 = php_says("echo PHP_VERSION_ID;").parse().unwrap();
+    let fixed = match version / 100 {
+        802 => 80_237,
+        803 => 80_338,
+        804 => 80_429,
+        805 => 80_514,
+        806 => 80_601,
+        _ => 0,
+    };
+    let expected = if shared && version < fixed {
+        "on"
+    } else {
+        "jit tracing"
+    };
+    // Without the distribution's own files: Xdebug in one of them, as on
+    // GitHub's runners, keeps the JIT off.
+    let settings = marker_path("opcache-jit-ini");
+    std::fs::create_dir(&settings).unwrap();
+    if version < 80_500 {
+        std::fs::write(settings.join("opcache.ini"), "zend_extension=opcache\n").unwrap();
+    }
+    let scanned = settings.to_str().unwrap().replace('\\', "\\\\");
+    let pool = ReleasePool::start_with_env(
+        "opcache-jit",
+        1,
+        &format!("opcache = \"jit\"\n{options}"),
+        &[("PHP_INI_SCAN_DIR", &scanned)],
+    )
+    .await;
+    assert_eq!(pool.opcache().await, expected, "PHP {version}");
+    assert_eq!(pool.server.runtime.reload_workers().await[0].1, Ok(1));
+    assert_eq!(pool.opcache().await, expected, "PHP {version}, reloaded");
+    pool.stop().await;
+    std::fs::remove_dir_all(&settings).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe with OPcache"]
+async fn opcache_jit_runs_in_spawned_workers() {
+    the_jit_runs_unless_it_is_unsafe("", cfg!(windows)).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php with OPcache and pcntl"]
+async fn opcache_jit_runs_in_forked_workers_where_php_has_the_fix() {
+    the_jit_runs_unless_it_is_unsafe("prefork = true", true).await;
+}
+
+fn php_says(code: &str) -> String {
+    let php = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PHP_RELATIVE_PATH);
+    let output = std::process::Command::new(php)
+        .args(["-r", code])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The start of a `PHP_INI_SCAN_DIR` that adds to the distribution's own
+/// files, which load OPcache before PHP 8.5.
+fn default_scan_directory() -> String {
+    php_says("echo PHP_CONFIG_FILE_SCAN_DIR, PATH_SEPARATOR;").replace('\\', "\\\\")
 }
 
 /// Running out of `memory_limit` is the most common way a request kills its

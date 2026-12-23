@@ -411,6 +411,8 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "memory_limit = \"256MB\"",
         "memory_limit = \"8M\"",
         "memory_limit = \"\"",
+        "opcache = \"true\"",
+        "opcache = \"function\"",
         "queue_capacity = 0",
         "queue_capacity = 129",
         "max_requests = 0",

@@ -85,6 +85,7 @@ jobs:
           cargo test --locked --test unix_signals -- --ignored
           cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
           cargo test --locked --test php_cgi -- --ignored --skip dokuwiki --skip flatpress
+          cargo test --locked --test php_opcache -- --ignored
 
   windows-php:
     # The PHP worker suite against the official PHP 8.5 NTS build on Windows,
@@ -116,6 +117,9 @@ jobs:
 
       - name: Run ignored PHP worker suite
         run: cargo test --locked --test php_worker -- --ignored --skip laravel --skip pms --test-threads=4
+
+      - name: Run ignored OPcache report suite
+        run: cargo test --locked --test php_opcache -- --ignored
 
   laravel:
     # The Laravel and PMS suites against a freshly built Laravel 12 + Octane
