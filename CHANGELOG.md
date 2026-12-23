@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **hyper 1.13.1, Tokio 1.54.2, bytes 1.12.2**: hyper's fixes since 1.11.1 include a hang when an HTTP/2 connection shuts down while requests arrive, HTTP/1 requests in flight at shutdown, and HTTP/2 headers named in `Connection`. No configuration change; speed within noise (static, PHP worker and 1 MiB stream cells).
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
 
 ## [1.1.0] - 2026-12-23
