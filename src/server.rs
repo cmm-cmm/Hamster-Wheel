@@ -1083,6 +1083,8 @@ impl RequestService {
             .request_id
             .as_ref()
             .map(|settings| settings.assign(request.headers_mut()));
+        // After the identifier is set, so another spelling of it goes too.
+        crate::header_names::drop_other_spellings(request.headers_mut());
         let echo = self
             .request_id
             .as_ref()
