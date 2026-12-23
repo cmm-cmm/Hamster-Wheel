@@ -5726,3 +5726,62 @@ named pipes"), in place of Tokio's blocking adapter over anonymous pipes.
 - INFERENCE: on Windows most of Hamster's CPU per PHP request was the
   blocking adapter's thread hand-offs, not the protocol; the worker path now
   costs about what the static path does.
+
+## Next steps after 1.1.0 (Linux, 2026-12-23)
+
+Prototypes and settings measured for `doc/research/NEXT_STEPS_20261223.md`.
+Raw rows: `benchmarks/results/next_steps_20261223.jsonl`, one `set` per table.
+
+- Host: 4-vCPU Xeon VM, load client (oha 1.17.0) on the same host. Hamster is a
+  release build of `dev` (c4f5872). A new server for every run, arms alternated,
+  medians of 2-7 runs. Laravel 12 with Octane, four workers, 16 connections
+  unless stated.
+- Runs of one arm usually spread 0-10%; one function-JIT arm 40%, static at 32
+  connections about 20%, the FrankenPHP cells up to 19%.
+
+**OPcache and JIT for CLI workers** (PHP 8.5.14, `opcache_jit_8.5.14_*`). RPS
+relative to OPcache off; PSS is the whole process tree.
+
+| Setting | /login | welcome | /hello | PSS /login | PSS /login, prefork |
+|---|---:|---:|---:|---:|---:|
+| OPcache off | 3,123 | 2,251 | 53,279 | 146 MiB | 81 MiB |
+| OPcache | 1.03x | 1.18x | 1.01x | 176 MiB | 85 MiB |
+| tracing JIT | 1.14x | 1.31x | 1.11x | 228 MiB | 100 MiB |
+| function JIT | 0.89x | 1.05x | 1.09x | 260 MiB | 108 MiB |
+
+- FACT: prefork did not change the speed by more than the noise; function JIT
+  adds about 3 s to boot.
+
+**Laravel against FrankenPHP 1.14.1** (`frankenphp_*`; Hamster RPS over
+FrankenPHP RPS, `benchmarks/frankenphp_linux.py`). Hamster runs PHP 8.5.14, or a
+self-built 8.5.13 in the last column; FrankenPHP its own 8.5.13 ZTS.
+
+| Cell | no JIT | JIT in both | JIT in both, PGO-built PHP in Hamster |
+|---|---:|---:|---:|
+| /login W4 C1 | 1.19x | 1.28x | 1.32x |
+| /login W4 C16 | 1.29x | 1.30x | 1.41x |
+| welcome W4 C1 | 1.35x | 1.22x | 1.38x |
+| welcome W4 C16 | 1.32x | 1.30x | 1.47x |
+
+**PGO-built PHP** (`php_pgo_8.5.13`, same compiler and flags): /login 1.07x,
+welcome 1.06x; with tracing JIT 1.24x against 1.14x and 1.21x against 1.12x.
+
+**PGO-built Hamster** (`server_pgo`): server CPU per request 0.88x on /hello,
+static 22 B C32 and /login; RPS 1.09x, 0.99x and 1.05x; 1 MiB stream 1.00x. The
+training load used the same pages, so this is the best case.
+
+**Pages that wait** (`waiting_pages`: a Laravel route that sleeps 20 ms, 64
+connections):
+
+| Workers | RPS | PSS |
+|---|---:|---:|
+| 4 | 183 | 221 MiB |
+| 8 | 362 | 416 MiB |
+| 32 | 1,120 | 1,580 MiB |
+| 8, prefork | 374 | 109 MiB |
+| 32, prefork | 1,497 | 198 MiB |
+| 64, prefork | 2,817 | 317 MiB |
+
+**Shared response cache, prototype** (`response_cache_prototype`): a Laravel
+page with `Cache-Control: public, max-age=60` goes from 3,657 to 81,938 RPS,
+CPU per request from 968 to 24 µs, p99 from 7.8 to 0.39 ms. Not in the product.
