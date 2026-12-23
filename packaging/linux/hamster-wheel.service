@@ -43,6 +43,11 @@ KillSignal=SIGTERM
 TimeoutStopSec=90
 Restart=on-failure
 RestartSec=1
+# systemd keeps a copy of the listening sockets while the service restarts, so
+# clients that connect in between wait for the new process instead of being
+# refused. Remove the line to have them refused, for example behind a load
+# balancer that should try another server at once.
+FileDescriptorStoreMax=8
 
 # Ports below 1024 without running as root.
 AmbientCapabilities=CAP_NET_BIND_SERVICE

@@ -24,6 +24,7 @@ mod host_limits;
 mod http2;
 mod http3;
 mod lingering_close;
+mod listen_fds;
 pub mod metrics;
 pub mod oplog;
 pub mod php_opcache;

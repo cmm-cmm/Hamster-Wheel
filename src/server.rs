@@ -96,6 +96,9 @@ impl From<PhpPoolsError> for ServerError {
 }
 
 pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
+    // Before anything that can start a child process: an inherited descriptor
+    // is inheritable until it is taken.
+    let mut inherited = crate::listen_fds::Inherited::take();
     // Generation 1 is what starts; a reload publishes into this holder, and
     // every later reader takes the generation that is current for it.
     let generations = Generations::new(Arc::clone(&config));
@@ -238,8 +241,14 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     // Every listener is bound before any is served, so a failure to bind the
     // second one never leaves the first serving on its own.
     let mut listeners = Vec::with_capacity(2);
+    let addresses: Vec<_> = config
+        .listen_address()
+        .into_iter()
+        .chain(config.tls().map(|tls| tls.address()))
+        .collect();
+    inherited.release_all_but(&addresses);
     if let Some(address) = config.listen_address() {
-        match TcpListener::bind(address).await {
+        match inherited.bind(address).await {
             Ok(socket) => listeners.push(Listener::cleartext(socket)),
             Err(error) => {
                 let error = listen_error("server.listen", address, error);
@@ -248,7 +257,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     }
     if let Some(tls) = config.tls() {
-        match TcpListener::bind(tls.address()).await {
+        match inherited.bind(tls.address()).await {
             Ok(socket) => listeners.push(Listener::tls(socket, Arc::clone(tls))),
             Err(error) => {
                 let error = listen_error("server.tls.listen", tls.address(), error);
@@ -265,6 +274,11 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                 return Err(stop_workers_after(&config, error).await);
             }
         }
+    }
+    // From here on a restart, or a crash, leaves the sockets open in systemd's
+    // hands when the unit has a descriptor store (doc/LINUX_PACKAGING.md).
+    for listener in &listeners {
+        crate::listen_fds::keep(&listener.socket);
     }
     let console_shutdown = match shutdown_signal() {
         Ok(shutdown) => shutdown,
