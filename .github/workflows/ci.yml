@@ -53,6 +53,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 website/build.py --check
 
+      - name: Check the release rules
+        if: runner.os == 'Linux'
+        run: packaging/test-release.sh
+
   linux-php:
     name: PHP Worker & Signal Tests (ubuntu-latest)
     runs-on: ubuntu-latest

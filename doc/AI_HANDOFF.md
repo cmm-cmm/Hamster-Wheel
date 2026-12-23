@@ -16,8 +16,10 @@
 - FACT: 1.0.1, a documentation release, was tagged on 2026-12-22 from `main` at `f68068d`
   (#93). Linux and Windows CI passed; `cargo test --locked` on Windows: 490 passed, 0 failed.
   The ignored suites were not run: no server code changed since 1.0.0.
-- Release order: publish the tag first, then set `RELEASE` in `website/build.py`, so that
-  no download link on the site points at files that do not exist yet.
+- Releases (since 1.1.0): merging a version without a tag into `main` publishes it; the
+  workflow makes the tag. Set `RELEASE` in `website/build.py` only afterwards, so that no
+  download link on the site points at files that do not exist yet. Steps and rules:
+  `doc/PACKAGING_UPGRADE_ROLLBACK.md`, "Releasing".
 - A push to `main` deploys the site publicly.
 
 ## Previous: 1.0 review (2026-12-21)
