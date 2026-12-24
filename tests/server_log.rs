@@ -337,10 +337,12 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     .unwrap();
     let (child, address) = start(&path, &log).await;
 
-    // A client's own value is replaced by default.
+    // A client's own value is replaced by default, and naming the header in
+    // `Connection` must not strip Hamster's assigned identifier before it
+    // reaches the upstream.
     let answer = request(
         &address,
-        "GET /app/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: forged\r\nConnection: close\r\n\r\n",
+        "GET /app/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: forged\r\nConnection: close, X-Request-Id\r\n\r\n",
     )
     .await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");

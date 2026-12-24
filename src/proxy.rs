@@ -1445,9 +1445,14 @@ fn rewrite_request(
     }
     let declared_zero_length = parts.headers.contains_key(header::CONTENT_LENGTH);
     let wants_trailers = te_accepts_trailers(&parts.headers);
+    let assigned_request_id = parts.extensions.remove::<crate::request_id::Assigned>();
 
     let headers = &mut parts.headers;
     remove_hop_by_hop(headers);
+    // Defense in depth for CVE-2016-5385 (httpoxy): never forward a `Proxy`
+    // request header to an upstream backend even when called outside
+    // `RequestService`.
+    headers.remove(&crate::header_names::PROXY);
     // Hyper decoded the downstream framing and re-encodes it from the body.
     headers.remove(header::CONTENT_LENGTH);
     // Hamster answers the expectation on its own hop when the body is first
@@ -1461,6 +1466,12 @@ fn rewrite_request(
     headers.remove(&X_FORWARDED_PROTO);
     headers.remove(&X_FORWARDED_PORT);
     headers.remove(&X_REAL_IP);
+
+    // Restore Hamster's own assigned request identifier if a client tried to
+    // strip it via `Connection: <request_id.header>`.
+    if let Some(assigned) = assigned_request_id {
+        headers.insert(assigned.header, assigned.value);
+    }
 
     let host = if config.preserve_host {
         effective_authority.clone()

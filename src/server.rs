@@ -1092,10 +1092,16 @@ impl RequestService {
     + Send
     + use<> {
         // Made before routing, so every backend sees it as a header.
-        let assigned = self
-            .request_id
-            .as_ref()
-            .map(|settings| settings.assign(request.headers_mut()));
+        let assigned = self.request_id.as_ref().map(|settings| {
+            let value = settings.assign(request.headers_mut());
+            request
+                .extensions_mut()
+                .insert(crate::request_id::Assigned {
+                    header: settings.header().clone(),
+                    value: value.clone(),
+                });
+            value
+        });
         // After the identifier is set, so another spelling of it goes too.
         crate::header_names::drop_other_spellings(request.headers_mut());
         let echo = self

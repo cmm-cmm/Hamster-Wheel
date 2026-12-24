@@ -1799,6 +1799,18 @@ fn rejects_unusable_server_log_and_request_id_values() {
             "[server.request_id]\nheader = \"Content-Length\"",
             "a header the server itself manages",
         ),
+        (
+            "[server.request_id]\nheader = \"X-Forwarded-For\"",
+            "a header the server itself manages",
+        ),
+        (
+            "[server.request_id]\nheader = \"Proxy\"",
+            "a header the server itself manages",
+        ),
+        (
+            "[server.request_id]\nheader = \"X_Request_Id\"",
+            "may only use ASCII letters, digits and '-'",
+        ),
         ("[server.request_id]\necho = true", "unknown field `echo`"),
     ] {
         let error = match config::compile_str(&with_server_section(section), Path::new(".")) {
