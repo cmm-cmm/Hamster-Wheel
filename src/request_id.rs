@@ -53,6 +53,15 @@ pub const RESERVED: &[&str] = &[
 /// Longest client-sent identifier kept with `trust_incoming`.
 pub const MAX_INCOMING_LEN: usize = 128;
 
+/// The identifier Hamster assigned to a request before routing, carried on
+/// `request.extensions()` so hop-by-hop stripping in the reverse proxy cannot
+/// let a client nominate it for removal via `Connection: <header>`.
+#[derive(Clone, Debug)]
+pub(crate) struct Assigned {
+    pub header: HeaderName,
+    pub value: HeaderValue,
+}
+
 /// `[server.request_id]`, validated.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {

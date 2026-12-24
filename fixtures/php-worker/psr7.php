@@ -53,6 +53,9 @@ function hamster_psr15_request(
     $seen = [];
     foreach ($decoded['headers'] as [$name, $value]) {
         $key = strtolower($name);
+        if ($key === 'proxy') {
+            continue;
+        }
         $request = isset($seen[$key]) ? $request->withAddedHeader($name, $value) : $request->withHeader($name, $value);
         $seen[$key] = true;
     }

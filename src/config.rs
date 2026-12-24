@@ -3352,7 +3352,14 @@ fn validate_request_id(raw: RawRequestId) -> Result<crate::request_id::Settings,
             "server.request_id.header {name:?} is not a valid header name"
         ))
     })?;
-    if crate::request_id::RESERVED.contains(&header.as_str()) {
+    if crate::header_names::has_unusual_punctuation(&header) {
+        return Err(ConfigError::Validation(format!(
+            "server.request_id.header {name:?} may only use ASCII letters, digits and '-'"
+        )));
+    }
+    if crate::request_id::RESERVED.contains(&header.as_str())
+        || crate::header_names::is_decided_here(&header)
+    {
         return Err(ConfigError::Validation(format!(
             "server.request_id.header {name:?} is a header the server itself manages"
         )));

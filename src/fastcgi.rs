@@ -1955,9 +1955,15 @@ pub(crate) fn parse_head(head: &Bytes) -> Result<HandlerResponse, String> {
             .ok_or_else(|| format!("header line without a colon: {line:?}"))?;
         let value = value.trim();
         if name.eq_ignore_ascii_case("status") {
-            let code = value
-                .get(..3)
+            let valid_delimiter = value
+                .as_bytes()
+                .get(3)
+                .is_none_or(|byte| *byte == b' ' || *byte == b'\t');
+            let code = valid_delimiter
+                .then(|| value.get(..3))
+                .flatten()
                 .and_then(|code| code.parse::<u16>().ok())
+                .filter(|code| (200..=599).contains(code))
                 .and_then(|code| StatusCode::from_u16(code).ok())
                 .ok_or_else(|| format!("invalid Status {value:?}"))?;
             status = Some(code);
@@ -1993,6 +1999,7 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
             | "keep-alive"
             | "proxy-authenticate"
             | "proxy-authorization"
+            | "proxy-connection"
             | "te"
             | "trailer"
             | "transfer-encoding"

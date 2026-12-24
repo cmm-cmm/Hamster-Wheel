@@ -667,7 +667,7 @@ async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
     let proxy = Proxy::start(&upstream).await;
     let mut stream = client(proxy.address).await;
     stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX_Forwarded_For: 203.0.113.9\r\nX-Forwarded_Proto: https\r\nX.Real.IP: 203.0.113.9\r\nTransfer_Encoding: chunked\r\nX-Tenant: a\r\nX_Tenant: b\r\napi_key: kept\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy: http://203.0.113.9:8080\r\nX_Forwarded_For: 203.0.113.9\r\nX-Forwarded_Proto: https\r\nX.Real.IP: 203.0.113.9\r\nTransfer_Encoding: chunked\r\nX-Tenant: a\r\nX_Tenant: b\r\nX_Foo-Bar: 1\r\nX-Foo_Bar: 2\r\napi_key: kept\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
     let mut origin = accept(&listener).await;
@@ -701,6 +701,70 @@ async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
     let (response, _) = read_response(&mut stream, &mut Vec::new(), false).await;
     assert_eq!(status(&response), 200);
     proxy.stop().await;
+}
+
+#[tokio::test]
+async fn connection_header_cannot_strip_hamsters_assigned_request_id() {
+    let origin_listener = upstream_listener(None).await;
+    let origin_addr = origin_listener.local_addr().unwrap();
+    let config_src = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n\
+         [server.request_id]\nheader = \"X-Custom-Id\"\n\n\
+         [[hosts]]\nname = \"127.0.0.1\"\n\n\
+         [[hosts.locations]]\npath = \"/\"\nhandler = \"proxy\"\n\n\
+         [hosts.locations.proxy]\nupstream = \"http://{origin_addr}\"\n"
+    );
+    let runtime = crate::config::compile_str(&config_src, std::path::Path::new("."))
+        .expect("proxy request_id config compiles");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let (shutdown, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::server::serve_listeners(
+        vec![crate::server::Listener::cleartext(listener)],
+        crate::server::Serving::Published(crate::server::Generations::new(Arc::new(runtime))),
+        None,
+        None,
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+
+    let mut stream = client(proxy_addr).await;
+    stream
+        .write_all(
+            b"GET /check HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+              X-Custom-Id: forged\r\n\
+              X-Drop-Me: secret\r\n\
+              Proxy: http://203.0.113.9\r\n\
+              Connection: close, X-Custom-Id, X-Drop-Me\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut origin = accept(&origin_listener).await;
+    let head = read_head(&mut origin, &mut Vec::new()).await.unwrap();
+    origin
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let (resp_head, _) = read_response(&mut stream, &mut Vec::new(), false).await;
+    assert_eq!(status(&resp_head), 200);
+    let assigned = header(&resp_head, "x-custom-id").expect("response carries assigned id");
+    assert_ne!(assigned, "forged");
+    assert_eq!(
+        header(&head, "x-custom-id").as_deref(),
+        Some(assigned.as_str()),
+        "Connection: X-Custom-Id must not strip Hamster's assigned request ID: {head}"
+    );
+    assert!(
+        header(&head, "x-drop-me").is_none(),
+        "ordinary Connection-nominated headers are still stripped: {head}"
+    );
+    assert!(
+        header(&head, "proxy").is_none(),
+        "Proxy header must never reach upstream: {head}"
+    );
+    let _ = shutdown.send(());
+    server.await.unwrap().unwrap();
 }
 
 /// An upstream that keeps every byte it is sent, answers each complete
