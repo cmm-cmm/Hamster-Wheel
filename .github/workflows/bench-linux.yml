@@ -1,0 +1,128 @@
+name: Linux A/B benchmark
+
+# Release-build A/B of the Linux static, not_found, PHP worker (including
+# browser-header cells) and FastCGI cells on a GitHub Linux runner.
+# Triggered either by pushing a branch named bench/<anything> (measured
+# against origin/dev or benchmarks/support/bench_base.txt) or via
+# workflow_dispatch with an explicit `base` ref/SHA.
+# Both binaries are built on the same runner and interleaved A B B A A B per
+# cell by benchmarks/linux_http.py. A shared 4-vCPU runner is noisy: read the
+# head/base median ratios and range overlap rather than absolute RPS.
+
+on:
+  push:
+    branches: ['bench/**']
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base git ref or commit SHA to compare HEAD against (defaults to origin/dev or bench_base.txt)'
+        required: false
+        default: ''
+      runs:
+        description: 'Number of interleaved runs per binary per cell'
+        required: false
+        default: '5'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  OHA_VERSION: v1.17.0
+
+jobs:
+  ab:
+    name: Linux HTTP A/B (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build head and base
+        run: |
+          base="${{ inputs.base }}"
+          if [ -z "$base" ] && [ -f benchmarks/support/bench_base.txt ]; then
+            base="$(tr -d ' \t\r\n' < benchmarks/support/bench_base.txt)"
+          fi
+          if [ -z "$base" ]; then
+            base="origin/dev"
+          fi
+          head="$(git rev-parse HEAD)"
+          base_sha="$(git rev-parse "$base")"
+          mkdir -p bench-bin
+          cargo build --release --locked
+          cp target/release/hamster-wheel bench-bin/head
+          git -c advice.detachedHead=false checkout "$base_sha" -- src Cargo.toml Cargo.lock build.rs
+          cargo build --release --locked
+          cp target/release/hamster-wheel bench-bin/base
+          git checkout "$head" -- src Cargo.toml Cargo.lock build.rs
+          printf 'BASE=%s HEAD=%s\n' "$base_sha" "$head" | tee bench-bin/revisions.txt
+          lscpu | grep -E 'Model name|CPU\(s\):' || true
+
+      - name: Install PHP CLI, CGI and oha
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-cgi procps
+          mkdir -p php/8.5 bin
+          ln -sf "$(command -v php)" php/8.5/php
+          ln -sf "$(command -v php-cgi)" php/8.5/php-cgi
+          php/8.5/php -v
+          curl -fsSL -o bin/oha "https://github.com/hatoo/oha/releases/download/${OHA_VERSION}/oha-linux-amd64"
+          chmod +x bin/oha
+          bin/oha --version
+
+      - name: Interleaved Linux HTTP A/B (static, simple, php, php_browser, fcgi)
+        run: |
+          runs="${{ inputs.runs }}"
+          if [ -z "$runs" ]; then runs=5; fi
+          python3 benchmarks/linux_http.py \
+            --runs "$runs" \
+            --oha bin/oha \
+            --bin bench-bin/base \
+            --bin bench-bin/head \
+            static simple php php_browser fcgi | tee bench-bin/linux_http.jsonl
+
+          python3 - <<'PY'
+          import json
+          from collections import defaultdict
+
+          by_cell = defaultdict(dict)
+          order = []
+          with open("bench-bin/linux_http.jsonl") as f:
+              for line in f:
+                  row = json.loads(line)
+                  cell = row["cell"]
+                  if cell not in by_cell:
+                      order.append(cell)
+                  label = "base" if row["binary"].endswith("/base") else "head"
+                  by_cell[cell][label] = row
+
+          print("--- medians (head / base) ---")
+          print(f"{'Cell':32s} {'Base RPS':>10s} {'Head RPS':>10s} {'Ratio':>7s} {'Overlap':>8s} {'CPU us (b->h)':>16s} {'p99 ms (b->h)':>16s} {'RSS MiB (b->h)':>15s} {'Err':>5s}")
+          for cell in order:
+              b = by_cell[cell]["base"]
+              h = by_cell[cell]["head"]
+              ratio = h["rps_median"] / b["rps_median"]
+              overlap = not (h["rps_min"] > b["rps_max"] or b["rps_min"] > h["rps_max"])
+              errs = b["unexpected"] + b["errors"] + h["unexpected"] + h["errors"]
+              print(
+                  f"{cell:32s} {b['rps_median']:10.0f} {h['rps_median']:10.0f} "
+                  f"x{ratio:6.2f} {('yes' if overlap else 'NO'):>8s} "
+                  f"{b['hamster_us']:6.1f}->{h['hamster_us']:<6.1f}   "
+                  f"{b['p99']:6.3f}->{h['p99']:<6.3f}   "
+                  f"{b['hamster_mib']:5.1f}->{h['hamster_mib']:<5.1f}   "
+                  f"{errs:5d}"
+              )
+          PY
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-linux
+          path: bench-bin/
