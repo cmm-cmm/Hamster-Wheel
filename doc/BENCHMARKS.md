@@ -5823,3 +5823,67 @@ noise.
   and run a training load on three platforms, the packages would no longer be
   reproducible (`doc/LINUX_PACKAGING.md`), and each feature missing from the
   training load could get slower unnoticed.
+
+## Security hardening A/B: Proxy/header normalization, request_id, worker TE and FastCGI status (GitHub Linux and Windows runners, 2026-12-24)
+
+Release-build A/B check after merging `fix/security-headers-proxy` (`ae10f44`,
+head) against pre-fix `dev` (`19844b1`, base). Changes on the request/response
+path: edge drop of `Proxy` and colliding unusual header spellings in
+`src/header_names.rs`, `request_id::Assigned` preservation in `src/proxy.rs`,
+rejection of unsupported `Transfer-Encoding` in `src/php_worker.rs`, and final
+`200..=599` status + `Proxy-Connection` hardening in `src/fastcgi.rs`.
+
+### Linux A/B (`ubuntu-latest`, GitHub Actions run `51482721958`)
+
+- Host: GitHub `ubuntu-latest`, Intel Xeon 6973P-C, 4 vCPU, shared with the
+  load client. PHP 8.5.4 NTS (`php-cli` + `php-cgi`), `oha 1.17.0`.
+- Driver: `benchmarks/linux_http.py --runs 5` via
+  `.github/workflows/bench-linux.yml`, release builds of `19844b1` (base) and
+  `ae10f44` (head) interleaved `A B B A A B` per cell; warm-up 1,000 requests
+  (200 for FastCGI); 0 unexpected status codes and 0 errors across all 15 cells.
+  Medians across 5 runs; `Overlap` indicates whether the base and head
+  min..max RPS ranges overlapped.
+
+| Cell | Base RPS | Head RPS | Ratio | Overlap | Server µs/req (`b→h`) | p99 ms (`b→h`) | RSS MiB (`b→h`) |
+|---|---:|---:|---:|:---:|---:|---:|---:|
+| static 22 B C1 (50k) | 27,805 | 28,565 | 1.03x | yes | 15.4 → 15.2 | 0.059 → 0.060 | 8.4 → 8.2 |
+| static 22 B C32 (200k) | 158,329 | 159,549 | 1.01x | yes | 9.9 → 10.3 | 0.475 → 0.543 | 9.3 → 9.2 |
+| not_found C1 (100k) | 28,804 | 29,400 | 1.02x | yes | 14.1 → 13.7 | 0.059 → 0.058 | 8.0 → 8.2 |
+| not_found C32 (500k) | 171,593 | 169,987 | 0.99x | yes | 7.9 → 8.4 | 0.386 → 0.459 | 9.1 → 9.1 |
+| php_hello W1 C1 (20k) | 10,935 | 11,480 | 1.05x | yes | 26.5 → 27.5 | 0.125 → 0.125 | 8.4 → 8.1 |
+| php_json W1 C1 (20k) | 10,351 | 11,028 | 1.07x | yes | 26.5 → 27.5 | 0.130 → 0.126 | 8.4 → 8.6 |
+| php_echo 12 B W1 C1 (20k) | 9,227 | 9,121 | 0.99x | yes | 42.0 → 38.5 | 0.146 → 0.144 | 8.6 → 8.6 |
+| php_hello W4 C4 (50k) | 33,820 | 33,714 | 1.00x | yes | 28.8 → 28.6 | 0.200 → 0.199 | 8.8 → 8.7 |
+| php_hello W4 C32 (50k) | 53,693 | 54,018 | 1.01x | yes | 19.0 → 21.4 | 0.844 → 0.792 | 9.7 → 9.7 |
+| php_hello browser W1 C1 (20k) | 10,024 | 9,776 | 0.98x | yes | 27.5 → 27.0 | 0.137 → 0.131 | 8.5 → 8.5 |
+| php_hello browser W4 C32 (50k) | 39,198 | 39,103 | 1.00x | yes | 23.4 → 23.2 | 1.029 → 1.022 | 10.1 → 10.1 |
+| php_page_headers browser W4 C32 (50k) | 36,164 | 36,394 | 1.01x | yes | 25.6 → 25.8 | 1.159 → 1.143 | 10.0 → 10.3 |
+| fcgi_hello K4 C1 (5k) | 7,934 | 8,059 | 1.02x | yes | 30.0 → 38.0 | 0.163 → 0.167 | 8.0 → 8.0 |
+| fcgi_hello K4 C4 (10k) | 21,608 | 21,573 | 1.00x | yes | 38.0 → 37.0 | 0.326 → 0.320 | 8.4 → 8.5 |
+| fcgi_json K4 C16 (10k) | 29,192 | 29,553 | 1.01x | yes | 30.0 → 29.0 | 0.796 → 0.782 | 8.8 → 9.0 |
+
+### Windows A/B (`windows-latest`, GitHub Actions run `51482306510`)
+
+- Host: GitHub `windows-latest`, Intel Xeon 6973P-C, 4 logical processors,
+  shared with the load client. Official PHP 8.5 NTS x64, `oha 1.17.0`.
+- Driver: `.github/workflows/bench-windows.yml`, release builds
+  (`x86_64-pc-windows-msvc`) of `19844b1` (base) and `ae10f44` (head).
+  PHP worker cells (`windows_php_ab.ps1`, 4 workers, `/hello`): 3 interleaved
+  rounds × 20 s after 2,000 warm-up requests. Static 22 B cells
+  (`static_http.ps1`): 5 interleaved rounds, C1=40k, C8/C32=100k, warm-up 2,000.
+
+| Cell | Base RPS (med) | Head RPS (med) | Ratio | Server µs/req (`b→h`) | p99 ms (`b→h`) |
+|---|---:|---:|---:|---:|---:|
+| PHP `/hello` W4 C1 | 8,200 (7,836–8,577) | 7,708 (7,627–8,525) | 0.94x | 54.4 → 56.0 (1.03x) | 0.194 → 0.195 |
+| PHP `/hello` W4 C8 | 26,044 (25,704–26,088) | 26,209 (25,469–26,287) | 1.01x | 60.6 → 59.3 (0.98x) | 0.528 → 0.521 |
+| PHP `/hello` W4 C32 | 25,436 (25,018–25,833) | 25,130 (21,138–25,467) | 0.99x | 61.1 → 61.8 (1.01x) | 1.625 → 1.645 |
+| Static 22 B C1 | 9,657 | 9,715 | 1.01x | 49.61 → 48.05 (0.97x) | 0.144 → 0.144 |
+| Static 22 B C8 | 44,345 | 44,531 | 1.00x | 47.50 → 48.12 (1.01x) | 0.358 → 0.357 |
+| Static 22 B C32 | 46,327 | 47,234 | 1.02x | 46.88 → 46.09 (0.98x) | 1.228 → 1.212 |
+
+- FACT: all 15 Linux cells and all 6 Windows cells overlap within runner noise;
+  the header-heavy browser cells (`php_hello browser W4 C32` 1.00x,
+  `php_page_headers browser W4 C32` 1.01x) and FastCGI cells (1.00x–1.02x) show
+  no measurable regression. Windows PHP C1 p99 stays at 0.195 ms (blocking-pipe
+  path intact).
+
