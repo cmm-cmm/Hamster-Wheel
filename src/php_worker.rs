@@ -4877,6 +4877,7 @@ pub(crate) fn spawn_stderr_drain(
 
 enum HttpRequestError {
     UnsupportedVersion,
+    UnsupportedTransferEncoding,
     TooLarge,
     TooManyHeaders,
     Timeout,
@@ -4893,7 +4894,8 @@ fn body_admission_response(error: HttpRequestError) -> HandlerResponse {
     // on their own.
     let body_unread = matches!(
         error,
-        HttpRequestError::TooLarge
+        HttpRequestError::UnsupportedTransferEncoding
+            | HttpRequestError::TooLarge
             | HttpRequestError::Timeout
             | HttpRequestError::Body
             | HttpRequestError::BudgetExhausted
@@ -4913,6 +4915,9 @@ fn body_refusal(error: HttpRequestError) -> HandlerResponse {
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
             "Unsupported HTTP Version",
         ),
+        HttpRequestError::UnsupportedTransferEncoding => {
+            simple_response(StatusCode::BAD_REQUEST, "Unsupported Transfer-Encoding")
+        }
         HttpRequestError::TooLarge => {
             simple_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large")
         }
@@ -4968,6 +4973,9 @@ async fn http_request(
     };
     if parts.headers.len() > MAX_HEADERS {
         return Err(HttpRequestError::TooManyHeaders);
+    }
+    if unsupported_transfer_coding(&parts.headers) {
+        return Err(HttpRequestError::UnsupportedTransferEncoding);
     }
     let declared = body.size_hint().lower();
     if declared > limit as u64 {
@@ -5078,12 +5086,26 @@ fn next_body_capacity(
     target.max(needed)
 }
 
+fn unsupported_transfer_coding(headers: &hyper::HeaderMap) -> bool {
+    let mut values = headers.get_all(hyper::header::TRANSFER_ENCODING).iter();
+    let Some(value) = values.next() else {
+        return false;
+    };
+    values.next().is_some()
+        || !value
+            .to_str()
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("chunked"))
+}
+
 fn build_worker_request(
-    parts: hyper::http::request::Parts,
+    mut parts: hyper::http::request::Parts,
     http_version: WorkerHttpVersion,
     connection: ConnectionInfo,
     bytes: Vec<u8>,
 ) -> WorkerRequest {
+    // Defense in depth for CVE-2016-5385 (httpoxy): never forward a `Proxy`
+    // request header to any PHP worker even when called outside `RequestService`.
+    parts.headers.remove(&crate::header_names::PROXY);
     let transport = connection.transport();
     WorkerRequest {
         http_version,
@@ -5131,6 +5153,7 @@ fn reserved_response_header(name: &HeaderName) -> bool {
             | "keep-alive"
             | "proxy-authenticate"
             | "proxy-authorization"
+            | "proxy-connection"
             | "server"
             | "te"
             | "trailer"
@@ -5165,6 +5188,66 @@ mod tests {
     const PHP_RELATIVE_PATH: &str = "php/8.5/php.exe";
     #[cfg(not(windows))]
     const PHP_RELATIVE_PATH: &str = "php/8.5/php";
+
+    #[test]
+    fn unsupported_transfer_coding_and_proxy_headers_are_blocked() {
+        let mut single_chunked = hyper::HeaderMap::new();
+        single_chunked.insert(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        assert!(!unsupported_transfer_coding(&single_chunked));
+
+        let mut gzip_chunked = hyper::HeaderMap::new();
+        gzip_chunked.insert(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("gzip, chunked"),
+        );
+        assert!(unsupported_transfer_coding(&gzip_chunked));
+
+        let mut repeated_chunked = hyper::HeaderMap::new();
+        repeated_chunked.append(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        repeated_chunked.append(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        assert!(unsupported_transfer_coding(&repeated_chunked));
+
+        let refused = body_admission_response(HttpRequestError::UnsupportedTransferEncoding);
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused
+                .headers()
+                .get(hyper::header::CONNECTION)
+                .and_then(|value| value.to_str().ok()),
+            Some("close")
+        );
+
+        assert!(reserved_response_header(&HeaderName::from_static(
+            "proxy-connection"
+        )));
+
+        let request = Request::builder()
+            .uri("/hello")
+            .header("host", "localhost")
+            .header("proxy", "http://203.0.113.9")
+            .body(())
+            .unwrap();
+        let (parts, ()) = request.into_parts();
+        let conn = ConnectionInfo::new(
+            crate::transport::TransportInfo::new(
+                "127.0.0.1:8080".parse().unwrap(),
+                "127.0.0.1:40000".parse().unwrap(),
+            ),
+            crate::transport::Scheme::Http,
+        );
+        let worker_request =
+            build_worker_request(parts, WorkerHttpVersion::Http11, conn, Vec::new());
+        assert!(worker_request.headers.get("proxy").is_none());
+    }
 
     fn worker_config(script: &str) -> PhpWorkerConfig {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
