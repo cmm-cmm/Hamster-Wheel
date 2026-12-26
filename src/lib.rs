@@ -48,6 +48,8 @@ mod sd_notify;
 mod sendfile;
 pub mod server;
 mod static_files;
+#[cfg(target_os = "linux")]
+mod stream_lane;
 #[cfg(test)]
 mod test_ports;
 pub mod tls;

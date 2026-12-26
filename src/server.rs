@@ -949,6 +949,8 @@ async fn serve_connection(
     // shut down with request bytes still unread (`src/lingering_close.rs`).
     let lingering = LingeringClose::new(stream, http_limits.body_read_timeout());
     let close_signals = lingering.signals();
+    #[cfg(target_os = "linux")]
+    close_signals.lane.set_socket();
     let stream = WriteProgressTimeout::new(lingering, http_limits.write_progress_timeout());
     let Some(tls) = tls else {
         let connection = ConnectionInfo::new(transport, Scheme::Http);
@@ -1205,6 +1207,8 @@ async fn serve_http<I>(
 {
     let http_limits = context.http_limits;
     let transport = connection_info.transport();
+    #[cfg(target_os = "linux")]
+    let lends = !http2 && scope.is_none() && close_signals.lane.is_socket();
     let request_signals = Arc::clone(&close_signals);
     // Only HTTP/1.1 can switch protocols on the connection itself.
     let tunnels = (!http2).then(crate::tunnel::TunnelSlot::default);
@@ -1223,8 +1227,29 @@ async fn serve_http<I>(
             {
                 request.extensions_mut().insert(slot.clone());
             }
+            #[cfg(target_os = "linux")]
+            {
+                // Only here is it certain that a body goes out as this
+                // connection's own HTTP/1.1 chunks.
+                let lane = (lends && request.version() == hyper::Version::HTTP_11)
+                    .then(|| Arc::clone(&request_signals.lane));
+                let served = requests.call(request.map(RequestBody::Hyper));
+                async move {
+                    let response = served.await?;
+                    if let Some(lane) = lane
+                        && let Some(link) = response.body().stream_link()
+                        && !response
+                            .headers()
+                            .contains_key(hyper::header::CONTENT_LENGTH)
+                    {
+                        link.attach(lane);
+                    }
+                    Ok::<_, std::convert::Infallible>(response)
+                }
+            }
             // Returned as is: wrapping it in another future would copy the
             // whole request state once more per request.
+            #[cfg(not(target_os = "linux"))]
             requests.call(request.map(RequestBody::Hyper))
         });
     if http2 {
