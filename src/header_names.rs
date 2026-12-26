@@ -18,7 +18,10 @@
 
 use std::collections::HashMap;
 
-use hyper::{HeaderMap, header::HeaderName};
+use hyper::{
+    HeaderMap,
+    header::{FORWARDED, HeaderName},
+};
 
 /// The non-standard `Proxy` request header (CVE-2016-5385, httpoxy).
 pub(crate) static PROXY: HeaderName = HeaderName::from_static("proxy");
@@ -95,6 +98,24 @@ pub(crate) fn drop_other_spellings(headers: &mut HeaderMap) {
         {
             headers.remove(name);
         }
+    }
+}
+
+/// Removes from request trailers every header [`drop_other_spellings`] or the
+/// proxy keeps a client from deciding, in any spelling.
+pub(crate) fn drop_from_trailers(trailers: &mut HeaderMap) {
+    let dropped: Vec<HeaderName> = trailers
+        .keys()
+        .filter(|name| {
+            let usual = usual_spelling(name);
+            usual == PROXY.as_str()
+                || usual == FORWARDED.as_str()
+                || DECIDED_HERE.contains(&usual.as_str())
+        })
+        .cloned()
+        .collect();
+    for name in dropped {
+        trailers.remove(name);
     }
 }
 

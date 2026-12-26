@@ -304,9 +304,9 @@ unusual name and no counterpart, like `api_key`, is passed on. A `Proxy`
 request header is always removed (CVE-2016-5385, httpoxy). If
 `[server.request_id]` is configured, Hamster's assigned request-id header is
 restored after hop-by-hop stripping so a client cannot remove it by listing it
-in `Connection`. `Host` is the effective authority when
-`preserve_host = true` (the default) and the configured upstream authority when
-it is `false`. `Forwarded` and `Via` are not generated.
+in `Connection`. The same rules hold for request trailers. `Host` is the
+effective authority when `preserve_host = true` (the default) and the
+configured upstream authority when it is `false`. `Forwarded` and `Via` are not generated.
 
 ## Timeouts
 

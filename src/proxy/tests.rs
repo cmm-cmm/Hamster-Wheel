@@ -704,6 +704,27 @@ async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
 }
 
 #[tokio::test]
+async fn request_trailers_follow_the_rules_for_request_headers() {
+    let listener = upstream_listener(None).await;
+    let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+    let proxy = Proxy::start(&upstream).await;
+    let mut stream = client(proxy.address).await;
+    stream
+        .write_all(b"POST /t HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nTrailer: x-checksum, proxy, forwarded, x-forwarded-for, x_real_ip\r\n\r\n5\r\nhello\r\n0\r\nx-checksum: abc\r\nproxy: a\r\nforwarded: a\r\nx-forwarded-for: a\r\nx_real_ip: a\r\n\r\n")
+        .await
+        .unwrap();
+    let mut origin = accept(&listener).await;
+    let mut buffer = Vec::new();
+    read_head(&mut origin, &mut buffer).await.unwrap();
+    let (data, trailers) = read_chunked(&mut origin, &mut buffer).await;
+    assert_eq!(data, b"hello");
+    assert_eq!(trailers.trim(), "x-checksum: abc");
+    drop(origin);
+    drop(stream);
+    proxy.stop().await;
+}
+
+#[tokio::test]
 async fn connection_header_cannot_strip_hamsters_assigned_request_id() {
     let origin_listener = upstream_listener(None).await;
     let origin_addr = origin_listener.local_addr().unwrap();

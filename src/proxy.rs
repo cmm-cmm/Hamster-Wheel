@@ -819,6 +819,14 @@ impl Body for RequestBody {
                 if inner.is_end_stream() {
                     progress.finish(RequestState::Complete);
                 }
+                // The rules for request headers hold for trailers too.
+                let frame = match frame.into_trailers() {
+                    Ok(mut trailers) => {
+                        crate::header_names::drop_from_trailers(&mut trailers);
+                        Frame::trailers(trailers)
+                    }
+                    Err(data) => data,
+                };
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => {

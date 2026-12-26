@@ -5145,21 +5145,24 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
     Ok(response)
 }
 
+/// Response headers a worker may not send. The PHP adapters drop the same names
+/// from what an application returns, so their lists must match this one.
+const RESERVED_RESPONSE_HEADERS: [&str; 11] = [
+    "connection",
+    "content-length",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "server",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 fn reserved_response_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "connection"
-            | "content-length"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "proxy-connection"
-            | "server"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
+    RESERVED_RESPONSE_HEADERS.contains(&name.as_str())
 }
 
 /// Passes one chunk of a streamed response to its client, waiting while the
@@ -5188,6 +5191,28 @@ mod tests {
     const PHP_RELATIVE_PATH: &str = "php/8.5/php.exe";
     #[cfg(not(windows))]
     const PHP_RELATIVE_PATH: &str = "php/8.5/php";
+
+    #[test]
+    fn php_adapters_drop_every_header_the_server_refuses() {
+        for (file, source) in [
+            (
+                "adapter_support.php",
+                include_str!("../fixtures/php-worker/adapter_support.php"),
+            ),
+            (
+                "laravel_fresh_worker.php",
+                include_str!("../fixtures/php-worker/laravel_fresh_worker.php"),
+            ),
+        ] {
+            let list = source
+                .split_once("FORBIDDEN_RESPONSE_HEADERS = [")
+                .and_then(|(_, rest)| rest.split_once("];"))
+                .expect("the adapter declares its list")
+                .0;
+            let dropped: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+            assert_eq!(dropped, RESERVED_RESPONSE_HEADERS, "{file}");
+        }
+    }
 
     #[test]
     fn unsupported_transfer_coding_and_proxy_headers_are_blocked() {

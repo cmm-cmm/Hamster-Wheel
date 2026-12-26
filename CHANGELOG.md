@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Protocol hardening on PHP worker and FastCGI**: PHP workers now reject unsupported `Transfer-Encoding` codings (such as `gzip, chunked` or repeated `Transfer-Encoding`) with `400 Bad Request` and `Connection: close`; FastCGI `Status:` headers now accept only final `200..=599` status codes (rejecting `1xx` injection and malformed codes like `2000`); and both FastCGI and PHP workers reject/strip `Proxy-Connection` as a hop-by-hop response header.
 
 ### Fixed
+- **A `Proxy-Connection` response header from an application no longer ends in `502`**: the server refuses it from a worker, as it does `Connection`, and the PHP adapters now drop it first, as they do `Connection`.
+- **Request trailers through the reverse proxy** follow the same rules as request headers (doc/REVERSE_PROXY_V1.md).
 - **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 
 ### Changed
