@@ -1,0 +1,54 @@
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  OHA_VERSION: v1.17.0
+jobs:
+  probe:
+    name: Probe
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          # As in the Windows soak above.
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          php/8.5/php.exe -v
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/$env:OHA_VERSION/oha-windows-amd64.exe" -OutFile bin/oha.exe
+
+      - name: Build the scratch Laravel application
+        shell: pwsh
+        run: |
+          # Composer needs extensions the runner's own PHP leaves out.
+          $php = (Resolve-Path php/8.5).Path
+          $ini = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'composer-php')
+          $extensions = 'openssl', 'mbstring', 'fileinfo', 'curl', 'zip', 'sodium', 'sqlite3', 'pdo_sqlite'
+          Set-Content (Join-Path $ini 'php.ini') (@("extension_dir=`"$php\ext`"") + ($extensions | ForEach-Object { "extension=$_" }))
+          $env:PHPRC = $ini
+          $env:PATH = "$php;$env:PATH"
+          ./fixtures/php-worker/pms/prepare_scratch_app.ps1
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Probe
+        run: python benchmarks/probe_jit_start.py
