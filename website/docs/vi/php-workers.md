@@ -136,7 +136,7 @@ Trên Debian và Ubuntu, đổi đường dẫn theo phiên bản PHP của bạ
 
 Trên Windows, ghi `opcache.enable_cli=1` và `opcache.jit=tracing` vào file `php.ini` nằm cạnh `php.exe`, rồi khởi động lại máy chủ. Muốn chỉ dùng OPcache, bỏ các dòng `opcache.jit`. Đừng dùng `opcache.jit=function`: Laravel chạy chậm đi.
 
-Từ bản 1.2.0 trên Windows, hãy dùng [thiết lập ở trên](#opcache) thay cho `php.ini`: mỗi worker có bộ đệm riêng. Với `php.ini`, các worker dùng chung một bộ đệm, và đôi khi PHP làm một worker dừng với mã `0xc0000005` khi nhiều worker khởi động cùng lúc.
+Từ bản 1.2.0 trên Windows, hãy dùng [thiết lập ở trên](#opcache) thay cho `php.ini`: mỗi worker có bộ đệm riêng. Với `php.ini`, các worker dùng chung một bộ đệm, và đôi khi PHP làm một worker dừng với mã `0xc0000005` lúc khởi động. Khi đó máy chủ khởi động lại worker và ghi vào log.
 
 ## Kiểm tra giá trị đang chạy {#check}
 

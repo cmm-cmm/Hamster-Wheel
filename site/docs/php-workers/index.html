@@ -209,7 +209,7 @@ hamster-wheel --version            # Linux and Windows</pre></div>
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel</pre></div>
 <p>On Windows, write <code>opcache.enable_cli=1</code> and <code>opcache.jit=tracing</code> in the <code>php.ini</code> next to <code>php.exe</code>, and restart the server. For OPcache alone, leave out the <code>opcache.jit</code> settings. Do not use <code>opcache.jit=function</code>: Laravel became slower with it.</p>
-<p>With version 1.2.0 on Windows, use <a href="#opcache">the setting</a> instead of <code>php.ini</code>: it gives each worker a cache of its own. In <code>php.ini</code> the workers share one, and PHP sometimes ends a worker with <code>0xc0000005</code> when several start together.</p>
+<p>With version 1.2.0 on Windows, use <a href="#opcache">the setting</a> instead of <code>php.ini</code>: it gives each worker a cache of its own. With <code>php.ini</code> the workers share one, and PHP sometimes ends a worker with <code>0xc0000005</code> while it starts. The server then starts it again and says so in the log.</p>
 <h2 id="check">Check what is running<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The server writes the values in use to its log when it starts:</p>
 <div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>

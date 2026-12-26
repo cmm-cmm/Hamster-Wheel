@@ -209,7 +209,7 @@ hamster-wheel --version            # Linux và Windows</pre></div>
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel</pre></div>
 <p>Trên Windows, ghi <code>opcache.enable_cli=1</code> và <code>opcache.jit=tracing</code> vào file <code>php.ini</code> nằm cạnh <code>php.exe</code>, rồi khởi động lại máy chủ. Muốn chỉ dùng OPcache, bỏ các dòng <code>opcache.jit</code>. Đừng dùng <code>opcache.jit=function</code>: Laravel chạy chậm đi.</p>
-<p>Từ bản 1.2.0 trên Windows, hãy dùng <a href="#opcache">thiết lập ở trên</a> thay cho <code>php.ini</code>: mỗi worker có bộ đệm riêng. Với <code>php.ini</code>, các worker dùng chung một bộ đệm, và đôi khi PHP làm một worker dừng với mã <code>0xc0000005</code> khi nhiều worker khởi động cùng lúc.</p>
+<p>Từ bản 1.2.0 trên Windows, hãy dùng <a href="#opcache">thiết lập ở trên</a> thay cho <code>php.ini</code>: mỗi worker có bộ đệm riêng. Với <code>php.ini</code>, các worker dùng chung một bộ đệm, và đôi khi PHP làm một worker dừng với mã <code>0xc0000005</code> lúc khởi động. Khi đó máy chủ khởi động lại worker và ghi vào log.</p>
 <h2 id="check">Kiểm tra giá trị đang chạy<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Máy chủ ghi các giá trị đang dùng vào log lúc khởi động:</p>
 <div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>

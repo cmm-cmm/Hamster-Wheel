@@ -38,7 +38,7 @@ RELEASE = {
     "RELEASE_DATE": "2026-12-26",
     "ZIP_SIZE": "5.0 MB",
     "DEB_SIZE": "3.7 MB",
-    "TGZ_SIZE": "5.1 MB",
+    "TGZ_SIZE": "5.2 MB",
 }
 _year, _month, _day = (int(part) for part in RELEASE["RELEASE_DATE"].split("-"))
 _months = "January February March April May June July August September October November December".split()
