@@ -380,7 +380,8 @@ envelope.
 Startup is all-or-nothing: children start concurrently, all must validate READY,
 and admission is exposed only afterwards. On Windows, when `opcache` is not
 set, the first child starts alone and the others follow once it is READY: with
-OPcache on in `php.ini` they share its memory (`doc/PHP_SIZING.md`, *On
+OPcache on in `php.ini` they share its memory, and one that ends with
+`0xc0000005` is started again, up to three times (`doc/PHP_SIZING.md`, *On
 Windows*). Any partial failure shuts down every
 child that reached READY and kills/reaps failed handshakes. Explicit shutdown
 stops admission, drains accepted jobs, lets in-flight transactions finish, sends

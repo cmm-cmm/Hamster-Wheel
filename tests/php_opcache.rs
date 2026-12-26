@@ -252,7 +252,8 @@ fn the_variable_wins_over_the_file_and_the_file_over_php_ini() {
 
 /// On Windows workers that started at the same moment could find OPcache's
 /// shared memory half set up, and one of them ended with 0xc0000005. Now each
-/// has its own, or the first starts alone when a `php.ini` turns OPcache on.
+/// has its own. When a `php.ini` turns OPcache on they still share it, and one
+/// that ended that way is started again.
 #[test]
 #[ignore = "requires repository php/8.5/php.exe"]
 fn a_pool_with_the_jit_starts_every_time() {
