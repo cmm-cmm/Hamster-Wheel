@@ -56,13 +56,16 @@ pub(crate) fn has_unusual_punctuation(name: &HeaderName) -> bool {
     name.as_str().bytes().any(unusual)
 }
 
-/// Whether `name` is one of the headers Hamster decides or drops at the edge.
+/// Whether `name` is, in any spelling, a header Hamster sets or removes
+/// itself for some handler.
 pub(crate) fn is_decided_here(name: &HeaderName) -> bool {
-    let text = name.as_str();
-    text == PROXY.as_str() || DECIDED_HERE.contains(&text)
+    let usual = usual_spelling(name);
+    let usual = usual.as_str();
+    usual == PROXY.as_str() || usual == FORWARDED.as_str() || DECIDED_HERE.contains(&usual)
 }
 
-fn usual_spelling(name: &HeaderName) -> String {
+/// `name` with `-` for every punctuation character.
+pub(crate) fn usual_spelling(name: &HeaderName) -> String {
     name.as_str()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -101,17 +104,11 @@ pub(crate) fn drop_other_spellings(headers: &mut HeaderMap) {
     }
 }
 
-/// Removes from request trailers every header [`drop_other_spellings`] or the
-/// proxy keeps a client from deciding, in any spelling.
+/// Removes from request trailers every header Hamster decides.
 pub(crate) fn drop_from_trailers(trailers: &mut HeaderMap) {
     let dropped: Vec<HeaderName> = trailers
         .keys()
-        .filter(|name| {
-            let usual = usual_spelling(name);
-            usual == PROXY.as_str()
-                || usual == FORWARDED.as_str()
-                || DECIDED_HERE.contains(&usual.as_str())
-        })
+        .filter(|name| is_decided_here(name))
         .cloned()
         .collect();
     for name in dropped {
