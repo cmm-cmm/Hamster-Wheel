@@ -250,6 +250,33 @@ fn the_variable_wins_over_the_file_and_the_file_over_php_ini() {
     );
 }
 
+/// On Windows workers that started at the same moment could find OPcache's
+/// shared memory half set up, and one of them ended with 0xc0000005. Now each
+/// has its own, or the first starts alone when a `php.ini` turns OPcache on.
+#[test]
+#[ignore = "requires repository php/8.5/php.exe"]
+fn a_pool_with_the_jit_starts_every_time() {
+    let ini = format!(
+        "{}opcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=16M\n",
+        load()
+    );
+    for round in 0..if cfg!(windows) { 50 } else { 4 } {
+        let pool = if round % 2 == 0 {
+            Pool::new("jit-start", load(), "opcache = \"jit\"")
+        } else {
+            Pool::new("jit-ini-start", &ini, "")
+        };
+        let file = pool.directory.join("hamster.toml");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("workers = 2", "workers = 8")).unwrap();
+        let log = pool.start();
+        assert!(
+            log.iter().any(|line| line.contains("OPcache on")),
+            "round {round}: {log:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires repository php/8.5/php.exe"]
 fn a_php_without_the_extension_is_told_apart() {

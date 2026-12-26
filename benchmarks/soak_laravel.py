@@ -614,10 +614,7 @@ def main():
             php_memory_kib=dict(first=php[0], half=php[half], last=php[-1], max=max(php)),
             log_lines=len(lines),
             log=[line for line in lines if "laravel worker" in line or "error" in line.lower()][:10])
-        # On Windows workers share OPcache's memory with the running ones, so new
-        # code needs a restart of the server there (doc/GUIDE_WINDOWS.md).
-        stale = bool(totals.get("code_not_seen")) and not (WINDOWS and args.opcache in ("on", "jit"))
-        summary["passed"] = (totals["bad"] == 0 and not wrong and code == 0 and not stale
+        summary["passed"] = (totals["bad"] == 0 and not wrong and code == 0 and not totals.get("code_not_seen")
                              and totals["lost_in_kill_cycles"] <= 2 * totals["kills"])
         print(json.dumps(summary), flush=True)
     sys.exit(0 if summary["passed"] else 1)
