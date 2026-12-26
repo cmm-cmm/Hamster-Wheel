@@ -30,7 +30,7 @@ http-body-util = "0.1"
 # 1.13 drops a response's Content-Length when it also has Transfer-Encoding
 # (hyper #4264), before the proxy can see that both were sent and close that
 # upstream connection. Raise this once the proxy has another way to know.
-hyper = { version = ">=1.12, <1.13", features = ["client", "http1", "http2", "server"] }
+hyper = { version = ">=1.12, <1.14", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # HTTP/3 (`server.tls.http3`, doc/HTTP3.md): QUIC from quinn over the same
 # rustls/aws-lc-rs provider as the TCP listener, HTTP/3 framing from h3.
