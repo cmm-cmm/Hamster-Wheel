@@ -66,9 +66,9 @@
    "applicationCategory": "DeveloperApplication",
    "applicationSubCategory": "Web Server",
    "operatingSystem": "Windows x86_64, Linux x86_64, Docker",
-   "softwareVersion": "1.1.1",
-   "dateModified": "2026-12-23",
-   "downloadUrl": "https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1",
+   "softwareVersion": "1.2.0",
+   "dateModified": "2026-12-26",
+   "downloadUrl": "https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0",
    "softwareHelp": "https://hamsterwheel.konexforge.com/docs/",
    "license": "https://opensource.org/licenses/MIT",
    "isAccessibleForFree": true,
@@ -155,7 +155,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.1</span>
+      <span class="ver">v1.2.0</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/">Docs</a>
@@ -175,11 +175,11 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Version 1.1.1 is available</a>
+      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Version 1.2.0 is available</a>
       <h1>One server for your website and your <em>PHP app</em></h1>
       <p class="lead">Hamster Wheel keeps Laravel and Symfony loaded and ready, runs classic PHP, serves your files, handles HTTPS and passes requests to other services. One program, one configuration file.</p>
       <div class="cta">
-        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb" data-linux-title="Download for Linux" data-linux-note="Version 1.1.1 · Debian and Ubuntu · 3.7 MB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Download for Windows</b><small>Version 1.1.1 · ZIP · 5.0 MB</small></span></a>
+        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb" data-linux-title="Download for Linux" data-linux-note="Version 1.2.0 · Debian and Ubuntu · 3.7 MB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Download for Windows</b><small>Version 1.2.0 · ZIP · 5.0 MB</small></span></a>
         <a class="btn btn-ghost" href="/docs/quick-start/">Read the quick start</a>
       </div>
       <ul class="checks"><li>Free and open source (MIT)</li><li>Windows, Linux, Docker</li><li>No other software required</li></ul>
@@ -195,7 +195,7 @@ admin=http://127.0.0.1:9090
 <span class="p">&gt; </span>curl -I https://example.com
 <span class="ok">HTTP/2 200</span>
 content-type: text/html; charset=utf-8
-server: HamsterWheel/1.1.1
+server: HamsterWheel/1.2.0
 
 <span class="p">&gt; </span>curl http://127.0.0.1:9090/ready
 <span class="ok">ready</span></pre>
@@ -225,32 +225,32 @@ server: HamsterWheel/1.1.1
       <div class="bench-card"><div class="bench-top"><h3>PHP worker, minimal script, 32 connections</h3><span class="ratio">1.89×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>45,677</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>24,128</strong></div><div class="track"><div class="fill-ref" style="width:52.8%"></div></div></div></div>
       <div class="bench-card"><div class="bench-top"><h3>Classic PHP, JSON answer, 16 connections</h3><span class="ratio">1.99×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>36,680</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>18,433</strong></div><div class="track"><div class="fill-ref" style="width:50.3%"></div></div></div></div>
       <div class="bench-card"><div class="bench-top"><h3>Live events (SSE), 16 connections</h3><span class="ratio">1.92×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>22,233</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>11,554</strong></div><div class="track"><div class="fill-ref" style="width:52.0%"></div></div></div></div>
-      <div class="bench-card"><div class="bench-top"><h3>Streamed 1 MB answer, 16 connections</h3><span class="ratio">1.33×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,932</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>4,464</strong></div><div class="track"><div class="fill-ref" style="width:75.3%"></div></div></div></div>
-      <div class="bench-card"><div class="bench-top"><h3>Laravel 12 login page, 16 connections</h3><span class="ratio">1.19×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>3,493</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>2,946</strong></div><div class="track"><div class="fill-ref" style="width:84.3%"></div></div></div></div>
+      <div class="bench-card"><div class="bench-top"><h3>Streamed 1 MB answer, 16 connections</h3><span class="ratio">1.27×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,673</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>4,481</strong></div><div class="track"><div class="fill-ref" style="width:79.0%"></div></div></div></div>
+      <div class="bench-card"><div class="bench-top"><h3>Laravel 12 login page, 16 connections</h3><span class="ratio">1.73×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,006</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>2,898</strong></div><div class="track"><div class="fill-ref" style="width:57.9%"></div></div></div></div>
     </div>
-    <div class="note-box"><span>Each number is the median of three runs on December 21, 2026. A real application spends most of its time in PHP and the database, so expect a gain closer to the Laravel result.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">All results and methods →</a></div>
+    <div class="note-box"><span>Each number is a median of runs on the same day: December 26, 2026 for the last two, December 21 for the others. Laravel ran with OPcache and JIT on both servers. A real application spends most of its time in PHP and the database, so expect a gain closer to the Laravel result.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">All results and methods →</a></div>
   </div>
 </section>
 
 <section class="sec" id="download">
   <div class="wrap" id="install">
-    <div class="sec-head"><h2>Download version 1.1.1</h2><p>Released December 23, 2026. For 64-bit Intel and AMD processors.</p></div>
+    <div class="sec-head"><h2>Download version 1.2.0</h2><p>Released December 26, 2026. For 64-bit Intel and AMD processors.</p></div>
     <div class="dl">
       <div class="dl-card">
         <div class="dl-actions">
-          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip">
+          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Windows</span><span class="dl-btn-sub">ZIP, nothing to install</span></span></span>
             <span class="dl-size">5.0 MB</span></a>
-          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb">
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Debian and Ubuntu</span><span class="dl-btn-sub">.deb package with a systemd service</span></span></span>
             <span class="dl-size">3.7 MB</span></a>
-          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz">
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-linux-x86_64.tar.gz">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Other Linux</span><span class="dl-btn-sub">.tar.gz, runs from any folder</span></span></span>
-            <span class="dl-size">5.1 MB</span></a>
+            <span class="dl-size">5.2 MB</span></a>
         </div>
         <div class="dl-meta">
-          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/SHA256SUMS">SHA-256 checksums</a>
-          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/SHA256SUMS">SHA-256 checksums</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Release notes</a>
           <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">All releases</a>
           <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
         </div>
@@ -260,7 +260,7 @@ server: HamsterWheel/1.1.1
         <p class="dl-req">For PHP applications you also need PHP. Version 8.5.12 or later is recommended.</p>
       </div>
     </div>
-    <div class="tabs" role="tablist" data-tabs="install" aria-label="Download version 1.1.1">
+    <div class="tabs" role="tablist" data-tabs="install" aria-label="Download version 1.2.0">
       <button role="tab" id="t-docker" aria-controls="install-docker" aria-selected="true" data-hash="install-docker" type="button">Docker</button>
       <button role="tab" id="t-windows" aria-controls="install-windows" aria-selected="false" data-hash="install-windows" type="button">Windows</button>
       <button role="tab" id="t-deb" aria-controls="install-deb" aria-selected="false" data-hash="install-deb" type="button">Debian, Ubuntu</button>
@@ -269,29 +269,29 @@ server: HamsterWheel/1.1.1
     </div>
     <div class="panel" role="tabpanel" id="install-docker" aria-labelledby="t-docker">
       <h3 class="panel-title">Docker</h3>
-<div class="cmd"><div class="cmd-head">Docker</div><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.1</pre></div>
+<div class="cmd"><div class="cmd-head">Docker</div><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.2.0</pre></div>
       <div class="panel-foot"><span>The image runs as a normal user, not root.</span><a href="/docs/docker/">Full guide →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-windows" aria-labelledby="t-windows">
       <h3 class="panel-title">Windows</h3>
-<div class="cmd"><div class="cmd-head">Windows</div><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip -OutFile hamster-wheel.zip
+<div class="cmd"><div class="cmd-head">Windows</div><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.1.1-windows-x86_64
+cd C:\hamster-wheel-1.2.0-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml</pre></div>
       <div class="panel-foot"><span>Works on Windows 10, 11 and Server 2019 or later.</span><a href="/docs/windows/">Full guide →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-deb" aria-labelledby="t-deb">
       <h3 class="panel-title">Debian, Ubuntu</h3>
-<div class="cmd"><div class="cmd-head">Debian, Ubuntu</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb
-sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
+<div class="cmd"><div class="cmd-head">Debian, Ubuntu</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb
+sudo dpkg -i hamster-wheel_1.2.0-1_amd64.deb
 sudo systemctl enable --now hamster-wheel</pre></div>
       <div class="panel-foot"><span>Needs Debian 12, Ubuntu 22.04 or later.</span><a href="/docs/linux/">Full guide →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-tarball" aria-labelledby="t-tarball">
       <h3 class="panel-title">Other Linux</h3>
-<div class="cmd"><div class="cmd-head">Other Linux</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.1-linux-x86_64
+<div class="cmd"><div class="cmd-head">Other Linux</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.2.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.2.0-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml</pre></div>
       <div class="panel-foot"><span>Needs glibc 2.34 or later.</span><a href="/docs/linux/#tarball">Full guide →</a></div>
     </div>
@@ -455,7 +455,7 @@ cargo build --release --locked
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Release notes v1.2.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

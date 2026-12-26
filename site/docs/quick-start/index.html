@@ -49,7 +49,7 @@
    "description": "Get a page on screen in a few minutes, then replace it with your own site.",
    "url": "https://hamsterwheel.konexforge.com/docs/quick-start/",
    "inLanguage": "en",
-   "dateModified": "2026-12-23",
+   "dateModified": "2026-12-26",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.1</span>
+      <span class="ver">v1.2.0</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -128,17 +128,17 @@
 <p>Pick one. Each serves a welcome page on port 8080.</p>
 <h3 id="start-windows">Windows<a class="anchor" href="#start-windows" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>In PowerShell:</p>
-<div class="cmd"><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip -OutFile hamster-wheel.zip
+<div class="cmd"><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.1.1-windows-x86_64
+cd C:\hamster-wheel-1.2.0-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml</pre></div>
 <h3 id="start-linux">Linux<a class="anchor" href="#start-linux" aria-hidden="true" tabindex="-1">#</a></h3>
-<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.1-linux-x86_64
+<div class="cmd"><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.2.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.2.0-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml</pre></div>
 <h3 id="start-docker">Docker<a class="anchor" href="#start-docker" aria-hidden="true" tabindex="-1">#</a></h3>
-<div class="cmd"><pre tabindex="0">docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.1.1</pre></div>
+<div class="cmd"><pre tabindex="0">docker run --rm --init -p 8080:8080 cmmcmm/hamster-wheel:1.2.0</pre></div>
 <p>Now open &lt;http://localhost:8080&gt;. To stop the server, press <code>Ctrl+C</code>.</p>
 <h2 id="your-files">2. Serve your own files<a class="anchor" href="#your-files" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Make a folder with an <code>index.html</code> in it, for example <code>my-site/public/index.html</code>. Next to <code>public</code>, create <code>my-site/hamster.toml</code>:</p>
@@ -176,7 +176,7 @@ hamster-wheel --config my-site/hamster.toml</pre></div>
 <h2 id="next">Next steps<a class="anchor" href="#next" aria-hidden="true" tabindex="-1">#</a></h2>
 <ul><li>Install it properly, so it starts with the machine: <a href="/docs/windows/">Windows</a>, <a href="/docs/linux/">Linux</a> or <a href="/docs/docker/">Docker</a>.</li><li>Turn on <a href="/docs/https/">HTTPS</a>.</li><li>Run a <a href="/docs/laravel-symfony/">Laravel or Symfony application</a> or <a href="/docs/php-fpm/">classic PHP</a>.</li></ul>
 <div class="pager"><a class="prev" href="/docs/"><small>Previous</small>Overview</a><a class="next" href="/docs/windows/"><small>Next</small>Windows</a></div>
-<p class="doc-meta">For Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/quick-start.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.2.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/quick-start.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#start">1. Start the server</a></li><li><a href="#your-files">2. Serve your own files</a></li><li><a href="#check">3. Check the file, then run</a></li><li><a href="#public">4. Let others reach it</a></li><li><a href="#next">Next steps</a></li></ul></nav></aside>
 </div>
@@ -189,7 +189,7 @@ hamster-wheel --config my-site/hamster.toml</pre></div>
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Release notes v1.2.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

@@ -55,10 +55,10 @@ server: HamsterWheel/{{VERSION}}
       <bench title="PHP worker, minimal script, 32 connections" hamster="45677" frankenphp="24128">
       <bench title="Classic PHP, JSON answer, 16 connections" hamster="36680" frankenphp="18433">
       <bench title="Live events (SSE), 16 connections" hamster="22233" frankenphp="11554">
-      <bench title="Streamed 1 MB answer, 16 connections" hamster="5932" frankenphp="4464">
-      <bench title="Laravel 12 login page, 16 connections" hamster="3493" frankenphp="2946">
+      <bench title="Streamed 1 MB answer, 16 connections" hamster="5673" frankenphp="4481">
+      <bench title="Laravel 12 login page, 16 connections" hamster="5006" frankenphp="2898">
     </div>
-    <div class="note-box"><span>Each number is the median of three runs on December 21, 2026. A real application spends most of its time in PHP and the database, so expect a gain closer to the Laravel result.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">All results and methods →</a></div>
+    <div class="note-box"><span>Each number is a median of runs on the same day: December 26, 2026 for the last two, December 21 for the others. Laravel ran with OPcache and JIT on both servers. A real application spends most of its time in PHP and the database, so expect a gain closer to the Laravel result.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">All results and methods →</a></div>
   </div>
 </section>
 

@@ -49,7 +49,7 @@
    "description": "What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.",
    "url": "https://hamsterwheel.konexforge.com/docs/php-workers/",
    "inLanguage": "en",
-   "dateModified": "2026-12-23",
+   "dateModified": "2026-12-26",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.1</span>
+      <span class="ver">v1.2.0</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -183,13 +183,13 @@ hamster-wheel --version            # Linux and Windows</pre></div>
 <div class="cmd"><div class="cmd-head">hamster.toml</div><pre tabindex="0"><span class="s">[hosts.locations.php]</span>
 <span class="k">opcache</span> = <span class="v">"jit"</span></pre></div>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Value</th><th scope="col">What you get</th></tr></thead><tbody><tr><td><code>on</code></td><td>OPcache</td></tr><tr><td><code>jit</code></td><td>OPcache and JIT</td></tr><tr><td><code>off</code></td><td>Neither, and no message about it</td></tr><tr><td>Not set</td><td>What PHP's own settings say, usually neither</td></tr></tbody></table></div>
-<div class="note"><p><strong>This setting needs a version after 1.1.1.</strong> Version 1.1.1 and older ignore the variable and refuse <code>opcache</code> in the file. With those, use <a href="#opcache-ini">PHP's own settings</a>.</p></div>
-<p><strong>The JIT needs a PHP with a security fix:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with <code>prefork</code> and on Windows (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>). There, <code>jit</code> gives you OPcache without the JIT, and the log says why.</p>
+<div class="note"><p><strong>This setting needs version 1.2.0 or later.</strong> Version 1.1.1 and older ignore the variable and refuse <code>opcache</code> in the file. With those, use <a href="#opcache-ini">PHP's own settings</a>.</p></div>
+<p><strong>The JIT needs a PHP with a security fix:</strong> 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with <code>prefork</code>, and on Windows when <code>php.ini</code> turns OPcache on (<a href="https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m" target="_blank" rel="noopener">CVE-2026-150691</a>). There, <code>jit</code> gives you OPcache without the JIT, and the log says why.</p>
 <h3 id="opcache-gain">What you gain<a class="anchor" href="#opcache-gain" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>Requests per second compared with OPcache off, for a small Laravel 12 application on Linux with PHP 8.5.14, 4 workers and 16 connections:</p>
 <div class="table" tabindex="0"><table><thead><tr><th scope="col">Page</th><th scope="col">OPcache</th><th scope="col">OPcache and JIT</th></tr></thead><tbody><tr><td><code>/login</code></td><td>+3%</td><td>+14%</td></tr><tr><td>Welcome page</td><td>+18%</td><td>+31%</td></tr></tbody></table></div>
 <p>An application with a database, other PHP versions and Windows were not measured, so compare your own pages.</p>
-<p>Each worker keeps its own cache, on top of <code>memory_limit</code>: the four workers together went from 146 MB to 228 MB with both on. On Linux, <code>prefork = true</code> lets them share one, and it was 100 MB.</p>
+<p>Each worker keeps its own cache, on top of <code>memory_limit</code>: the four workers together went from 146 MB to 228 MB with both on. On Linux, <code>prefork = true</code> lets them share one, and it was 100 MB. Windows sets 128 MB aside for each worker's cache, and 64 MB more for the JIT, and shows it as *Commit size*; much less is really in use.</p>
 <h3 id="opcache-check">Check it<a class="anchor" href="#opcache-check" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>The server says in its log and in <code>--validate</code> what PHP really does, and recommends OPcache when it is off and you did not choose that. It starts either way.</p>
 <div class="cmd"><pre tabindex="0">docker logs my-app 2&gt;&amp;1 | grep OPcache</pre></div>
@@ -198,7 +198,7 @@ hamster-wheel --version            # Linux and Windows</pre></div>
   from HAMSTER_PHP_OPCACHE=jit</pre></div>
 <h3 id="opcache-code">When you change code<a class="anchor" href="#opcache-code" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>With OPcache on, a worker also keeps files that PHP reads again for every request, such as templates. <a href="/docs/laravel-symfony/#deploy">Replace the workers</a> after every change. On your development machine, use <code>off</code>, or add <code>opcache.revalidate_freq=0</code> to <code>php.ini</code>, and changed templates show at once.</p>
-<p>On Windows, leave <code>opcache.validate_timestamps</code> at <code>1</code>. With <code>0</code>, <code>reload-workers</code> keeps the old code, and only a restart loads the new one.</p>
+<p>On Windows with OPcache turned on in <code>php.ini</code>, leave <code>opcache.validate_timestamps</code> at <code>1</code>. With <code>0</code>, <code>reload-workers</code> keeps the old code, and only a restart loads the new one.</p>
 <h3 id="opcache-ini">In PHP's own settings<a class="anchor" href="#opcache-ini" aria-hidden="true" tabindex="-1">#</a></h3>
 <p>This works with every version of Hamster Wheel. In your <code>Dockerfile</code>, above the <code>USER</code> line, and then build the image again:</p>
 <div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
@@ -209,6 +209,7 @@ hamster-wheel --version            # Linux and Windows</pre></div>
   | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
 sudo systemctl restart hamster-wheel</pre></div>
 <p>On Windows, write <code>opcache.enable_cli=1</code> and <code>opcache.jit=tracing</code> in the <code>php.ini</code> next to <code>php.exe</code>, and restart the server. For OPcache alone, leave out the <code>opcache.jit</code> settings. Do not use <code>opcache.jit=function</code>: Laravel became slower with it.</p>
+<p>With version 1.2.0 on Windows, use <a href="#opcache">the setting</a> instead of <code>php.ini</code>: it gives each worker a cache of its own. With <code>php.ini</code> the workers share one, and PHP sometimes ends a worker with <code>0xc0000005</code> while it starts. The server then starts it again and says so in the log.</p>
 <h2 id="check">Check what is running<a class="anchor" href="#check" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>The server writes the values in use to its log when it starts:</p>
 <div class="cmd"><pre tabindex="0"><span class="c"># Docker</span>
@@ -234,7 +235,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
 <div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">RUN echo "memory_limit = 256M" &gt; /usr/local/etc/php/conf.d/memory-limit.ini</pre></div>
 <p>Without Docker, change <code>memory_limit</code> in the <code>php.ini</code> that <code>php --ini</code> names. Then build the image again and start a new container, or restart the server.</p>
 <div class="pager"><a class="prev" href="/docs/laravel-symfony/"><small>Previous</small>Laravel and Symfony</a><a class="next" href="/docs/php-fpm/"><small>Next</small>Classic PHP (PHP-FPM)</a></div>
-<p class="doc-meta">For Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.2.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/php-workers.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#default">What you get when you set nothing</a></li><li><a href="#version">Check your version first</a></li><li><a href="#docker">Docker</a></li><li><a href="#file">Without Docker</a></li><li><a href="#settings">The two settings</a></li><li><a href="#sizes">Which values fit your server</a></li><li><a href="#opcache">OPcache and JIT</a></li><li><a href="#check">Check what is running</a></li><li><a href="#signs">What the usual signs mean</a></li><li><a href="#older">Settings for version 1.0.1</a></li></ul></nav></aside>
 </div>
@@ -247,7 +248,7 @@ journalctl -u hamster-wheel -b | grep "worker pool"</pre></div>
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Release notes v1.1.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Release notes v1.2.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

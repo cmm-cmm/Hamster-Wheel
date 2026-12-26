@@ -129,9 +129,9 @@ opcache = "jit"
 | `off` | Neither, and no message about it |
 | Not set | What PHP's own settings say, usually neither |
 
-> **This setting needs a version after 1.1.1.** Version 1.1.1 and older ignore the variable and refuse `opcache` in the file. With those, use [PHP's own settings](#opcache-ini).
+> **This setting needs version 1.2.0 or later.** Version 1.1.1 and older ignore the variable and refuse `opcache` in the file. With those, use [PHP's own settings](#opcache-ini).
 
-**The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork` and on Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). There, `jit` gives you OPcache without the JIT, and the log says why.
+**The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork`, and on Windows when `php.ini` turns OPcache on ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). There, `jit` gives you OPcache without the JIT, and the log says why.
 
 ### What you gain {#opcache-gain}
 
@@ -144,7 +144,7 @@ Requests per second compared with OPcache off, for a small Laravel 12 applicatio
 
 An application with a database, other PHP versions and Windows were not measured, so compare your own pages.
 
-Each worker keeps its own cache, on top of `memory_limit`: the four workers together went from 146 MB to 228 MB with both on. On Linux, `prefork = true` lets them share one, and it was 100 MB.
+Each worker keeps its own cache, on top of `memory_limit`: the four workers together went from 146 MB to 228 MB with both on. On Linux, `prefork = true` lets them share one, and it was 100 MB. Windows sets 128 MB aside for each worker's cache, and 64 MB more for the JIT, and shows it as *Commit size*; much less is really in use.
 
 ### Check it {#opcache-check}
 
@@ -164,7 +164,7 @@ PHP worker pool localhost/: PHP 8.5.14,
 
 With OPcache on, a worker also keeps files that PHP reads again for every request, such as templates. [Replace the workers](docs:laravel-symfony#deploy) after every change. On your development machine, use `off`, or add `opcache.revalidate_freq=0` to `php.ini`, and changed templates show at once.
 
-On Windows, leave `opcache.validate_timestamps` at `1`. With `0`, `reload-workers` keeps the old code, and only a restart loads the new one.
+On Windows with OPcache turned on in `php.ini`, leave `opcache.validate_timestamps` at `1`. With `0`, `reload-workers` keeps the old code, and only a restart loads the new one.
 
 ### In PHP's own settings {#opcache-ini}
 
@@ -185,6 +185,8 @@ sudo systemctl restart hamster-wheel
 ```
 
 On Windows, write `opcache.enable_cli=1` and `opcache.jit=tracing` in the `php.ini` next to `php.exe`, and restart the server. For OPcache alone, leave out the `opcache.jit` settings. Do not use `opcache.jit=function`: Laravel became slower with it.
+
+With version 1.2.0 on Windows, use [the setting](#opcache) instead of `php.ini`: it gives each worker a cache of its own. With `php.ini` the workers share one, and PHP sometimes ends a worker with `0xc0000005` while it starts. The server then starts it again and says so in the log.
 
 ## Check what is running {#check}
 

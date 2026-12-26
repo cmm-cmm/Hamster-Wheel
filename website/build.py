@@ -34,17 +34,17 @@ REPO = "https://github.com/cmm-cmm/Hamster-Wheel"
 
 # Sizes are the GitHub release assets', in decimal megabytes.
 RELEASE = {
-    "VERSION": "1.1.1",
-    "RELEASE_DATE": "2026-12-23",
+    "VERSION": "1.2.0",
+    "RELEASE_DATE": "2026-12-26",
     "ZIP_SIZE": "5.0 MB",
     "DEB_SIZE": "3.7 MB",
-    "TGZ_SIZE": "5.1 MB",
+    "TGZ_SIZE": "5.2 MB",
 }
 _year, _month, _day = (int(part) for part in RELEASE["RELEASE_DATE"].split("-"))
 _months = "January February March April May June July August September October November December".split()
 RELEASE["RELEASE_DATE_EN"] = f"{_months[_month - 1]} {_day}, {_year}"
 RELEASE["RELEASE_DATE_VI"] = f"{_day}/{_month}/{_year}"
-UPDATED = "2026-12-23"  # last content change; dateModified and the sitemap
+UPDATED = "2026-12-26"  # last content change; dateModified and the sitemap
 ASSETS = "5"  # ?v= of site.css and site.js, which are cached for a day
 
 LANGS = ("en", "vi")
