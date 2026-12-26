@@ -187,7 +187,7 @@ observational; correctness does not poll them.
 
 `slow_request_ms = 1000` under `[hosts.locations.php]` writes one `warn` line to
 the server log (`doc/SERVER_LOG.md`) for each request answered later than that.
-Off when absent; available after 1.1.1.
+Off when absent; available since 1.2.0.
 
 ```text
 slow PHP request: GET /report status=200 total_ms=3204 waited_ms=2100 php_ms=1104 pid=4711 pool=example.com/

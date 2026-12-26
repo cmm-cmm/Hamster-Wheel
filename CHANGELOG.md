@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+Faster Laravel, OPcache and JIT with one optional setting, slow requests in the log, restarts under systemd that refuse no connection, and security fixes. **Upgrade if Hamster runs as a reverse proxy**: see Security. The default stays one PHP worker, and a 1.1.1 configuration keeps working unchanged. Two answers differ, for requests or applications that break HTTP's rules: a FastCGI application that answers with a status outside 200 to 599 now gets the client a `502`, and a request to a PHP worker with a `Transfer-Encoding` other than `chunked` a `400`.
+
+With the JIT on both sides, Laravel 12 now answers 1.46 to 1.75 times as many requests per second as FrankenPHP 1.14.1 on the same 4-vCPU host (doc/BENCHMARKS.md, 2026-12-26). Streaming 1 MiB from PHP in 64 KiB pieces stays the weakest measured case, at about 1.2 times.
+
 ### Added
 - **Laravel requests take 20-30% less of PHP's time**: the Laravel worker does Octane's work around a request in one place instead of through some forty event listeners, and no longer builds every middleware twice. What is reset between requests, and in which order, is the same; a test compares both ways in 14 scenarios on Laravel 11, 12 and 13. The part that no request has a say in (the sandbox, the resets) is done while the worker waits for the next request, not while the client does. Used with Laravel 11.18-13.49 and Octane 2.21-2.28, whose code it checks at boot; other versions run as before. `HAMSTER_LARAVEL_FAST_CYCLE=0` in the pool's `env` turns it off (doc/LARAVEL_WORKER_0_4.md, "The request cycle").
 - **A request goes to the worker that has just answered, also while that one cleans up** (`respond_before_cleanup`): its caches still hold the application. With one to three connections on four workers, Laravel answers 6-34% more requests per second. A cleanup that takes longer than 1 ms passes the request on to a free worker.
@@ -19,14 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Proxy` request header dropped at the edge (CVE-2016-5385, httpoxy)**: `Proxy` is now stripped in Rust before routing (`src/header_names.rs`), as well as inside reverse-proxy rewriting, PHP worker request construction, and PSR-7 header mapping, so it never reaches reverse-proxy upstreams, FastCGI backends, PSR-15 apps, or custom PHP workers.
 - **Reverse proxy preserves Hamster's assigned request identifier**: a client nominating the configured `[server.request_id]` header (default `X-Request-Id`) inside `Connection` can no longer strip it before the request reaches the upstream. `[server.request_id].header` now warns, at start and in `--validate`, about unusual punctuation (`_`, `.`, etc.) and server-managed headers (`Proxy`, `X-Forwarded-*`, etc.), and says what the name costs; configurations that use them still start (doc/CONFIGURATION.md).
 - **Colliding unusual header spellings dropped**: when a request sends two or more unusual spellings that collapse to the same hyphenated name without sending the hyphenated form itself (such as `X_Foo-Bar` and `X-Foo_Bar`), all colliding spellings are dropped. Unique unusual names such as `api_key` remain untouched.
-- **Protocol hardening on PHP worker and FastCGI**: PHP workers now reject unsupported `Transfer-Encoding` codings (such as `gzip, chunked` or repeated `Transfer-Encoding`) with `400 Bad Request` and `Connection: close`; FastCGI `Status:` headers now accept only final `200..=599` status codes (rejecting `1xx` injection and malformed codes like `2000`); and both FastCGI and PHP workers reject/strip `Proxy-Connection` as a hop-by-hop response header.
+- **Request trailers through the reverse proxy** follow the same rules as request headers (doc/REVERSE_PROXY_V1.md).
+- **Protocol hardening on PHP worker and FastCGI**: PHP workers now reject unsupported `Transfer-Encoding` codings (such as `gzip, chunked` or repeated `Transfer-Encoding`) with `400 Bad Request` and `Connection: close`; a FastCGI `Status:` header may only name a final status from 200 to 599, and an application that sends any other, such as `600` or `2000`, gets the client a `502`; and both FastCGI and PHP workers reject/strip `Proxy-Connection` as a hop-by-hop response header.
 
 ### Fixed
 - **A `Proxy-Connection` response header from an application no longer ends in `502`**: the server refuses it from a worker, as it does `Connection`, and the PHP adapters now drop it first, as they do `Connection`.
-- **Request trailers through the reverse proxy** follow the same rules as request headers (doc/REVERSE_PROXY_V1.md).
 - **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 
 ### Changed
+- **Security updates are for 1.2.x** (`SECURITY.md`). Users of an older version upgrade.
 - **The proxy closes a connection whose request it could not pass on**: a request with a transfer coding Hamster does not support was refused with `400` and the connection stayed open.
 - **Protocol tests in CI**: HTTP/1.1 requests with an ambiguous end, and HTTP/2 conformance with h2spec (`tests/h2spec.py`).
 - **hyper 1.12.0, Tokio 1.54.2, bytes 1.12.2**: among hyper's fixes, a `Connection: close` wins over a later `keep-alive`, and hop-by-hop headers survive when hyper sets one of the two. hyper stays below 1.13, which hides from the reverse proxy that an upstream sent both `Content-Length` and `Transfer-Encoding`; Hamster closes such a connection instead of reusing it.
@@ -37,7 +44,7 @@ A security release. **Upgrade if Hamster runs as a reverse proxy in front of an 
 
 ### Security
 - **Header names spelled with other punctuation**: a request header that an application would read as one Hamster sets or removes, such as one with an underscore where `X-Forwarded-For` has a hyphen, is now dropped before routing, for the reverse proxy, FastCGI and PHP workers. When a request has both spellings of any other header, only the one with hyphens is passed on. Names with an underscore and no counterpart, like `api_key`, still reach the application. Affects 1.1.0 and earlier.
-- **PHP workers no longer pass on a `Proxy` request header**, as FastCGI already did not (httpoxy, CVE-2016-5385).
+- **PHP workers no longer set `HTTP_PROXY` from a `Proxy` request header**, as FastCGI already did not (httpoxy, CVE-2016-5385). Corrected on 2026-12-26: this entry said that the header itself was no longer passed on. A PSR-15 application could still read it; 1.2.0 drops it.
 
 ### Changed
 - **Security updates are for 1.1.x**: `SECURITY.md` still named 0.9.x. Users of an older version upgrade.
@@ -172,6 +179,8 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.2.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v0.9.1...v1.0.0

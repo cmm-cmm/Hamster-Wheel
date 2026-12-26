@@ -975,7 +975,7 @@ requires `root`; a PHP worker location requires `php.executable` and
 `php.script`. `workers` defaults to 1 and must be 1-64, or `"auto"`; `memory_limit`
 is PHP's own for each worker (16M-1024G or `"-1"`; absent leaves it to
 `php.ini`); `opcache` is `"on"`, `"jit"` or `"off"` (absent leaves OPcache to
-`php.ini`; after 1.1.1). `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
+`php.ini`; since 1.2.0). `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
 `HAMSTER_PHP_OPCACHE` in the server's environment replace the three in every PHP
 location (`doc/PHP_SIZING.md`). `queue_capacity`
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
@@ -992,7 +992,7 @@ that long is replaced; one that has never served is not. Both default OFF and
 share the one-at-a-time recycle slot with `max_requests` and `max_worker_age`
 (`doc/PHP_WORKER.md`, "Recycling"). `slow_request_ms` is an optional number of
 milliseconds, 1 to 3600000, default OFF: a request answered later than that is
-written to the server log (`doc/PHP_WORKER.md`, "Slow requests"; after 1.1.1).
+written to the server log (`doc/PHP_WORKER.md`, "Slow requests"; since 1.2.0).
 `respond_before_cleanup` is a boolean, default
 false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
