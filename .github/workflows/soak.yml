@@ -190,7 +190,15 @@ jobs:
 
       - name: Build the scratch Laravel application
         shell: pwsh
-        run: ./fixtures/php-worker/pms/prepare_scratch_app.ps1
+        run: |
+          # Composer needs extensions the runner's own PHP leaves out.
+          $php = (Resolve-Path php/8.5).Path
+          $ini = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'composer-php')
+          $extensions = 'openssl', 'mbstring', 'fileinfo', 'curl', 'zip', 'sodium', 'sqlite3', 'pdo_sqlite'
+          Set-Content (Join-Path $ini 'php.ini') (@("extension_dir=`"$php\ext`"") + ($extensions | ForEach-Object { "extension=$_" }))
+          $env:PHPRC = $ini
+          $env:PATH = "$php;$env:PATH"
+          ./fixtures/php-worker/pms/prepare_scratch_app.ps1
 
       - name: Build release
         run: cargo build --release --locked
