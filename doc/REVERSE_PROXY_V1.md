@@ -298,10 +298,15 @@ and `X-Real-IP` are removed, and three fields are set from local facts:
 They replace, never append. Other spellings of these names, such as an
 underscore for a hyphen, are removed as well, because an application may read
 them as the same header (`src/header_names.rs`; every handler, not only the
-proxy). A header with an unusual name and no counterpart, like `api_key`, is
-passed on. `Host` is the effective authority when
-`preserve_host = true` (the default) and the configured upstream authority when
-it is `false`. `Forwarded` and `Via` are not generated.
+proxy); when two unusual spellings collapse to the same hyphenated name
+without the hyphenated form present, both are dropped. A unique header with an
+unusual name and no counterpart, like `api_key`, is passed on. A `Proxy`
+request header is always removed (CVE-2016-5385, httpoxy). If
+`[server.request_id]` is configured, Hamster's assigned request-id header is
+restored after hop-by-hop stripping so a client cannot remove it by listing it
+in `Connection`. The same rules hold for request trailers. `Host` is the
+effective authority when `preserve_host = true` (the default) and the
+configured upstream authority when it is `false`. `Forwarded` and `Via` are not generated.
 
 ## Timeouts
 
@@ -363,7 +368,7 @@ Before commit (no response head sent downstream yet):
 | upstream stopped accepting the request body | 504 | `Upstream Progress Timeout` |
 | client stopped sending the body | 408 | `Request Body Timeout` |
 | client body failed or aborted | 400 | `Invalid Request Body` |
-| unsupported request transfer coding | 400 | `Unsupported Transfer-Encoding` |
+| unsupported request transfer coding | 400, and the connection is closed | `Unsupported Transfer-Encoding` |
 | `CONNECT` authority-form or `OPTIONS *` | 400 | `Invalid Path` |
 
 After commit, a failure never becomes a synthetic status or a shorter valid

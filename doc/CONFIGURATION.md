@@ -175,6 +175,9 @@ script = "fixtures/php-worker/worker.php"
 workers = 4
 # PHP's memory_limit for each worker. Absent: what php.ini says, or 128M.
 memory_limit = "256M"
+# PHP's OPcache: "on", "jit" (OPcache and the tracing JIT) or "off". Absent:
+# what PHP's own settings say, which is off when no php.ini turns it on.
+opcache = "jit"
 queue_capacity = 32
 # Ceiling on one application transaction, in seconds. Defaults to 5.
 request_timeout = 30
@@ -643,6 +646,20 @@ trust_incoming = false       # default: a client's value is replaced
 response_header = true       # default: the response carries the identifier
 ```
 
+Two kinds of `header` start with a warning, in the server log and as a
+`warning=request_id` line of `--validate`:
+
+- **Punctuation other than `-`**, such as `X_Request_Id`: when a client also
+  sends another spelling, such as `X-Request-Id`, the application does not
+  receive the identifier. The response and the access record still have it.
+- **A header Hamster sets or removes itself**, such as `X-Forwarded-For`,
+  `X-Real-IP` or `Proxy`: the application may not receive the identifier, or may
+  read it as that header, for example as the client's address.
+
+Use a name of its own with hyphens, such as the default. Headers that frame or
+route a message or carry credentials, such as `Content-Length`, `Host` or
+`Authorization`, are refused.
+
 The identifier is 32 hex digits, unique across processes and restarts. It is
 set as a request header before routing, so a PHP worker or FastCGI script reads
 it as `$_SERVER['HTTP_X_REQUEST_ID']` and a proxied upstream receives the
@@ -663,7 +680,11 @@ the resources it would serve as `key=value` lines and exits 0. Run it before
 `--control reload`, which compiles the same file inside the running server. Any error is
 reported on stderr with exit 1. It starts nothing: no listener is bound, no PHP
 worker is spawned, no log file is created, so it is safe to run on the machine
-that is currently serving. The last line names what it did **not** check:
+that is currently serving. It does run each pool's PHP for a moment, without the
+application, to report its settings: `php_opcache=localhost/
+opcache_setting=php opcache_from=default php=8.5.14 opcache=off jit=off`, and a `warning=` line that recommends OPcache when it is off
+(`doc/PHP_SIZING.md`). A PHP that does not answer is `unknown` there, not an
+error. The last line names what it did **not** check:
 `not_checked=listener_bind,log_write,worker_startup,backend_reachability`.
 
 `--config PATH` may also follow the other option (`--validate --config
@@ -953,8 +974,10 @@ only `static`, `not_found`, and `php_worker` are supported. One host may set
 requires `root`; a PHP worker location requires `php.executable` and
 `php.script`. `workers` defaults to 1 and must be 1-64, or `"auto"`; `memory_limit`
 is PHP's own for each worker (16M-1024G or `"-1"`; absent leaves it to
-`php.ini`). `HAMSTER_PHP_WORKERS` and `HAMSTER_PHP_MEMORY_LIMIT` in the server's
-environment replace both in every PHP location (`doc/PHP_SIZING.md`). `queue_capacity`
+`php.ini`); `opcache` is `"on"`, `"jit"` or `"off"` (absent leaves OPcache to
+`php.ini`; since 1.2.0). `HAMSTER_PHP_WORKERS`, `HAMSTER_PHP_MEMORY_LIMIT` and
+`HAMSTER_PHP_OPCACHE` in the server's environment replace the three in every PHP
+location (`doc/PHP_SIZING.md`). `queue_capacity`
 defaults to `min(workers * 8, 128)` and must be 1-128. Handler-specific fields
 on another handler are errors. `max_requests` is an optional positive request
 count. `max_worker_age` is an optional integer number of seconds and must be at
@@ -967,7 +990,10 @@ finishes that request and is replaced. `max_idle_time` is an optional number of
 seconds, at least 1: a worker that has served and then received nothing for
 that long is replaced; one that has never served is not. Both default OFF and
 share the one-at-a-time recycle slot with `max_requests` and `max_worker_age`
-(`doc/PHP_WORKER.md`, "Recycling"). `respond_before_cleanup` is a boolean, default
+(`doc/PHP_WORKER.md`, "Recycling"). `slow_request_ms` is an optional number of
+milliseconds, 1 to 3600000, default OFF: a request answered later than that is
+written to the server log (`doc/PHP_WORKER.md`, "Slow requests"; since 1.2.0).
+`respond_before_cleanup` is a boolean, default
 false: when true the worker may answer before its per-request cleanup and runs
 no other request until it reports the cleanup done; a request that arrives
 meanwhile may already be written to its pipe, and gets `502` if that cleanup

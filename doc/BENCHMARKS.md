@@ -5454,6 +5454,11 @@ and 1,292-1,404 µs of CPU for the whole process. The same Octane code runs
   about 1.35-1.4x. Reaching 1.5x needs less PHP work per request than
   Octane does, not a faster server.
 
+> Correction, 2026-12-26: the next paragraph takes the static file for the
+> most this host can deliver. It is not: `sendfile` itself is slow here, and
+> writes from memory reach twice FrankenPHP. See "Laravel past 1.5x, and what
+> the 1 MiB stream can reach" (2026-12-26).
+
 **1 MiB stream: the host's ceiling.** Same build, four workers on PHP 8.3.6
 with FFI, C16, server and workers measured separately, two alternated runs:
 
@@ -5726,3 +5731,307 @@ named pipes"), in place of Tokio's blocking adapter over anonymous pipes.
 - INFERENCE: on Windows most of Hamster's CPU per PHP request was the
   blocking adapter's thread hand-offs, not the protocol; the worker path now
   costs about what the static path does.
+
+## Next steps after 1.1.0 (Linux, 2026-12-23)
+
+Prototypes and settings measured for `doc/research/NEXT_STEPS_20261223.md`.
+Raw rows: `benchmarks/results/next_steps_20261223.jsonl`, one `set` per table.
+
+- Host: 4-vCPU Xeon VM, load client (oha 1.17.0) on the same host. Hamster is a
+  release build of `dev` (c4f5872). A new server for every run, arms alternated,
+  medians of 2-7 runs. Laravel 12 with Octane, four workers, 16 connections
+  unless stated.
+- Runs of one arm usually spread 0-10%; one function-JIT arm 40%, static at 32
+  connections about 20%, the FrankenPHP cells up to 19%.
+
+**OPcache and JIT for CLI workers** (PHP 8.5.14, `opcache_jit_8.5.14_*`). RPS
+relative to OPcache off; PSS is the whole process tree.
+
+| Setting | /login | welcome | /hello | PSS /login | PSS /login, prefork |
+|---|---:|---:|---:|---:|---:|
+| OPcache off | 3,123 | 2,251 | 53,279 | 146 MiB | 81 MiB |
+| OPcache | 1.03x | 1.18x | 1.01x | 176 MiB | 85 MiB |
+| tracing JIT | 1.14x | 1.31x | 1.11x | 228 MiB | 100 MiB |
+| function JIT | 0.89x | 1.05x | 1.09x | 260 MiB | 108 MiB |
+
+- FACT: prefork did not change the speed by more than the noise; function JIT
+  adds about 3 s to boot.
+
+**Laravel against FrankenPHP 1.14.1** (`frankenphp_*`; Hamster RPS over
+FrankenPHP RPS, `benchmarks/frankenphp_linux.py`). Hamster runs PHP 8.5.14, or a
+self-built 8.5.13 in the last column; FrankenPHP its own 8.5.13 ZTS.
+
+| Cell | no JIT | JIT in both | JIT in both, PGO-built PHP in Hamster |
+|---|---:|---:|---:|
+| /login W4 C1 | 1.19x | 1.28x | 1.32x |
+| /login W4 C16 | 1.29x | 1.30x | 1.41x |
+| welcome W4 C1 | 1.35x | 1.22x | 1.38x |
+| welcome W4 C16 | 1.32x | 1.30x | 1.47x |
+
+**PGO-built PHP** (`php_pgo_8.5.13`, same compiler and flags): /login 1.07x,
+welcome 1.06x; with tracing JIT 1.24x against 1.14x and 1.21x against 1.12x.
+
+**PGO-built Hamster** (`server_pgo`): server CPU per request 0.88x on /hello,
+static 22 B C32 and /login; RPS 1.09x, 0.99x and 1.05x; 1 MiB stream 1.00x. The
+training load used the same pages, so this is the best case.
+
+**Pages that wait** (`waiting_pages`: a Laravel route that sleeps 20 ms, 64
+connections):
+
+| Workers | RPS | PSS |
+|---|---:|---:|
+| 4 | 183 | 221 MiB |
+| 8 | 362 | 416 MiB |
+| 32 | 1,120 | 1,580 MiB |
+| 8, prefork | 374 | 109 MiB |
+| 32, prefork | 1,497 | 198 MiB |
+| 64, prefork | 2,817 | 317 MiB |
+
+**Shared response cache, prototype** (`response_cache_prototype`): a Laravel
+page with `Cache-Control: public, max-age=60` goes from 3,657 to 81,938 RPS,
+CPU per request from 968 to 24 µs, p99 from 7.8 to 0.39 ms. Not in the product.
+
+## PGO build of Hamster: held-out loads (Linux, 2026-12-23, not kept)
+
+The gain in "PGO-built Hamster" above was measured on the pages the profile was
+made from. Here the profile and the measured loads differ. Raw rows:
+`benchmarks/results/server_pgo_holdout_20261223.jsonl`.
+
+- Same host as above, `dev` at e41d33a, rustc 1.97.0. Base and PGO binaries
+  alternate, five rounds for the first profile and seven for the second; medians
+  of the server's own CPU per request, PGO over base. Spread within one arm
+  4-27% (one arm 49%).
+- Profile A: static 22 B and PHP `/hello` over HTTP/1.1. Profile B: these two, the
+  proxy, a 1 KB PHP POST, static over TLS, and both pages over HTTP/2.
+
+| Load | Profile A | Profile B |
+|---|---:|---:|
+| PHP `/hello` | 0.88 (trained) | 0.88 (trained) |
+| static 22 B | 0.87 (trained) | 0.94 (trained) |
+| static 200 KB | 0.94 | 0.99 |
+| static page, zstd | 0.89 | 0.87 |
+| static, 304 | 0.85 | 0.93 |
+| proxy | 0.97 | 0.89 (trained) |
+| PHP POST | 0.89 | 0.87 (trained) |
+| static over TLS, HTTP/1.1 | 0.97 | 0.87 (trained) |
+| static over TLS, HTTP/2 | **1.10** | 0.84 (trained) |
+| PHP over TLS, HTTP/2 | **1.05** | 0.84 (trained) |
+
+Laravel, never in a profile, with profile B, server and PHP together, seven
+runs: `/login` 1.005 CPU and 0.997 RPS, welcome 0.986 and 1.026, inside the
+noise.
+
+- FACT: a protocol the profile leaves out gets slower, because the compiler
+  treats its code as cold.
+- Decision: not kept. A Laravel page, where the server is a tenth of the CPU,
+  does not get measurably faster. Against that, every release would build twice
+  and run a training load on three platforms, the packages would no longer be
+  reproducible (`doc/LINUX_PACKAGING.md`), and each feature missing from the
+  training load could get slower unnoticed.
+
+## Security hardening A/B: Proxy/header normalization, request_id, worker TE and FastCGI status (GitHub Linux and Windows runners, 2026-12-24)
+
+Release-build A/B check after merging `fix/security-headers-proxy` (`ae10f44`,
+head) against pre-fix `dev` (`19844b1`, base). Changes on the request/response
+path: edge drop of `Proxy` and colliding unusual header spellings in
+`src/header_names.rs`, `request_id::Assigned` preservation in `src/proxy.rs`,
+rejection of unsupported `Transfer-Encoding` in `src/php_worker.rs`, and final
+`200..=599` status + `Proxy-Connection` hardening in `src/fastcgi.rs`.
+
+### Linux A/B (`ubuntu-latest`, GitHub Actions run `51482721958`)
+
+- Host: GitHub `ubuntu-latest`, Intel Xeon 6973P-C, 4 vCPU, shared with the
+  load client. PHP 8.5.4 NTS (`php-cli` + `php-cgi`), `oha 1.17.0`.
+- Driver: `benchmarks/linux_http.py --runs 5` via
+  `.github/workflows/bench-linux.yml`, release builds of `19844b1` (base) and
+  `ae10f44` (head) interleaved `A B B A A B` per cell; warm-up 1,000 requests
+  (200 for FastCGI); 0 unexpected status codes and 0 errors across all 15 cells.
+  Medians across 5 runs; `Overlap` indicates whether the base and head
+  min..max RPS ranges overlapped.
+
+| Cell | Base RPS | Head RPS | Ratio | Overlap | Server µs/req (`b→h`) | p99 ms (`b→h`) | RSS MiB (`b→h`) |
+|---|---:|---:|---:|:---:|---:|---:|---:|
+| static 22 B C1 (50k) | 27,805 | 28,565 | 1.03x | yes | 15.4 → 15.2 | 0.059 → 0.060 | 8.4 → 8.2 |
+| static 22 B C32 (200k) | 158,329 | 159,549 | 1.01x | yes | 9.9 → 10.3 | 0.475 → 0.543 | 9.3 → 9.2 |
+| not_found C1 (100k) | 28,804 | 29,400 | 1.02x | yes | 14.1 → 13.7 | 0.059 → 0.058 | 8.0 → 8.2 |
+| not_found C32 (500k) | 171,593 | 169,987 | 0.99x | yes | 7.9 → 8.4 | 0.386 → 0.459 | 9.1 → 9.1 |
+| php_hello W1 C1 (20k) | 10,935 | 11,480 | 1.05x | yes | 26.5 → 27.5 | 0.125 → 0.125 | 8.4 → 8.1 |
+| php_json W1 C1 (20k) | 10,351 | 11,028 | 1.07x | yes | 26.5 → 27.5 | 0.130 → 0.126 | 8.4 → 8.6 |
+| php_echo 12 B W1 C1 (20k) | 9,227 | 9,121 | 0.99x | yes | 42.0 → 38.5 | 0.146 → 0.144 | 8.6 → 8.6 |
+| php_hello W4 C4 (50k) | 33,820 | 33,714 | 1.00x | yes | 28.8 → 28.6 | 0.200 → 0.199 | 8.8 → 8.7 |
+| php_hello W4 C32 (50k) | 53,693 | 54,018 | 1.01x | yes | 19.0 → 21.4 | 0.844 → 0.792 | 9.7 → 9.7 |
+| php_hello browser W1 C1 (20k) | 10,024 | 9,776 | 0.98x | yes | 27.5 → 27.0 | 0.137 → 0.131 | 8.5 → 8.5 |
+| php_hello browser W4 C32 (50k) | 39,198 | 39,103 | 1.00x | yes | 23.4 → 23.2 | 1.029 → 1.022 | 10.1 → 10.1 |
+| php_page_headers browser W4 C32 (50k) | 36,164 | 36,394 | 1.01x | yes | 25.6 → 25.8 | 1.159 → 1.143 | 10.0 → 10.3 |
+| fcgi_hello K4 C1 (5k) | 7,934 | 8,059 | 1.02x | yes | 30.0 → 38.0 | 0.163 → 0.167 | 8.0 → 8.0 |
+| fcgi_hello K4 C4 (10k) | 21,608 | 21,573 | 1.00x | yes | 38.0 → 37.0 | 0.326 → 0.320 | 8.4 → 8.5 |
+| fcgi_json K4 C16 (10k) | 29,192 | 29,553 | 1.01x | yes | 30.0 → 29.0 | 0.796 → 0.782 | 8.8 → 9.0 |
+
+### Windows A/B (`windows-latest`, GitHub Actions run `51482306510`)
+
+- Host: GitHub `windows-latest`, Intel Xeon 6973P-C, 4 logical processors,
+  shared with the load client. Official PHP 8.5 NTS x64, `oha 1.17.0`.
+- Driver: `.github/workflows/bench-windows.yml`, release builds
+  (`x86_64-pc-windows-msvc`) of `19844b1` (base) and `ae10f44` (head).
+  PHP worker cells (`windows_php_ab.ps1`, 4 workers, `/hello`): 3 interleaved
+  rounds × 20 s after 2,000 warm-up requests. Static 22 B cells
+  (`static_http.ps1`): 5 interleaved rounds, C1=40k, C8/C32=100k, warm-up 2,000.
+
+| Cell | Base RPS (med) | Head RPS (med) | Ratio | Server µs/req (`b→h`) | p99 ms (`b→h`) |
+|---|---:|---:|---:|---:|---:|
+| PHP `/hello` W4 C1 | 8,200 (7,836–8,577) | 7,708 (7,627–8,525) | 0.94x | 54.4 → 56.0 (1.03x) | 0.194 → 0.195 |
+| PHP `/hello` W4 C8 | 26,044 (25,704–26,088) | 26,209 (25,469–26,287) | 1.01x | 60.6 → 59.3 (0.98x) | 0.528 → 0.521 |
+| PHP `/hello` W4 C32 | 25,436 (25,018–25,833) | 25,130 (21,138–25,467) | 0.99x | 61.1 → 61.8 (1.01x) | 1.625 → 1.645 |
+| Static 22 B C1 | 9,657 | 9,715 | 1.01x | 49.61 → 48.05 (0.97x) | 0.144 → 0.144 |
+| Static 22 B C8 | 44,345 | 44,531 | 1.00x | 47.50 → 48.12 (1.01x) | 0.358 → 0.357 |
+| Static 22 B C32 | 46,327 | 47,234 | 1.02x | 46.88 → 46.09 (0.98x) | 1.228 → 1.212 |
+
+- FACT: all 15 Linux cells and all 6 Windows cells overlap within runner noise;
+  the header-heavy browser cells (`php_hello browser W4 C32` 1.00x,
+  `php_page_headers browser W4 C32` 1.01x) and FastCGI cells (1.00x–1.02x) show
+  no measurable regression. Windows PHP C1 p99 stays at 0.195 ms (blocking-pipe
+  path intact).
+
+## Laravel past 1.5x, and what the 1 MiB stream can reach (Linux, 2026-12-26)
+
+Asked for: every cell at 1.5x FrankenPHP, weakest first. `dev` before this work
+is 09a97ca. Raw rows: `benchmarks/results/perf_round_20261226.jsonl`, one `set`
+per table.
+
+- Host: 4-vCPU Xeon VM, client (oha 1.17.0) on the same host; its speed drifts by
+  10-15% within an hour, so arms alternate and only ratios are compared.
+- PHP 8.5.14 NTS in Hamster, FrankenPHP 1.14.1 with its own 8.5.13 ZTS. Four
+  workers each, `respond_before_cleanup`, the same `php.ini` settings.
+
+**Laravel 12 with Octane 2.28, tracing JIT on both sides** (six alternated runs,
+median RPS, range in brackets):
+
+| Cell | FrankenPHP | dev before | now | now / FrankenPHP |
+|---|---:|---:|---:|---:|
+| /login C1 | 875 [862-892] | 1,126 (1.29x) | 1,535 [1,404-1,588] | **1.75x** |
+| /login C16 | 2,898 [2,767-2,919] | 3,996 (1.38x) | 5,006 [4,947-5,049] | **1.73x** |
+| welcome C1 | 644 [565-681] | 718 (1.12x) | 937 [923-965] | **1.46x** |
+| welcome C16 | 2,161 [2,083-2,331] | 2,899 (1.34x) | 3,549 [3,340-3,660] | **1.64x** |
+
+- FACT: welcome C1 is at the line, not over it: 1.46x here, 1.56x in a later
+  set of three runs, single pairs 1.38-1.70x.
+- FACT: without the JIT on either side, and before the third change below:
+  /login 1.50x and 1.67x, welcome 1.38x and 1.50x (C1, C16; three runs).
+
+What changed, each measured against the version without it:
+
+| Change | Gain in RPS |
+|---|---|
+| Octane's request cycle in one place (`laravel_cycle.php`) | PHP's time per request, in one process: /login 692 to 505-538 µs, welcome 881 to 705-725 µs |
+| a request goes to the worker that has just answered | /login C1 +12%, C2 +6%, C3 +34%; nothing from C4 up |
+| the next request's sandbox and resets while the worker waits | welcome C1 +8%, C4 +6%, /login C1 +8%; within the noise at C16 |
+| room for more JIT traces with `opcache = "jit"` (not in the table above) | welcome C1 +9%, C16 +10%, /login 0-2%; FrankenPHP gains 8% from the same lines |
+
+**The other cells against FrankenPHP** (`benchmarks/frankenphp_linux.py`, JIT on,
+three runs; before the third change, which only touches Laravel):
+
+| Cell | Hamster / FrankenPHP |
+|---|---:|
+| static 22 B C1, C32 | 1.99x, 2.90x |
+| worker hello W1 C1, W4 C4, W4 C32 | 1.96x, 1.67x, 2.06x |
+| worker json, echo W1 C1 | 2.01x, 1.76x |
+| classic hello C1, json C16 | 1.93x, 1.74x |
+| stream SSE 20 events C16, C64 | 2.07x, 1.90x |
+| compressed page C1, C32 | 10.4x, 13.9x |
+| **stream 1 MiB in 64 KiB pieces C16** | **1.16x** (1.13-1.27x over the day) |
+
+**Reverse proxy, after the security fixes of 2026-12-24** (five alternated runs,
+a small C upstream; `before` is 19844b1):
+
+| Cell | FrankenPHP | before | dev | now | now / FrankenPHP |
+|---|---:|---:|---:|---:|---:|
+| GET 5 B C1 | 3,612 | 8,298 | 8,304 | 8,359 | 2.31x |
+| GET 5 B C16 | 21,460 | 50,916 | 51,081 | 49,841 | 2.32x |
+| GET 5 B C64 | 21,643 | 70,413 | 71,056 | 69,937 | 3.23x |
+| GET 64 KiB C16 | 15,421 | 29,614 | 29,661 | 30,549 | 1.98x |
+| POST 4 KiB C16 | 16,915 | 47,007 | 48,436 | 48,162 | 2.85x |
+
+- FACT: the fixes cost nothing this can see; runs of one arm spread 5-15%.
+
+**What the 1 MiB stream can reach.** Minimal servers in C on the same port, C16,
+against FrankenPHP's 4,481 RPS with oha (5,086 with a client that only counts
+bytes):
+
+| Server | oha | light client |
+|---|---:|---:|
+| one process, `writev` from memory | 8,397-9,143 (1.9-2.0x) | 10,208-11,005 |
+| one process, `sendfile` | 5,664 (1.26x) | |
+| two processes: the worker copies into a shared 4 MiB ring, the server writes from it | 6,147-7,449 (1.37-1.66x) | 8,250-8,838 |
+| Hamster, PHP 8.5 without FFI | 5,673 (1.27x) | 6,499 (1.28x) |
+
+- FACT: the host is not the limit, as the entry of 2026-12-22 had it.
+- FACT: a worker process and a server process around a shared ring, in C and with
+  no HTTP library, PHP or framing cost, end between 1.37x and 1.66x. Hamster is at
+  76-92% of that.
+- FACT, tried without a gain: rings of 1, 2 and 8 MiB (0.56-0.99x of 4 MiB),
+  starting the ring over at its warm beginning (0.98-1.05x), and announcing 4 or
+  16 pieces at once instead of each (0.83-1.01x).
+- INFERENCE: what stands between this cell and 1.5x is the second copy of the
+  megabyte that a separate PHP process needs. FrankenPHP runs PHP inside the
+  server and writes the piece straight to the socket. PHP writing to the client's
+  socket itself was tried next, and is slower (next section).
+
+Also dropped: a native extension for the adapter (its own code is about 30 of
+705 µs, so 2-4% at best), `opcache.preload` (1-5%), 1 or 2 runtime threads and
+CPU pinning (2% or less), 3 or 5 workers at C16 (no gain). `route:cache` made
+requests slower in both ways of handling them.
+
+## PHP writing a stream straight to the client: prototype (Linux, 2026-12-26, not kept)
+
+Asked for: try it for the 1 MiB stream, the one cell under 1.5x FrankenPHP.
+Same host and versions as the section above. A real worker in Hamster, not a
+mock-up: the server writes the head, waits until all it holds is on the wire and
+sends the worker a duplicate of the client's socket (`SCM_RIGHTS`) for the body of
+that one response; the worker writes whole HTTP chunks and closes its copy; the
+server writes the end and keeps the connection.
+
+1 MiB in 64 KiB pieces, C16, five alternated runs, 1.5 s each:
+
+| | RPS (median, range) | / FrankenPHP | CPU µs server / PHP |
+|---|---:|---:|---:|
+| FrankenPHP | 4,807 [4,660-4,983] | 1.00x | 505 |
+| `dev`, PHP 8.5 without FFI | 5,769 [5,658-6,081] | 1.20x | 273 / 171 |
+| `dev`, PHP 8.3 with FFI | 6,262 [5,459-6,424] | 1.30x | 270 / 136 |
+| PHP writes to the client (needs FFI) | 3,046 [2,929-3,061] | **0.63x** | 124 / 655 |
+| four PHP processes with sockets of their own, no server | 5,373 [5,258-5,575] | 1.12x | 410 |
+
+- FACT: holding the pieces back until 256 KiB or the whole megabyte are together,
+  which a stream must not do, still ends at 0.83-0.85x (three runs).
+- FACT: with one 1 MiB piece it is 0.66x against `dev`'s 1.29x, with four of 256 KiB
+  0.88x against 1.32x.
+- FACT: `/hello` (0.99x) and SSE (1.06x) were not affected.
+- INFERENCE: every write to a socket wakes its reader. A PHP process writes
+  each piece as it comes, 16 writes and wake-ups per response. With the ring,
+  pieces pile up while the server is busy and go out about 350 KiB at a time.
+  The second process costs a copy and saves more than that.
+- Correction: a first run of the four bare PHP processes, not alternated with the
+  others, had given 7,254 RPS, and that was read as 1.62x. Alternated it is 1.12x.
+
+Also found, for a decision that no longer has to be made: a worker that writes to
+its client waits for it. A client that read nothing kept the worker until
+`request_timeout`, after which the server killed it; with the ring, `dev` cuts off
+that client and keeps the worker. The application runs in the same process as the
+borrowed socket and could read or write it until the response ends. PHP needs FFI
+for it, which the official Docker image lacks, and TLS, HTTP/2, compressed
+responses and Windows cannot use it.
+
+**The server writing next to the worker** gives nothing away and was tried first,
+since a C mock-up with each worker and its server thread on one CPU reached
+8,000-8,500 RPS:
+
+| | / FrankenPHP |
+|---|---:|
+| the runtime thread moves to the worker's CPU for each write | 0.78x |
+| a server thread that waits on the worker's pipe and writes the chunks | 0.87x (0.91x with FFI) |
+| four one-worker Hamsters, each pinned to a CPU, four clients | 1.47x (1.55x with FFI) |
+| one Hamster as it is, the same four clients | 1.43x (1.52x with FFI) |
+
+- FACT: with four client processes instead of one, `dev` as it is reaches 1.43x
+  without FFI and 1.52x with it (three runs).
+- INFERENCE: at full load the server's threads never sleep; every design that hands
+  a response to one more thread pays more for waking it than it saves in copying.

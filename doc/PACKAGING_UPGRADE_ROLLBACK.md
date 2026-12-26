@@ -267,8 +267,11 @@ published tag.
   Linux has a tarball, a `.deb` and a container image (`doc/LINUX_PACKAGING.md`),
   and `.github/workflows/release.yml` builds and publishes all of them ("Releasing").
 - No automated upgrade: the sequences here are manual and were run by hand.
-- No side-by-side running of two versions against one listener, and no
-  connection handoff between processes. An upgrade has a gap.
+- No side-by-side running of two versions against one listener, and no handoff
+  of established connections between processes. An upgrade has a gap, except
+  under systemd with the packaged unit: there new connections wait for the new
+  process instead of being refused (`doc/LINUX_PACKAGING.md`, "Restarts without
+  refused connections").
 - Linux: the systemd unit, the service user and the `.deb` were verified on
   Ubuntu 24.04 under systemd in a container; other distributions, RPM and a
   real host are **NOT VERIFIED** (`doc/LINUX_PACKAGING.md`). The `.deb`'s own

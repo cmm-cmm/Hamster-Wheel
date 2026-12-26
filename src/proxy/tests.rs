@@ -667,7 +667,7 @@ async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
     let proxy = Proxy::start(&upstream).await;
     let mut stream = client(proxy.address).await;
     stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX_Forwarded_For: 203.0.113.9\r\nX-Forwarded_Proto: https\r\nX.Real.IP: 203.0.113.9\r\nTransfer_Encoding: chunked\r\nX-Tenant: a\r\nX_Tenant: b\r\napi_key: kept\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy: http://203.0.113.9:8080\r\nX_Forwarded_For: 203.0.113.9\r\nX-Forwarded_Proto: https\r\nX.Real.IP: 203.0.113.9\r\nTransfer_Encoding: chunked\r\nX-Tenant: a\r\nX_Tenant: b\r\nX_Foo-Bar: 1\r\nX-Foo_Bar: 2\r\napi_key: kept\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
     let mut origin = accept(&listener).await;
@@ -701,6 +701,256 @@ async fn other_spellings_of_hamsters_own_headers_never_reach_the_upstream() {
     let (response, _) = read_response(&mut stream, &mut Vec::new(), false).await;
     assert_eq!(status(&response), 200);
     proxy.stop().await;
+}
+
+#[tokio::test]
+async fn request_trailers_follow_the_rules_for_request_headers() {
+    let listener = upstream_listener(None).await;
+    let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+    let proxy = Proxy::start(&upstream).await;
+    let mut stream = client(proxy.address).await;
+    stream
+        .write_all(b"POST /t HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nTrailer: x-checksum, proxy, forwarded, x-forwarded-for, x_real_ip\r\n\r\n5\r\nhello\r\n0\r\nx-checksum: abc\r\nproxy: a\r\nforwarded: a\r\nx-forwarded-for: a\r\nx_real_ip: a\r\n\r\n")
+        .await
+        .unwrap();
+    let mut origin = accept(&listener).await;
+    let mut buffer = Vec::new();
+    read_head(&mut origin, &mut buffer).await.unwrap();
+    let (data, trailers) = read_chunked(&mut origin, &mut buffer).await;
+    assert_eq!(data, b"hello");
+    assert_eq!(trailers.trim(), "x-checksum: abc");
+    drop(origin);
+    drop(stream);
+    proxy.stop().await;
+}
+
+#[tokio::test]
+async fn connection_header_cannot_strip_hamsters_assigned_request_id() {
+    let origin_listener = upstream_listener(None).await;
+    let origin_addr = origin_listener.local_addr().unwrap();
+    let config_src = format!(
+        "[server]\nlisten = \"127.0.0.1:8080\"\n\n\
+         [server.request_id]\nheader = \"X-Custom-Id\"\n\n\
+         [[hosts]]\nname = \"127.0.0.1\"\n\n\
+         [[hosts.locations]]\npath = \"/\"\nhandler = \"proxy\"\n\n\
+         [hosts.locations.proxy]\nupstream = \"http://{origin_addr}\"\n"
+    );
+    let runtime = crate::config::compile_str(&config_src, std::path::Path::new("."))
+        .expect("proxy request_id config compiles");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let (shutdown, shutdown_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::server::serve_listeners(
+        vec![crate::server::Listener::cleartext(listener)],
+        crate::server::Serving::Published(crate::server::Generations::new(Arc::new(runtime))),
+        None,
+        None,
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+
+    let mut stream = client(proxy_addr).await;
+    stream
+        .write_all(
+            b"GET /check HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+              X-Custom-Id: forged\r\n\
+              X-Drop-Me: secret\r\n\
+              Proxy: http://203.0.113.9\r\n\
+              Connection: close, X-Custom-Id, X-Drop-Me\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut origin = accept(&origin_listener).await;
+    let head = read_head(&mut origin, &mut Vec::new()).await.unwrap();
+    origin
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let (resp_head, _) = read_response(&mut stream, &mut Vec::new(), false).await;
+    assert_eq!(status(&resp_head), 200);
+    let assigned = header(&resp_head, "x-custom-id").expect("response carries assigned id");
+    assert_ne!(assigned, "forged");
+    assert_eq!(
+        header(&head, "x-custom-id").as_deref(),
+        Some(assigned.as_str()),
+        "Connection: X-Custom-Id must not strip Hamster's assigned request ID: {head}"
+    );
+    assert!(
+        header(&head, "x-drop-me").is_none(),
+        "ordinary Connection-nominated headers are still stripped: {head}"
+    );
+    assert!(
+        header(&head, "proxy").is_none(),
+        "Proxy header must never reach upstream: {head}"
+    );
+    let _ = shutdown.send(());
+    server.await.unwrap().unwrap();
+}
+
+/// An upstream that keeps every byte it is sent, answers each complete
+/// request with 200 and closes after it.
+fn recording_upstream(listener: TcpListener) -> (Arc<std::sync::Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("accept upstream");
+            let record = Arc::clone(&record);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4_096];
+                while let Ok(count @ 1..) = stream.read(&mut chunk).await {
+                    record.lock().unwrap().extend_from_slice(&chunk[..count]);
+                    request.extend_from_slice(&chunk[..count]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let complete = if head.contains("transfer-encoding: chunked") {
+                        body.ends_with("0\r\n\r\n")
+                    } else {
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length: "))
+                            .map_or(0, |value| value.parse().expect("one plain length"));
+                        body.len() >= length
+                    };
+                    if complete {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (seen, task)
+}
+
+/// Sends `request`, with a second request right behind it, and returns all
+/// that comes back until the proxy closes.
+async fn exchange_with_a_follower(address: SocketAddr, request: &str) -> String {
+    let mut stream = client(address).await;
+    let mut bytes = request.as_bytes().to_vec();
+    bytes.extend_from_slice(
+        b"GET /follower HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    stream.write_all(&bytes).await.expect("send");
+    let mut answer = Vec::new();
+    // A reset after the refusal is as good as an end.
+    let _ = timeout(GUARD, stream.read_to_end(&mut answer))
+        .await
+        .expect("the proxy closes the connection");
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// A message whose end two servers could see in different places is refused,
+/// and what follows it on the connection is never taken as a request: that is
+/// all request smuggling needs. RFC 9112, sections 2.2, 5, 6 and 7.
+#[tokio::test]
+async fn a_request_with_an_ambiguous_end_is_refused_with_all_that_follows() {
+    const TE: &str = "Transfer-Encoding: chunked\r\n\r\n";
+    let post = |rest: &str| format!("POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\n{rest}");
+    let get = |rest: &str| format!("GET /first HTTP/1.1\r\nHost: 127.0.0.1\r\n{rest}\r\n");
+    let cases = [
+        ("unknown coding", post("Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n")),
+        ("chunked not last", post("Transfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\n")),
+        ("coding before chunked", post("Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n")),
+        ("two codings", post("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")),
+        ("tab before coding", post("Transfer-Encoding: \u{b}chunked\r\n\r\n0\r\n\r\n")),
+        ("space before colon", post("Transfer-Encoding : chunked\r\n\r\n0\r\n\r\n")),
+        (
+            "chunked in HTTP/1.0",
+            "POST /first HTTP/1.0\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_owned(),
+        ),
+        ("two lengths", post("Content-Length: 3\r\nContent-Length: 4\r\n\r\nabcd")),
+        ("length list", post("Content-Length: 3, 3\r\n\r\nabc")),
+        ("signed length", post("Content-Length: +3\r\n\r\nabc")),
+        ("negative length", post("Content-Length: -3\r\n\r\nabc")),
+        ("hex length", post("Content-Length: 0x3\r\n\r\nabc")),
+        ("digit separator", post("Content-Length: 1_0\r\n\r\nabcabcabca")),
+        ("chunk size prefix", post(&format!("{TE}0x3\r\nabc\r\n0\r\n\r\n"))),
+        ("chunk size with bare LF", post(&format!("{TE}3\nabc\r\n0\r\n\r\n"))),
+        ("LF in chunk extension", post(&format!("{TE}3;a\nb\r\nabc\r\n0\r\n\r\n"))),
+        ("chunk longer than its size", post(&format!("{TE}3\r\nabcXX0\r\n\r\n"))),
+        ("chunk size overflow", post(&format!("{TE}10000000000000003\r\nabc\r\n0\r\n\r\n"))),
+        ("folded header", get("X-A: b\r\n c\r\n")),
+        ("bare CR in a header", get("X-A: b\rX-B: c\r\n")),
+        ("NUL in a header", get("X-A: b\0c\r\n")),
+        (
+            "space in the target",
+            "GET /first x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_owned(),
+        ),
+        (
+            "unknown version",
+            "GET /first HTTP/1.2\r\nHost: 127.0.0.1\r\n\r\n".to_owned(),
+        ),
+    ];
+    let listener = upstream_listener(None).await;
+    let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+    let (seen, recorder) = recording_upstream(listener);
+    let proxy = Proxy::start(&upstream).await;
+    for (name, request) in cases {
+        let answer = exchange_with_a_follower(proxy.address, &request).await;
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{name}: {answer}");
+        assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{name}: {answer}");
+        let seen = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(!seen.contains("/follower"), "{name}: {seen}");
+        // A body may already be on its way when its framing breaks, but the
+        // upstream never gets the end of it.
+        assert!(!seen.contains("\r\n0\r\n\r\n"), "{name}: {seen}");
+    }
+    proxy.stop().await;
+    recorder.abort();
+}
+
+/// Unusual but unambiguous requests are passed on with one plain framing.
+#[tokio::test]
+async fn an_unusual_request_reaches_the_upstream_with_one_plain_framing() {
+    let cases = [
+        // Transfer-Encoding wins and the connection ends with this request.
+        (
+            "POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            "transfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            false,
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc",
+            "content-length: 3\r\n\r\nabc",
+            true,
+        ),
+        // A length sent as a trailer is not a length.
+        (
+            "POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nContent-Length: 9\r\n\r\n",
+            "transfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            true,
+        ),
+    ];
+    for (request, framing, follower) in cases {
+        let listener = upstream_listener(None).await;
+        let upstream = upstream_with(listener.local_addr().unwrap(), |_| {});
+        let (seen, recorder) = recording_upstream(listener);
+        let proxy = Proxy::start(&upstream).await;
+        let answer = exchange_with_a_follower(proxy.address, request).await;
+        let seen = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        let answers = answer.matches("HTTP/1.1 200 ").count();
+        assert_eq!(answers, 1 + usize::from(follower), "{request}: {answer}");
+        assert_eq!(seen.contains("/follower"), follower, "{request}: {seen}");
+        let first = seen
+            .split("GET /follower")
+            .next()
+            .expect("the first request");
+        assert!(first.ends_with(framing), "{request}: {seen}");
+        assert_eq!(
+            first.matches("content-length").count(),
+            usize::from(framing.starts_with("content-length")),
+            "{seen}"
+        );
+        proxy.stop().await;
+        recorder.abort();
+    }
 }
 
 #[tokio::test]

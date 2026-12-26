@@ -47,7 +47,7 @@ Image Hamster Wheel không có PHP, nên hãy chép máy chủ vào image PHP ch
 
 @@code
 
-Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image.
+Dùng `hamster.toml` ở trang [Laravel và Symfony](docs:laravel-symfony#laravel), với `executable = "/usr/local/bin/php"`. Chép chương trình và thư mục `php-worker` từ cùng một phiên bản image. Để PHP chạy nhanh hơn, hãy bật [OPcache và JIT](docs:php-workers#opcache).
 
 ## Worker và bộ nhớ {#workers}
 

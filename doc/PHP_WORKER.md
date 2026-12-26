@@ -183,6 +183,31 @@ failure was total refusal. Adding a second threshold for partial capacity would
 need its own evidence. These values are
 observational; correctness does not poll them.
 
+## Slow requests
+
+`slow_request_ms = 1000` under `[hosts.locations.php]` writes one `warn` line to
+the server log (`doc/SERVER_LOG.md`) for each request answered later than that.
+Off when absent; available since 1.2.0.
+
+```text
+slow PHP request: GET /report status=200 total_ms=3204 waited_ms=2100 php_ms=1104 pid=4711 pool=example.com/
+```
+
+- `total_ms` runs from the moment the request's body was read to the start of
+  the answer. For a streamed response that is its first part, not its end; the
+  access log's `total_us` covers all of it.
+- `waited_ms` is the time until a worker took the request. A high value means
+  every worker was busy, so look at the other slow lines of that moment or at
+  the number of workers.
+- `php_ms` is the time from there on: the application itself, with its database
+  and API calls.
+- `status=504` is a request that ran into `request_timeout`, and
+  `pid=none` one that no worker took.
+- The query string is left out because it often carries credentials.
+
+The value belongs to the pool, so changing it needs a restart, like the pool's
+other settings. Each request of a pool without the setting costs one check.
+
 ## 0.2.0 Architecture
 
 Milestone 0.2.0 replaces the HTTP-owned single-worker transaction with a fixed
@@ -353,7 +378,11 @@ requests. Total-byte admission and body streaming remain backlog items outside
 envelope.
 
 Startup is all-or-nothing: children start concurrently, all must validate READY,
-and admission is exposed only afterwards. Any partial failure shuts down every
+and admission is exposed only afterwards. On Windows, when `opcache` is not
+set, the first child starts alone and the others follow once it is READY: with
+OPcache on in `php.ini` they share its memory, and one that ends with
+`0xc0000005` is started again, up to three times (`doc/PHP_SIZING.md`, *On
+Windows*). Any partial failure shuts down every
 child that reached READY and kills/reaps failed handshakes. Explicit shutdown
 stops admission, drains accepted jobs, lets in-flight transactions finish, sends
 SHUTDOWN to healthy workers, validates SHUTDOWN_ACK, applies the two-second

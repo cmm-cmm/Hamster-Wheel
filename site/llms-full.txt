@@ -8,6 +8,7 @@ Key facts:
 - Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
 - New PHP code: a configuration reload does not load it. `SIGUSR2` (`docker kill -s USR2`), or `--control reload-workers` on Windows, replaces the workers without dropping a request.
 - PHP workers: `workers` is 1 unless set; one worker handles one request at a time. `workers = "auto"` or `HAMSTER_PHP_WORKERS=auto` gives two per CPU as far as memory allows. `memory_limit` or `HAMSTER_PHP_MEMORY_LIMIT` sets PHP's limit per worker (PHP's own 128M otherwise). The environment wins over the file; the server log shows the values and their origin.
+- OPcache and JIT are recommended and optional; PHP leaves both off for workers. After 1.1.1, `HAMSTER_PHP_OPCACHE=jit` (or `on`, `off`), or `opcache = "jit"` in the file, sets them; with any version, `opcache.enable_cli=1` and `opcache.jit=tracing` in a `php.ini` do.
 - TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
 - A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
 - Hosts are matched exactly, without wildcards; an unknown Host gets 404 unless one host has `default = true`. Locations are longest-prefix, without regular expressions.
@@ -29,7 +30,7 @@ Key facts:
 - [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
 - [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
 - [Laravel, Symfony and PSR-15](https://hamsterwheel.konexforge.com/docs/laravel-symfony/): Keep your PHP application loaded between requests, so each one skips the startup work.
-- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.
+- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.
 - [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/): Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
 - [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/): Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
 - [Operations](https://hamsterwheel.konexforge.com/docs/operations/): Reload, stop, logs, health checks and metrics for a server in use.
@@ -250,7 +251,7 @@ You need this only for PHP applications.
 
 1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.12 or later. Do not use the Thread Safe build.
 2. Unpack it, for example to `C:\php\8.5`.
-3. Copy `php.ini-production` to `php.ini` and turn on the extensions your application needs.
+3. Copy `php.ini-production` to `php.ini` and turn on the extensions your application needs. Recommended: `opcache.enable_cli=1`, since workers run [without OPcache](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache) otherwise.
 4. Check it: `C:\php\8.5\php.exe -v` should print the version and `NTS`.
 
 Then follow [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/), or [classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/#windows) for WordPress and similar applications.
@@ -550,7 +551,7 @@ ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 ```
 
-Use the `hamster.toml` from [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version.
+Use the `hamster.toml` from [Laravel and Symfony](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version. To make PHP faster, turn on [OPcache and JIT](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache).
 
 ## Workers and memory
 
@@ -1114,7 +1115,9 @@ These go in `[hosts.locations.php]`:
 | --- | --- | --- |
 | `workers` | 1 | Handle more requests at once: a number, or `"auto"` |
 | `memory_limit` | PHP's own, often 128 MB | Set what one request may use, such as `"256M"` |
+| `opcache` | PHP's own, usually off | `"jit"` for [OPcache and JIT](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache). Needs a version after 1.1.1 |
 | `request_timeout` | 5 seconds | Stop a request that takes too long. The visitor gets `504` |
+| `slow_request_ms` | off | Write each request answered later than this many milliseconds to the server log, with its wait for a worker and the time PHP took. Needs a version after 1.1.1 |
 | `startup_timeout` | 5 seconds | Allow a slow first start. Use 30 or more for Laravel |
 | `max_requests` | never | Replace a worker after this many requests, against slow memory leaks |
 | `max_worker_memory` | never | Replace a worker whose process is larger than this many bytes |
@@ -1164,7 +1167,7 @@ Your framework's own log works as always. Anything PHP writes to its error outpu
 
 # PHP workers and memory
 
-What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.
+What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.
 
 ## What you get when you set nothing
 
@@ -1262,6 +1265,94 @@ Start there, then adjust:
 - **A page needs much memory**, for an export or images: raise the memory, and lower the number of workers if both no longer fit.
 - **Keep workers × memory below what the server has.** The memory setting is a ceiling, not a reservation: a resting worker uses far less. But when memory runs out, the system kills workers in the middle of a request.
 
+## OPcache and JIT
+
+OPcache keeps PHP's compiled and optimized code. The JIT turns the busiest parts of it into machine code. **PHP leaves both off for workers**, because a worker is a command-line program, and the official PHP images do not change that.
+
+**Both are recommended, and optional.** Your application and Hamster Wheel run without them; with them, PHP is faster.
+
+**In Docker,** set one more environment variable:
+
+```sh
+docker run -d --init --name my-app \
+  -p 8080:8080 \
+  -e HAMSTER_PHP_WORKERS=auto \
+  -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  -e HAMSTER_PHP_OPCACHE=jit \
+  my-app
+```
+
+**Without Docker,** write it in `hamster.toml` and restart the server:
+
+```toml hamster.toml
+[hosts.locations.php]
+opcache = "jit"
+```
+
+| Value | What you get |
+| --- | --- |
+| `on` | OPcache |
+| `jit` | OPcache and JIT |
+| `off` | Neither, and no message about it |
+| Not set | What PHP's own settings say, usually neither |
+
+> **This setting needs a version after 1.1.1.** Version 1.1.1 and older ignore the variable and refuse `opcache` in the file. With those, use [PHP's own settings](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache-ini).
+
+**The JIT needs a PHP with a security fix:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1, or later. With an older one, a worker that is stopped at the wrong moment can damage the others when they share a cache, as they do with `prefork` and on Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). There, `jit` gives you OPcache without the JIT, and the log says why.
+
+### What you gain
+
+Requests per second compared with OPcache off, for a small Laravel 12 application on Linux with PHP 8.5.14, 4 workers and 16 connections:
+
+| Page | OPcache | OPcache and JIT |
+| --- | --- | --- |
+| `/login` | +3% | +14% |
+| Welcome page | +18% | +31% |
+
+An application with a database, other PHP versions and Windows were not measured, so compare your own pages.
+
+Each worker keeps its own cache, on top of `memory_limit`: the four workers together went from 146 MB to 228 MB with both on. On Linux, `prefork = true` lets them share one, and it was 100 MB.
+
+### Check it
+
+The server says in its log and in `--validate` what PHP really does, and recommends OPcache when it is off and you did not choose that. It starts either way.
+
+```sh
+docker logs my-app 2>&1 | grep OPcache
+```
+
+```text
+PHP worker pool localhost/: PHP 8.5.14,
+  OPcache on, JIT on (tracing);
+  from HAMSTER_PHP_OPCACHE=jit
+```
+
+### When you change code
+
+With OPcache on, a worker also keeps files that PHP reads again for every request, such as templates. [Replace the workers](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#deploy) after every change. On your development machine, use `off`, or add `opcache.revalidate_freq=0` to `php.ini`, and changed templates show at once.
+
+On Windows, leave `opcache.validate_timestamps` at `1`. With `0`, `reload-workers` keeps the old code, and only a restart loads the new one.
+
+### In PHP's own settings
+
+This works with every version of Hamster Wheel. In your `Dockerfile`, above the `USER` line, and then build the image again:
+
+```dockerfile Dockerfile
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
+```
+
+On Debian and Ubuntu, with your PHP's version in the path:
+
+```sh
+printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing \
+  opcache.jit_buffer_size=64M \
+  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel
+```
+
+On Windows, write `opcache.enable_cli=1` and `opcache.jit=tracing` in the `php.ini` next to `php.exe`, and restart the server. For OPcache alone, leave out the `opcache.jit` settings. Do not use `opcache.jit=function`: Laravel became slower with it.
+
 ## Check what is running
 
 The server writes the values in use to its log when it starts:
@@ -1297,6 +1388,7 @@ docker stats --no-stream my-app
 | Pages load one after the other | One worker | Set `workers` |
 | `503` with `PHP Worker Queue Full`, and `is full` in the log | Every worker is busy and the queue is full | Look for slow pages, then add workers |
 | `502` with `PHP Worker Unavailable`, or a `500` page, and `Allowed memory size of ... bytes exhausted` in the log | One request needed more than its memory | Raise the memory, or make the page use less |
+| `runs without OPcache, which is recommended but optional` in the log | A recommendation, not a fault | [Turn it on](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache) for faster PHP, or set `off` to end the message |
 | `out of memory` and `SIGKILL` in the log | The container or server ran out of memory | Fewer workers, less memory for each, or a larger container |
 | `may need more memory than there is` at the start | Workers × memory is more than the limit | Lower one of the two before it happens |
 | `504` with `PHP Worker Execution Timeout` | A page took longer than `request_timeout` | Not a memory problem. See [useful settings](https://hamsterwheel.konexforge.com/docs/laravel-symfony/#settings) |

@@ -144,7 +144,7 @@ ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]
 ```
 
-Use the `hamster.toml` from [Laravel and Symfony](docs:laravel-symfony#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version.
+Use the `hamster.toml` from [Laravel and Symfony](docs:laravel-symfony#laravel), with `executable = "/usr/local/bin/php"`. Copy the program and the `php-worker` folder from the same image version. To make PHP faster, turn on [OPcache and JIT](docs:php-workers#opcache).
 
 ## Workers and memory {#workers}
 

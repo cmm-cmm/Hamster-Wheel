@@ -411,11 +411,15 @@ fn validates_php_pool_worker_and_queue_bounds() {
         "memory_limit = \"256MB\"",
         "memory_limit = \"8M\"",
         "memory_limit = \"\"",
+        "opcache = \"true\"",
+        "opcache = \"function\"",
         "queue_capacity = 0",
         "queue_capacity = 129",
         "max_requests = 0",
         "max_worker_age = 0",
         "max_idle_time = 0",
+        "slow_request_ms = 0",
+        "slow_request_ms = 3600001",
         // Below 16 MiB no PHP worker could stay under it after booting.
         "max_worker_memory = 16777215",
         "max_worker_memory = 1099511627777",
@@ -480,6 +484,7 @@ fn validates_php_pool_worker_and_queue_bounds() {
     assert_eq!(pool.max_worker_age(), None);
     assert_eq!(pool.max_worker_memory(), None);
     assert_eq!(pool.max_idle_time(), None);
+    assert_eq!(pool.slow_request(), None);
     // Omitting it must keep the historical five seconds, so making the value
     // configurable does not silently change an existing deployment.
     assert_eq!(
@@ -537,6 +542,13 @@ fn validates_php_pool_worker_and_queue_bounds() {
     assert_eq!(
         pool.max_worker_age(),
         Some(std::time::Duration::from_secs(3600))
+    );
+
+    let source = not_found_config(&format!("{base}slow_request_ms = 750\n"));
+    let runtime = config::compile_str(&source, &temporary.path).unwrap();
+    assert_eq!(
+        runtime.php_worker().unwrap().slow_request(),
+        Some(std::time::Duration::from_millis(750))
     );
 
     let source = not_found_config(&format!("{base}max_idle_time = 300\n"));
@@ -1794,6 +1806,38 @@ fn rejects_unusable_server_log_and_request_id_values() {
             Err(error) => error.to_string(),
         };
         assert!(error.contains(expected), "{section}: {error}");
+    }
+}
+
+/// Every name 1.1.1 started with still starts (the configuration is stable in
+/// 1.x); the ones that cost something say so.
+#[test]
+fn request_id_headers_accepted_by_1_1_1_warn_instead_of_failing() {
+    for (header, expected) in [
+        ("X-Request-Id", None),
+        ("X-Correlation-Id", None),
+        ("X_Request_Id", Some("use x-request-id")),
+        ("X.Trace~Id", Some("use x-trace-id")),
+        ("X-Forwarded-For", Some("sets or removes itself")),
+        ("X_Forwarded_For", Some("sets or removes itself")),
+        ("X-Real-IP", Some("sets or removes itself")),
+        ("Forwarded", Some("sets or removes itself")),
+        ("Proxy", Some("sets or removes itself")),
+        ("Keep-Alive", Some("sets or removes itself")),
+    ] {
+        let section = format!("[server.request_id]\nheader = \"{header}\"");
+        let runtime = config::compile_str(&with_server_section(&section), Path::new("."))
+            .unwrap_or_else(|error| panic!("{header}: {error}"));
+        let warning = runtime.request_id().unwrap().warning();
+        match expected {
+            None => assert_eq!(warning, None, "{header}"),
+            Some(text) => assert!(
+                warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains(text)),
+                "{header}: {warning:?}"
+            ),
+        }
     }
 }
 

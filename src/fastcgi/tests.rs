@@ -2060,3 +2060,27 @@ fn the_head_ends_where_the_earlier_search_found_it() {
         );
     }
 }
+
+#[test]
+fn parse_head_rejects_non_final_statuses_and_strips_proxy_connection() {
+    for bad in [
+        "Status: 100 Continue\r\nContent-Type: text/plain\r\n",
+        "Status: 101 Switching Protocols\r\nContent-Type: text/plain\r\n",
+        "Status: 103 Early Hints\r\nContent-Type: text/plain\r\n",
+        "Status: 600 Custom\r\nContent-Type: text/plain\r\n",
+        "Status: 2000 OK\r\nContent-Type: text/plain\r\n",
+    ] {
+        assert!(
+            super::parse_head(&bytes::Bytes::from_static(bad.as_bytes())).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+
+    let good = bytes::Bytes::from_static(
+        b"Status: 200 OK\r\nProxy-Connection: keep-alive\r\nConnection: close\r\nContent-Type: text/plain\r\n",
+    );
+    let response = super::parse_head(&good).expect("valid 200 response");
+    assert_eq!(response.status(), hyper::StatusCode::OK);
+    assert!(response.headers().get("proxy-connection").is_none());
+    assert!(response.headers().get(hyper::header::CONNECTION).is_none());
+}

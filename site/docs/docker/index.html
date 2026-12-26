@@ -228,7 +228,7 @@ USER hamster-wheel
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
-<p>Use the <code>hamster.toml</code> from <a href="/docs/laravel-symfony/#laravel">Laravel and Symfony</a>, with <code>executable = "/usr/local/bin/php"</code>. Copy the program and the <code>php-worker</code> folder from the same image version.</p>
+<p>Use the <code>hamster.toml</code> from <a href="/docs/laravel-symfony/#laravel">Laravel and Symfony</a>, with <code>executable = "/usr/local/bin/php"</code>. Copy the program and the <code>php-worker</code> folder from the same image version. To make PHP faster, turn on <a href="/docs/php-workers/#opcache">OPcache and JIT</a>.</p>
 <h2 id="workers">Workers and memory<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>One worker handles one request at a time, and <code>memory_limit</code> is what one request may use before PHP stops it. When nothing sets them, you get <strong>1 worker with 128 MB</strong>: 1 is the server's default, and 128 MB is PHP's own, because the official PHP image has no <code>php.ini</code>. That is fine for a first try and too little for real visitors.</p>
 <p>Set both when you start the container:</p>

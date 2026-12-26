@@ -53,10 +53,21 @@ pub const RESERVED: &[&str] = &[
 /// Longest client-sent identifier kept with `trust_incoming`.
 pub const MAX_INCOMING_LEN: usize = 128;
 
+/// The identifier Hamster assigned to a request before routing, carried on
+/// `request.extensions()` so hop-by-hop stripping in the reverse proxy cannot
+/// let a client nominate it for removal via `Connection: <header>`.
+#[derive(Clone, Debug)]
+pub(crate) struct Assigned {
+    pub header: HeaderName,
+    pub value: HeaderValue,
+}
+
 /// `[server.request_id]`, validated.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {
     header: HeaderName,
+    /// `header` is one Hamster sets or removes itself, in some spelling.
+    decided_here: bool,
     trust_incoming: bool,
     response_header: bool,
 }
@@ -64,6 +75,7 @@ pub struct Settings {
 impl Settings {
     pub(crate) fn new(header: HeaderName, trust_incoming: bool, response_header: bool) -> Self {
         Self {
+            decided_here: crate::header_names::is_decided_here(&header),
             header,
             trust_incoming,
             response_header,
@@ -80,6 +92,32 @@ impl Settings {
 
     pub fn response_header(&self) -> bool {
         self.response_header
+    }
+
+    /// The identifier as the proxy keeps it for the upstream. `None` when the
+    /// header is one Hamster decides, which the proxy treats as such.
+    pub(crate) fn assigned(&self, value: &HeaderValue) -> Option<Assigned> {
+        (!self.decided_here).then(|| Assigned {
+            header: self.header.clone(),
+            value: value.clone(),
+        })
+    }
+
+    /// What the configured name costs, for startup, reload and `--validate`.
+    /// Such names were accepted in 1.0, so they are not refused in 1.x.
+    pub fn warning(&self) -> Option<String> {
+        let header = &self.header;
+        if self.decided_here {
+            return Some(format!(
+                "header {header} is one the server sets or removes itself: an application may not receive the identifier, or may read it as that header; use a name of its own, such as {DEFAULT_HEADER}"
+            ));
+        }
+        crate::header_names::has_unusual_punctuation(header).then(|| {
+            let usual = crate::header_names::usual_spelling(header);
+            format!(
+                "header {header} has punctuation other than '-': when a client also sends another spelling of it, such as {usual}, the application does not receive the identifier; use {usual}"
+            )
+        })
     }
 
     /// Sets the request's identifier, keeping a trusted one, and returns it.

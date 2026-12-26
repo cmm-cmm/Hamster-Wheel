@@ -12,12 +12,16 @@
 //! default. The default stays 1 worker for all of 1.x
 //! (`doc/PACKAGING_UPGRADE_ROLLBACK.md`, *Compatibility*).
 
-use std::{fmt, path::Path, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, fmt, process::Stdio, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Deserializer, de};
 
+use tokio::task::JoinSet;
+
 use crate::{
+    config::RuntimeConfig,
     host_limits::{HostLimits, MemoryLimit},
+    php_opcache::{self, Opcache, OpcacheSetting},
     php_worker::MAX_WORKERS,
 };
 
@@ -25,6 +29,9 @@ use crate::{
 pub const WORKERS_ENV: &str = "HAMSTER_PHP_WORKERS";
 /// Overrides `memory_limit` of every `php_worker` location.
 pub const MEMORY_LIMIT_ENV: &str = "HAMSTER_PHP_MEMORY_LIMIT";
+
+/// Overrides `opcache` of every `php_worker` location.
+pub const OPCACHE_ENV: &str = "HAMSTER_PHP_OPCACHE";
 
 /// `php.workers` when neither the file nor the environment sets it.
 pub const DEFAULT_WORKERS: usize = 1;
@@ -39,7 +46,7 @@ const UNLIMITED_WORKER_ALLOWANCE: u64 = 256 * MIB;
 const MIN_MEMORY_LIMIT: u64 = 16 * MIB;
 const MAX_MEMORY_LIMIT: u64 = 1024 * 1024 * MIB;
 /// How long the PHP probe at start may take before its answer is given up.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `workers`: a number, or `"auto"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,11 +167,12 @@ fn php_bytes(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(unit)
 }
 
-/// The two settings as the environment gives them.
+/// The settings as the environment gives them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
     workers: Option<WorkersSetting>,
     memory_limit: Option<MemoryLimitSetting>,
+    opcache: Option<OpcacheSetting>,
 }
 
 impl Overrides {
@@ -194,6 +202,12 @@ impl Overrides {
                 .map(|value| {
                     MemoryLimitSetting::parse(&value)
                         .map_err(|error| format!("environment variable {MEMORY_LIMIT_ENV} {error}"))
+                })
+                .transpose()?,
+            opcache: value(OPCACHE_ENV)
+                .map(|value| {
+                    OpcacheSetting::parse(&value)
+                        .map_err(|error| format!("environment variable {OPCACHE_ENV} {error}"))
                 })
                 .transpose()?,
         })
@@ -230,6 +244,10 @@ pub struct PoolSizing {
     pub memory_limit: Option<MemoryLimitSetting>,
     pub memory_origin: Origin,
     replaced_memory: Option<MemoryLimitSetting>,
+    /// `None` leaves OPcache to PHP and its `php.ini`.
+    pub opcache: Option<OpcacheSetting>,
+    pub opcache_origin: Origin,
+    replaced_opcache: Option<OpcacheSetting>,
     limits: HostLimits,
     /// What `"auto"` gives here, whether or not it is in use.
     pub auto_workers: usize,
@@ -241,6 +259,7 @@ impl PoolSizing {
     pub fn new(
         file_workers: Option<WorkersSetting>,
         file_memory: Option<MemoryLimitSetting>,
+        file_opcache: Option<OpcacheSetting>,
         overrides: &Overrides,
         limits: HostLimits,
         pools: usize,
@@ -253,6 +272,11 @@ impl PoolSizing {
         let (memory_limit, memory_origin) = match (&overrides.memory_limit, &file_memory) {
             (Some(limit), _) => (Some(limit.clone()), Origin::Environment),
             (None, Some(limit)) => (Some(limit.clone()), Origin::File),
+            (None, None) => (None, Origin::Default),
+        };
+        let (opcache, opcache_origin) = match (overrides.opcache, file_opcache) {
+            (Some(setting), _) => (Some(setting), Origin::Environment),
+            (None, Some(setting)) => (Some(setting), Origin::File),
             (None, None) => (None, Origin::Default),
         };
         let auto_workers = auto_workers(limits, memory_limit.as_ref(), pools);
@@ -271,6 +295,11 @@ impl PoolSizing {
                 .filter(|file| Some(file) != memory_limit.as_ref()),
             memory_limit,
             memory_origin,
+            opcache,
+            opcache_origin,
+            replaced_opcache: file_opcache
+                .filter(|_| opcache_origin == Origin::Environment)
+                .filter(|file| Some(*file) != opcache),
             limits,
             auto_workers,
         }
@@ -337,6 +366,11 @@ impl PoolSizing {
         )
     }
 
+    /// Where `opcache` came from, for the log.
+    pub fn opcache_source(&self) -> String {
+        php_opcache::describe_setting(self.opcache, self.opcache_origin, self.replaced_opcache)
+    }
+
     /// What an operator should hear about unasked, if anything.
     pub fn warnings(&self, php: Option<&PhpSettings>) -> Vec<String> {
         let mut warnings = Vec::new();
@@ -398,37 +432,65 @@ fn auto_workers(
     by_cpu.min(by_memory).clamp(1, MAX_WORKERS)
 }
 
-/// What the PHP binary reports about itself.
+/// What PHP reports about itself when it is started as a pool starts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpSettings {
     pub memory_limit: String,
     /// The file that sets it, or `None` when none does.
     pub ini_file: Option<String>,
+    /// `None` when PHP stopped before it came to that.
+    pub opcache: Option<Opcache>,
 }
 
-/// Prints `memory_limit` and, on a second line, the last of PHP's files that
-/// sets it: later files win.
+/// Starts every line of the probe's answer. PHP can write its own messages to
+/// the same output before it, such as an extension it cannot load.
+const PROBE_LINE: &str = "hamster-probe ";
+
+/// Prints one `name=value` line per fact. A setting's file is the last of
+/// PHP's files that sets it: later files win.
 const PROBE: &str = r#"
-$from = '';
+$say = function ($name, $value) { echo "\nhamster-probe $name=$value\n"; };
+$from = [];
 $files = explode(',', (string) php_ini_loaded_file() . ',' . (string) php_ini_scanned_files());
 foreach (array_filter(array_map('trim', $files)) as $file) {
     $settings = @parse_ini_file($file, false, INI_SCANNER_RAW);
-    if (is_array($settings) && isset($settings['memory_limit'])) {
-        $from = $file;
+    foreach (is_array($settings) ? $settings : [] as $name => $value) {
+        $from[$name] = $file;
     }
 }
-echo ini_get('memory_limit'), "\n", $from, "\n";
+$say('memory_limit', ini_get('memory_limit'));
+$say('memory_limit.file', $from['memory_limit'] ?? '');
 "#;
 
-/// Asks a PHP binary for its `memory_limit` and where it read it.
+/// Asks each pool's PHP about its settings, by the pool's label. Each pool on
+/// its own, since `php.env` can name another `php.ini`.
 ///
-/// Only for the start-up report, so a binary that cannot answer, or not in
-/// time, costs nothing but the detail.
-pub async fn probe(executable: &Path) -> Option<PhpSettings> {
-    let mut command = tokio::process::Command::new(executable);
+/// Only for the report at start and in `--validate`, so a PHP that cannot
+/// answer, or not in time, costs nothing but the detail.
+pub async fn ask_php(config: &RuntimeConfig) -> BTreeMap<String, PhpSettings> {
+    let mut probes = JoinSet::new();
+    for pool in config.php_workers() {
+        let pool = Arc::clone(pool);
+        probes.spawn(async move {
+            // The workers may not be started yet, or never, as in `--validate`.
+            pool.check_jit().await;
+            (pool.label().to_owned(), probe(pool.php_command()).await)
+        });
+    }
+    let mut settings = BTreeMap::new();
+    while let Some(answer) = probes.join_next().await {
+        if let Ok((label, Some(answer))) = answer {
+            settings.insert(label, answer);
+        }
+    }
+    settings
+}
+
+async fn probe(mut command: tokio::process::Command) -> Option<PhpSettings> {
     command
-        .arg("-r")
-        .arg(PROBE)
+        // The application's preload script is not run a second time for this.
+        .args(["-d", "opcache.preload=", "-r"])
+        .arg([PROBE, php_opcache::PROBE].concat())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -443,17 +505,21 @@ pub async fn probe(executable: &Path) -> Option<PhpSettings> {
 }
 
 fn parse_probe(answer: &str) -> Option<PhpSettings> {
-    let mut lines = answer.lines().map(str::trim);
-    let memory_limit = lines.next().filter(|value| !value.is_empty())?.to_owned();
-    if memory_limit != "-1" && php_bytes(&memory_limit).is_none() {
+    let answer: BTreeMap<_, _> = answer
+        .lines()
+        .filter_map(|line| line.strip_prefix(PROBE_LINE)?.trim_end().split_once('='))
+        .collect();
+    let memory_limit = *answer.get("memory_limit")?;
+    if memory_limit != "-1" && php_bytes(memory_limit).is_none() {
         return None;
     }
     Some(PhpSettings {
-        memory_limit,
-        ini_file: lines
-            .next()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
+        memory_limit: memory_limit.to_owned(),
+        ini_file: answer
+            .get("memory_limit.file")
+            .filter(|file| !file.is_empty())
+            .map(|file| (*file).to_owned()),
+        opcache: Opcache::read(&answer),
     })
 }
 
@@ -526,7 +592,7 @@ mod tests {
         let machine = limits(2, 2048);
         let none = Overrides::default();
         let sizing = |file, memory: Option<&str>, overrides: &Overrides| {
-            PoolSizing::new(file, memory.map(size), overrides, machine, 1)
+            PoolSizing::new(file, memory.map(size), None, overrides, machine, 1)
         };
 
         let default = sizing(None, None, &none);
@@ -580,6 +646,32 @@ mod tests {
     }
 
     #[test]
+    fn opcache_comes_from_the_environment_then_the_file_then_php() {
+        let environment = overrides(&[(OPCACHE_ENV, "Jit")]).unwrap();
+        let none = Overrides::default();
+        let source = |file, overrides: &Overrides| {
+            let sizing = PoolSizing::new(None, None, file, overrides, limits(2, 1024), 1);
+            (sizing.opcache, sizing.opcache_source())
+        };
+        let on = Some(OpcacheSetting::On);
+        assert_eq!(
+            source(on, &environment),
+            (
+                Some(OpcacheSetting::Jit),
+                "from HAMSTER_PHP_OPCACHE=jit, replacing on in the file".to_owned()
+            )
+        );
+        assert_eq!(source(on, &none).0, on);
+        assert_eq!(source(None, &none), (None, "PHP's own settings".to_owned()));
+        assert_eq!(overrides(&[(OPCACHE_ENV, "")]).unwrap(), none);
+        let error = overrides(&[(OPCACHE_ENV, "yes")]).unwrap_err();
+        assert_eq!(
+            error,
+            "environment variable HAMSTER_PHP_OPCACHE must be \"on\", \"jit\" or \"off\", not \"yes\""
+        );
+    }
+
+    #[test]
     fn memory_limits_are_the_sizes_php_reads_as_written() {
         assert_eq!(size("256M").bytes, Some(256 * MIB));
         assert_eq!(size(" 1g ").as_str(), "1G");
@@ -594,10 +686,11 @@ mod tests {
 
     #[test]
     fn the_summary_says_where_the_defaults_come_from() {
-        let sizing = PoolSizing::new(None, None, &Overrides::default(), limits(2, 1024), 1);
+        let sizing = PoolSizing::new(None, None, None, &Overrides::default(), limits(2, 1024), 1);
         let php = PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: None,
         };
         assert_eq!(
             sizing.summary(Some(&php)),
@@ -614,6 +707,7 @@ mod tests {
         let auto = PoolSizing::new(
             Some(WorkersSetting::Auto),
             None,
+            None,
             &Overrides::default(),
             limits(2, 1024),
             1,
@@ -622,6 +716,7 @@ mod tests {
             auto.summary(Some(&PhpSettings {
                 memory_limit: "-1".to_owned(),
                 ini_file: Some("/etc/php/8.5/cli/php.ini".to_owned()),
+                opcache: None,
             })),
             "4 workers (workers = \"auto\", from 2 CPUs and a 1024 MiB memory limit); \
              memory_limit per worker -1 (from /etc/php/8.5/cli/php.ini)"
@@ -634,6 +729,7 @@ mod tests {
         let sizing = PoolSizing::new(
             Some(WorkersSetting::Count(16)),
             None,
+            None,
             &Overrides::default(),
             limits(1, 256),
             1,
@@ -642,6 +738,7 @@ mod tests {
         let warnings = sizing.warnings(Some(&PhpSettings {
             memory_limit: "128M".to_owned(),
             ini_file: None,
+            opcache: None,
         }));
         assert_eq!(warnings.len(), 1);
         assert!(
@@ -652,22 +749,33 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_answer_is_two_lines() {
+    fn the_probe_answer_is_read_past_what_else_php_prints() {
+        let answer = |lines: &str| parse_probe(lines);
         assert_eq!(
-            parse_probe("128M\n\n"),
+            answer("\nhamster-probe memory_limit=128M\n\nhamster-probe memory_limit.file=\n"),
             Some(PhpSettings {
                 memory_limit: "128M".to_owned(),
-                ini_file: None
+                ini_file: None,
+                opcache: None,
             })
         );
+        // display_startup_errors writes to standard output on the command line.
+        let settings = answer(
+            "PHP Warning:  PHP Startup: Unable to load dynamic library 'nope'\r\n\
+             hamster-probe memory_limit=-1\r\n\
+             hamster-probe memory_limit.file=/etc/a=b/php.ini\r\n\
+             hamster-probe php=8.3.6\r\nhamster-probe php_id=80306\r\n\
+             hamster-probe opcache=0\r\n",
+        )
+        .unwrap();
+        assert_eq!(settings.memory_limit, "-1");
+        assert_eq!(settings.ini_file.as_deref(), Some("/etc/a=b/php.ini"));
         assert_eq!(
-            parse_probe("-1\n/etc/php.ini\n")
-                .unwrap()
-                .ini_file
-                .as_deref(),
-            Some("/etc/php.ini")
+            settings.opcache.unwrap().fields(),
+            "php=8.3.6 opcache=missing jit=off"
         );
-        assert_eq!(parse_probe(""), None);
-        assert_eq!(parse_probe("PHP Warning: something\n128M\n"), None);
+        assert_eq!(answer(""), None);
+        assert_eq!(answer("PHP Warning: something\n128M\n"), None);
+        assert_eq!(answer("hamster-probe memory_limit=lots\n"), None);
     }
 }

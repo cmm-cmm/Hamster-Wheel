@@ -819,6 +819,14 @@ impl Body for RequestBody {
                 if inner.is_end_stream() {
                     progress.finish(RequestState::Complete);
                 }
+                // The rules for request headers hold for trailers too.
+                let frame = match frame.into_trailers() {
+                    Ok(mut trailers) => {
+                        crate::header_names::drop_from_trailers(&mut trailers);
+                        Frame::trailers(trailers)
+                    }
+                    Err(data) => data,
+                };
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => {
@@ -1002,7 +1010,7 @@ pub(crate) async fn serve(
     let is_head = request.method() == Method::HEAD;
     let (mut request, progress) = match rewrite_request(&upstream.config, request, connection) {
         Ok(prepared) => prepared,
-        Err((status, message)) => return simple_response(status, message),
+        Err((status, message)) => return malformed_request(status, message),
     };
     lease.request.clone_from(&progress);
 
@@ -1140,7 +1148,7 @@ async fn serve_websocket<'a>(
     lease.poolable = false;
     let mut request = match rewrite_request(&upstream.config, request, connection) {
         Ok((request, _)) => request,
-        Err((status, message)) => return simple_response(status, message),
+        Err((status, message)) => return malformed_request(status, message),
     };
     // `rewrite_request` stripped both as hop-by-hop; this hop asks again.
     let headers = request.headers_mut();
@@ -1396,6 +1404,17 @@ fn into_downstream_response(
     Response::from_parts(parts, ResponseBody::proxy(body))
 }
 
+/// Refuses a request that cannot be passed on, and ends its connection: a
+/// server in front may have read the same bytes differently, so what follows
+/// them is not taken as another request. HTTP/2 and HTTP/3 drop the header.
+fn malformed_request(status: StatusCode, message: &'static str) -> HandlerResponse {
+    let mut response = simple_response(status, message);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
 /// The request to send upstream, and its body progress when it has a body.
 type UpstreamRequest = (Request<RequestBody>, Option<Arc<RequestProgress>>);
 
@@ -1434,9 +1453,23 @@ fn rewrite_request(
     }
     let declared_zero_length = parts.headers.contains_key(header::CONTENT_LENGTH);
     let wants_trailers = te_accepts_trailers(&parts.headers);
+    // Gone already when another spelling of its name was in the request.
+    let assigned_request_id = parts
+        .extensions
+        .remove::<crate::request_id::Assigned>()
+        .filter(|assigned| parts.headers.contains_key(&assigned.header));
 
     let headers = &mut parts.headers;
     remove_hop_by_hop(headers);
+    // Restore Hamster's own assigned request identifier if a client tried to
+    // strip it via `Connection: <request_id.header>`.
+    if let Some(assigned) = assigned_request_id {
+        headers.insert(assigned.header, assigned.value);
+    }
+    // Defense in depth for CVE-2016-5385 (httpoxy): never forward a `Proxy`
+    // request header to an upstream backend even when called outside
+    // `RequestService`.
+    headers.remove(&crate::header_names::PROXY);
     // Hyper decoded the downstream framing and re-encodes it from the body.
     headers.remove(header::CONTENT_LENGTH);
     // Hamster answers the expectation on its own hop when the body is first

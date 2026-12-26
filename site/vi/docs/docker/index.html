@@ -228,7 +228,7 @@ USER hamster-wheel
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/hamster-wheel"]
 CMD ["--config", "/etc/hamster-wheel/hamster.toml"]</pre></div>
-<p>Dùng <code>hamster.toml</code> ở trang <a href="/vi/docs/laravel-symfony/#laravel">Laravel và Symfony</a>, với <code>executable = "/usr/local/bin/php"</code>. Chép chương trình và thư mục <code>php-worker</code> từ cùng một phiên bản image.</p>
+<p>Dùng <code>hamster.toml</code> ở trang <a href="/vi/docs/laravel-symfony/#laravel">Laravel và Symfony</a>, với <code>executable = "/usr/local/bin/php"</code>. Chép chương trình và thư mục <code>php-worker</code> từ cùng một phiên bản image. Để PHP chạy nhanh hơn, hãy bật <a href="/vi/docs/php-workers/#opcache">OPcache và JIT</a>.</p>
 <h2 id="workers">Worker và bộ nhớ<a class="anchor" href="#workers" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Mỗi worker xử lý một request tại một thời điểm, còn <code>memory_limit</code> là lượng bộ nhớ một request được dùng trước khi PHP dừng nó. Nếu không đặt gì, bạn có <strong>1 worker với 128 MB</strong>: số 1 là mặc định của máy chủ, còn 128 MB là mặc định của PHP, vì image PHP chính thức không có <code>php.ini</code>. Mức đó đủ để chạy thử, nhưng quá ít cho khách thật.</p>
 <p>Đặt cả hai khi chạy container:</p>

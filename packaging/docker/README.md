@@ -17,13 +17,13 @@
 
 | Tag | Architecture | Base image | User |
 | --- | --- | --- | --- |
-| `1.1.1`, `latest` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
+| `1.2.0`, `latest` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.1.0` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.0.1` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.0.0` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `0.9.1` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 
-The same images are on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.1.1`
+The same images are on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.2.0`
 
 **1.0.0 was the first stable release.** The configuration file, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
 
@@ -47,7 +47,7 @@ docker run -d --init \
   --name hamster-wheel \
   -p 8080:8080 \
   -p 127.0.0.1:9090:9090 \
-  cmmcmm/hamster-wheel:1.1.1
+  cmmcmm/hamster-wheel:1.2.0
 
 curl -i http://127.0.0.1:8080/
 curl -i http://127.0.0.1:9090/ready
@@ -58,8 +58,8 @@ Port `8080` serves the site and port `9090` the admin endpoints. The admin endpo
 Print the version, or check the built-in configuration without starting the server:
 
 ```sh
-docker run --rm cmmcmm/hamster-wheel:1.1.1 --version
-docker run --rm cmmcmm/hamster-wheel:1.1.1 --config /etc/hamster-wheel/hamster.toml --validate
+docker run --rm cmmcmm/hamster-wheel:1.2.0 --version
+docker run --rm cmmcmm/hamster-wheel:1.2.0 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 Always pass `--init` (or `init: true` in Compose) so signals are forwarded and child processes are reaped.
@@ -93,7 +93,7 @@ docker run -d --init \
   -v "$(pwd)/hamster.toml:/etc/hamster-wheel/hamster.toml:ro" \
   -v "$(pwd)/public:/srv/www/public:ro" \
   -v "$(pwd)/certs:/etc/hamster-wheel/certs:ro" \
-  cmmcmm/hamster-wheel:1.1.1
+  cmmcmm/hamster-wheel:1.2.0
 ```
 
 `hamster.toml`:
@@ -135,7 +135,7 @@ Use the same port number inside and outside the container for the TLS listener. 
 ```yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.1
+    image: cmmcmm/hamster-wheel:1.2.0
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -192,12 +192,12 @@ index = "index.php"
 
 ## Laravel with Persistent Workers
 
-The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.12 or later.
+The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). Use PHP 8.5.14 or later (`docker build --pull` fetches the newest).
 
 `Dockerfile`:
 
 ```dockerfile
-FROM cmmcmm/hamster-wheel:1.1.1 AS hamster
+FROM cmmcmm/hamster-wheel:1.2.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
@@ -255,7 +255,7 @@ HAMSTER_LARAVEL_PATH = "/var/www/app"
 
 One worker handles **one request at a time**, and `memory_limit` is what one request may use before PHP stops it. When nothing sets them, you get **1 worker with 128 MB**: 1 is Hamster Wheel's default, and 128 MB is PHP's own, because the official PHP image has no `php.ini`. That is enough for a first try and too little for real traffic.
 
-Set both when you start the container. They win over `hamster.toml`:
+Set them when you start the container, together with [OPcache and JIT](#opcache-and-jit). They win over `hamster.toml`:
 
 ```sh
 docker build -t my-app .
@@ -263,6 +263,7 @@ docker run -d --init --name my-app -p 8080:8080 \
   --cpus 2 --memory 2g \
   -e HAMSTER_PHP_WORKERS=auto \
   -e HAMSTER_PHP_MEMORY_LIMIT=256M \
+  -e HAMSTER_PHP_OPCACHE=jit \
   my-app
 ```
 
@@ -282,12 +283,14 @@ services:
     environment:
       HAMSTER_PHP_WORKERS: auto
       HAMSTER_PHP_MEMORY_LIMIT: 256M
+      HAMSTER_PHP_OPCACHE: jit
 ```
 
 | Variable | In `hamster.toml` | Values |
 | --- | --- | --- |
 | `HAMSTER_PHP_WORKERS` | `workers` | `1` to `64`, or `auto`: two per CPU, as far as memory allows |
 | `HAMSTER_PHP_MEMORY_LIMIT` | `memory_limit` | `16M` to `1024G`, or `-1` for no limit |
+| `HAMSTER_PHP_OPCACHE` (since 1.2.0) | `opcache` | `on`, `jit` or `off`, see [OPcache and JIT](#opcache-and-jit) |
 
 `auto` reads the container's `--cpus` and `--memory`; without them it counts the whole machine. Some starting points:
 
@@ -310,6 +313,30 @@ docker stats --no-stream my-app
 ```
 
 More on choosing values: [PHP_SIZING.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/PHP_SIZING.md).
+
+### OPcache and JIT
+
+PHP keeps both off for command-line programs, and a worker is one, so the official PHP image runs workers **without OPcache** unless you turn it on. **Both are recommended and optional:** everything runs without them. `HAMSTER_PHP_OPCACHE` turns them on, since version 1.2.0:
+
+| Value | OPcache | JIT |
+| --- | --- | --- |
+| `on` | on | off |
+| `jit` | on | tracing |
+| `off` | off, and no message about it | off |
+| not set | PHP's own settings, usually off | PHP's own settings, usually off |
+
+- **Speed:** a small Laravel 12 application on PHP 8.5.14 answered 3 to 18% more requests per second with OPcache, and 14 to 31% more with the JIT as well. A database-heavy application was not measured.
+- **Memory:** each worker has its own cache outside `memory_limit`; four workers went from 146 to 228 MiB with both on. `prefork = true` (needs PHP's `pcntl`) shares one: 100 MiB.
+- **PHP version:** where workers share a cache, as with `prefork = true`, the JIT needs PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1 or later (CVE-2026-150691). With an older one, `jit` runs OPcache without the JIT and the log says why.
+- **Check it:** `docker logs my-app 2>&1 | grep OPcache`.
+- **Changed templates** show only after the workers are replaced, as below.
+
+With 1.1.1 or older, or to set it in the image, add this above the `USER` line of the `Dockerfile`:
+
+```dockerfile
+RUN printf 'opcache.enable_cli=1\nopcache.jit=tracing\n' \
+  > "$PHP_INI_DIR/conf.d/hamster.ini"
+```
 
 ### New Code
 
@@ -346,15 +373,15 @@ Some changes, such as listener addresses and PHP worker settings, need a restart
 
 ## Performance
 
-Throughput relative to FrankenPHP 1.14.1, both servers on one 4 vCPU Linux host, medians of three runs (2026-12-21):
+Throughput relative to FrankenPHP 1.14.1, both servers on one 4 vCPU Linux host, medians (2026-12-21; the last two rows 2026-12-26):
 
 | Workload | Hamster Wheel / FrankenPHP |
 | --- | ---: |
 | Static file, 22 B, 32 connections | 1.95x |
 | PHP worker, 4 workers, 32 connections | 1.89x |
 | Server-Sent Events, 4 workers, 16 connections | 1.92x |
-| Streamed 1 MiB response, 4 workers, 16 connections | 1.33x |
-| Laravel 12 `/login`, 4 workers, 16 connections | 1.19x |
+| Streamed 1 MiB response, 4 workers, 16 connections | 1.27x |
+| Laravel 12 `/login`, OPcache and JIT on both, 4 workers, 16 connections | 1.73x |
 
 These measure the servers without Docker, and your application will differ. Methods, PHP versions and raw data: [BENCHMARKS.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md).
 

@@ -58,6 +58,52 @@ application's own listeners are left as registered. This saves about 45 µs of
 every request (`doc/research/MATURE_SERVERS_20261222.md`).
 `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` in the pool's `env` turns it off.
 
+### The request cycle
+
+`laravel_cycle.php` then does what `Laravel\Octane\Worker::handle()` does for a
+request in one place, `HamsterOctaneCycle`, instead of through the event
+dispatcher and the container:
+
+- the state Octane's 40 default `RequestReceived` listeners reset is reset in
+  the same order, with each service read from the container once. A listener
+  whose service was never used is not called, as it would do nothing;
+- after the response, a middleware class without a `terminate()` method is not
+  built a second time to find that out. Laravel 13.49 does the same;
+- the route's middleware list, which the router has just worked out, is not
+  worked out again while its names, groups and priorities are the same;
+- once a request is answered and cleaned up, the worker makes the next one's
+  sandbox and does the resets above at once instead of when that request
+  arrives. What looks at the request, the application's own listeners among
+  it, still runs then. With nothing to wait for the same work is done in the
+  same order, so a busy worker loses nothing.
+
+Nothing is reset less. This takes 150 to 200 µs off every request, 20 to 30% of
+the worker's time for a small page (doc/BENCHMARKS.md, 2026-12-26).
+
+Because it is a copy of Octane's own code, a worker uses it only where the
+copied methods are exactly the ones it was compared with, which it checks at
+boot from their source (2 ms): Octane 2.21.0 to 2.28.0 and Laravel 11.18.0 to
+13.49.0. Any other version, a replaced or reordered listener, a dispatcher of
+the application's own or `HAMSTER_LARAVEL_RESOLVE_LISTENERS=0` leaves the
+requests to Octane, as before. What an application can change while it runs is
+checked on every request: with a wildcard listener, a listener added later, a
+faked dispatcher or a `beforeResolving` hook the event is dispatched as Laravel
+does it. A kernel with its own `terminate()` keeps it.
+
+| `HAMSTER_LARAVEL_FAST_CYCLE` in the pool's `env` | |
+| --- | --- |
+| not set | used where it can be |
+| `1` | the same, and a worker that cannot use it says why in the server log |
+| `0` | Octane's own cycle, always |
+
+`php laravel_cycle_check.php /path/to/app` (in `fixtures/php-worker/`) lists what
+of an application differs from the reviewed code. To add a release, read the
+change, follow it in `laravel_cycle.php` if it matters there, and add the digest
+the script prints to `laravel_cycle_reviewed.php`.
+`laravel_cycle_test.php` runs 14 scenarios with Octane's own code, with the
+cycle and with the next request prepared ahead, each request dirtying
+everything Octane promises to clean, and compares the records line by line.
+
 ## Request lifecycle
 
 ```text

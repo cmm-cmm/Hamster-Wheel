@@ -337,10 +337,12 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     .unwrap();
     let (child, address) = start(&path, &log).await;
 
-    // A client's own value is replaced by default.
+    // A client's own value is replaced by default, and naming the header in
+    // `Connection` must not strip Hamster's assigned identifier before it
+    // reaches the upstream.
     let answer = request(
         &address,
-        "GET /app/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: forged\r\nConnection: close\r\n\r\n",
+        "GET /app/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: forged\r\nConnection: close, X-Request-Id\r\n\r\n",
     )
     .await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
@@ -387,6 +389,70 @@ async fn one_identifier_reaches_the_response_the_log_and_the_upstream() {
     assert_eq!(header(&answer, "x-request-id"), None, "{answer}");
     let body = answer.split("\r\n\r\n").nth(1).unwrap();
     assert_eq!(header(body, "x-request-id"), Some("lb-7f3a"), "{body}");
+
+    stop(child, &scratch).await;
+    upstream_task.abort();
+}
+
+/// Names 1.1.1 started with: the server starts, says what they cost, and the
+/// upstream sees what it saw then.
+#[tokio::test]
+async fn costly_identifier_names_start_with_a_warning() {
+    let scratch = Scratch::new("request-id-names");
+    let (upstream, upstream_task) = echo_upstream().await;
+    let locations = format!(
+        "[[hosts.locations]]\npath = \"/app\"\nhandler = \"proxy\"\n\n\
+         [hosts.locations.proxy]\nupstream = \"http://{upstream}\"\n\n"
+    );
+    let path = scratch.file("hamster.toml");
+    let log = scratch.file("server.log");
+    let config = |section: &str| scratch.config("path = \"server.log\"", section, &locations);
+    fs::write(&path, config("header = \"X_Request_Id\"")).unwrap();
+    let (child, address) = start(&path, &log).await;
+    wait_for(
+        &log,
+        "Request identifiers: header x_request_id has punctuation",
+    )
+    .await;
+
+    let plain = "GET /app/x HTTP/1.1\r\nHost: localhost\r\nConnection: close, X_Request_Id\r\n\r\n";
+    let answer = request(&address, plain).await;
+    let id = header(&answer, "x_request_id").expect("the response carries the identifier");
+    let body = answer.split("\r\n\r\n").nth(1).unwrap();
+    assert_eq!(header(body, "x_request_id"), Some(id), "{body}");
+
+    let answer = request(
+        &address,
+        "GET /app/x HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: client\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(header(&answer, "x_request_id").is_some(), "{answer}");
+    let body = answer.split("\r\n\r\n").nth(1).unwrap();
+    assert_eq!(header(body, "x_request_id"), None, "{body}");
+
+    // A header the proxy sets or removes stays the proxy's.
+    for (generation, name, upstream_sees) in [
+        (2, "X-Forwarded-For", Some("127.0.0.1")),
+        (3, "X_Forwarded_For", None),
+        (4, "X-Real-IP", None),
+        (5, "Proxy", None),
+        (6, "Forwarded", None),
+        (7, "Keep-Alive", None),
+    ] {
+        fs::write(&path, config(&format!("header = \"{name}\""))).unwrap();
+        trigger_reload(&child, &scratch).await;
+        wait_for(&log, &format!("reload published generation {generation}")).await;
+        let lower = name.to_ascii_lowercase();
+        wait_for(&log, &format!("header {lower} is one the server sets")).await;
+        let answer = request(
+            &address,
+            "GET /app/x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{name}: {answer}");
+        let body = answer.split("\r\n\r\n").nth(1).unwrap();
+        assert_eq!(header(body, &lower), upstream_sees, "{name}: {body}");
+    }
 
     stop(child, &scratch).await;
     upstream_task.abort();

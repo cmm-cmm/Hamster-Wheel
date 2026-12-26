@@ -103,7 +103,7 @@ docker run -d --init -p 8080:8080 --cpus 2 --memory 2g \
 docker logs <container> 2>&1 | grep "worker pool"   # the values in use and where they come from
 ```
 
-Which values fit which server: **[PHP workers and memory](doc/PHP_SIZING.md)**.
+Which values fit which server, and how to turn on OPcache and JIT, which are recommended, optional, and off in PHP for workers (`HAMSTER_PHP_OPCACHE=jit`, since 1.2.0): **[PHP workers and memory](doc/PHP_SIZING.md)**.
 
 Detailed setup (TLS mounts, multi-stage PHP Worker image, Compose + PHP-FPM sidecar, live signal reloads): **[Docker Guide (VI)](doc/GUIDE_DOCKER.md)**.
 
@@ -158,7 +158,8 @@ All numbers below are medians from interleaved **release-build** runs on the sam
 | **HTTPS Static (22 B)** | HTTP/1.1 (`C32`) | **91,936 RPS** | 62,086 RPS | **1.48×** |
 | **HTTP Static (`ETag` + `Ranges`)** | HTTP/1.1 (`C32`) | **120,019 RPS** (`p99 0.90 ms`) | 63,586 RPS (`p99 4.72 ms`) | **1.89×** |
 | **Persistent PHP Worker (`hello`, 4 workers)** | HTTP/2 (`4 conn × 8 streams`) | **38,392 RPS** | 19,889 RPS | **1.93×** |
-| **Real Laravel 12 App** (`/login`, welcome) | Persistent Workers | Parity (`±10%`), **9–18% less CPU/req** | Baseline (in-process) | Per-process isolation |
+| **Laravel 12 + Octane `/login`** (4 workers, JIT on both) | HTTP/1.1 (`C16`) | **5,006 RPS** | 2,898 RPS | **1.73×** |
+| **Laravel 12 + Octane welcome page** (4 workers, JIT on both) | HTTP/1.1 (`C16`) | **3,549 RPS** | 2,161 RPS | **1.64×** |
 
 ### Soak, Fuzzing & Security Qualification
 
@@ -166,6 +167,7 @@ All numbers below are medians from interleaved **release-build** runs on the sam
 | --- | --- | --- |
 | **Linux Soak (3 × 60 min)** | **207M**, **61M**, and **59.6M** requests · 0 failed · flat RSS & FDs | [doc/SOAK.md](doc/SOAK.md) |
 | **Windows Full-Stack Soak (43 min)** | **45.08M** requests · 14 upstream kills · 8 live reloads · 0 leaks | [doc/SOAK.md](doc/SOAK.md) |
+| **Laravel Soak, Linux and Windows (7 h in 10 runs)** | **29.5M** requests · **8.4M** checked for state of another request, 0 found · code reloads without a lost request | [doc/SOAK.md](doc/SOAK.md) |
 | **Fuzzing (`cargo-fuzz`)** | 6 parser/protocol/containment targets · 20m each · 0 open server findings | [doc/FUZZING.md](doc/FUZZING.md) |
 | **Supply Chain & Advisories** | `cargo audit --deny warnings` clean (138 crates) · SLSA Provenance · `SHA256SUMS` | [doc/SECURITY_REVIEW_0_9.md](doc/SECURITY_REVIEW_0_9.md) |
 

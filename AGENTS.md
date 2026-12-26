@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-Hamster Wheel is one Rust package (`hamster-wheel`, edition 2024, currently 1.1.1). Architecture and
+Hamster Wheel is one Rust package (`hamster-wheel`, edition 2024, currently 1.2.0). Architecture and
 milestones live in `doc/HAMSTER_WHEEL_SERVER_PLAN.md`; each shipped milestone also has a behavior
 document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMARKS.md`,
 `WINDOWS_STATIC_PROFILING.md`, `ACCESS_LOG_0_8.md`, `OBSERVABILITY_0_8.md`, `CONFIG_RELOAD_0_8.md`,
@@ -10,7 +10,7 @@ document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMAR
 `doc/WORKER_LIFECYCLE_0_3.md`.
 
 `src/` holds `main.rs`, `lib.rs`, and the runtime modules `server`, `config`, `router`, `handler`,
-`static_files`, `php_worker`, `php_sizing`, `host_limits`, `php_protocol`, `php_prefork`, `sendfile`, `sd_notify`, `proxy`, `tunnel`, `tls`, `http2`,
+`static_files`, `php_worker`, `php_sizing`, `php_opcache`, `host_limits`, `php_protocol`, `php_prefork`, `sendfile`, `sd_notify`, `proxy`, `tunnel`, `tls`, `http2`,
 `compression`, `conditional`, `content_coding`, `redirect`, `request_id`, `oplog`, `access_log`,
 `metrics`, `admin`, `validate`, `fastcgi` (FastCGI to operator-started `php-cgi` or PHP-FPM, see
 `doc/FASTCGI_V1.md`) and their helpers. The `*_profile.rs` modules plus `profiling.rs` are
@@ -48,6 +48,8 @@ PHP 8.4 or newer). The FastCGI tests look for `php/8.5/php-cgi`, a symlink to th
   The Laravel tests need `HAMSTER_LARAVEL_TEST_PATH` and the application tests `HAMSTER_PHP_APPS`;
   both workspaces are built by scripts described in `doc/LOCAL_TEST_APPLICATIONS.md`.
 - `cargo test --test static_files` or `cargo test rejects_path_traversal` runs one file or one test.
+- `python3 tests/h2spec.py target/debug/hamster-wheel php/8.5/php` runs the HTTP/2 conformance suite
+  (Linux, Docker).
 - `cargo fmt --all -- --check` verifies standard Rust formatting.
 - `cargo clippy --all-targets --all-features -- -D warnings` rejects lint warnings.
 - `cargo bench --target x86_64-pc-windows-msvc --bench <name> --features profiling -- <suite>` runs a

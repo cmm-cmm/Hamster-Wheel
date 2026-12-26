@@ -1,0 +1,68 @@
+{"set": "trained_on_two_pages", "cell": "php /hello", "arm": "dev", "cpu_us": [34.89, 32.05, 31.2, 31.41, 31.02], "rps": [45996, 50867, 56010, 50322, 54186]}
+{"set": "trained_on_two_pages", "cell": "php /hello", "arm": "pgo", "cpu_us": [28.0, 27.54, 27.26, 27.43, 28.36], "rps": [51056, 56183, 55237, 59424, 53984]}
+{"set": "trained_on_two_pages", "cell": "static 22B", "arm": "dev", "cpu_us": [19.99, 20.51, 21.24, 18.33, 19.38], "rps": [89057, 90846, 88052, 103025, 95286]}
+{"set": "trained_on_two_pages", "cell": "static 22B", "arm": "pgo", "cpu_us": [18.44, 18.25, 17.48, 17.01, 17.16], "rps": [95097, 101139, 102803, 109493, 100285]}
+{"set": "trained_on_two_pages", "cell": "static 200KB", "arm": "dev", "cpu_us": [68.6, 67.85, 66.62, 65.78, 64.87], "rps": [28742, 29192, 29500, 29974, 29875]}
+{"set": "trained_on_two_pages", "cell": "static 200KB", "arm": "pgo", "cpu_us": [69.61, 62.75, 64.21, 61.45, 62.63], "rps": [28373, 31473, 30825, 31593, 31353]}
+{"set": "trained_on_two_pages", "cell": "static zstd page", "arm": "dev", "cpu_us": [22.94, 23.48, 21.3, 21.42, 20.68], "rps": [83377, 81822, 90182, 89328, 93784]}
+{"set": "trained_on_two_pages", "cell": "static zstd page", "arm": "pgo", "cpu_us": [20.17, 19.45, 19.02, 19.02, 18.65], "rps": [90706, 97494, 100556, 91835, 98506]}
+{"set": "trained_on_two_pages", "cell": "static 304", "arm": "dev", "cpu_us": [21.75, 25.13, 25.32, 21.62, 23.11], "rps": [89448, 76787, 76840, 89983, 84180]}
+{"set": "trained_on_two_pages", "cell": "static 304", "arm": "pgo", "cpu_us": [19.87, 19.41, 20.18, 19.44, 19.63], "rps": [96616, 98970, 96822, 92824, 97885]}
+{"set": "trained_on_two_pages", "cell": "proxy", "arm": "dev", "cpu_us": [34.23, 33.38, 34.74, 33.73, 33.07], "rps": [50045, 53591, 50998, 52773, 52564]}
+{"set": "trained_on_two_pages", "cell": "proxy", "arm": "pgo", "cpu_us": [32.62, 33.12, 31.22, 33.77, 30.83], "rps": [53026, 49229, 52773, 52713, 55023]}
+{"set": "trained_on_two_pages", "cell": "php POST 4KB", "arm": "dev", "cpu_us": [38.01, 37.92, 39.68, 37.33, 37.61], "rps": [44639, 48500, 44255, 48809, 47997]}
+{"set": "trained_on_two_pages", "cell": "php POST 4KB", "arm": "pgo", "cpu_us": [37.55, 36.09, 33.6, 33.89, 33.35], "rps": [43445, 49999, 49756, 46382, 49636]}
+{"set": "trained_on_two_pages", "cell": "h1 TLS static", "arm": "dev", "cpu_us": [21.52, 22.36, 24.2, 21.02, 21.04], "rps": [85009, 80707, 76660, 83467, 87749]}
+{"set": "trained_on_two_pages", "cell": "h1 TLS static", "arm": "pgo", "cpu_us": [20.7, 21.11, 22.02, 20.96, 19.59], "rps": [85188, 85865, 83058, 83260, 92077]}
+{"set": "trained_on_two_pages", "cell": "h2 TLS static", "arm": "dev", "cpu_us": [23.93, 24.56, 26.09, 23.76, 24.62], "rps": [77538, 76164, 71693, 78700, 76023]}
+{"set": "trained_on_two_pages", "cell": "h2 TLS static", "arm": "pgo", "cpu_us": [28.7, 26.39, 26.81, 27.06, 27.31], "rps": [60516, 70535, 69487, 67010, 68521]}
+{"set": "trained_on_two_pages", "cell": "h2 TLS php", "arm": "dev", "cpu_us": [41.17, 39.82, 39.51, 39.77, 39.68], "rps": [42621, 44289, 41467, 43931, 43388]}
+{"set": "trained_on_two_pages", "cell": "h2 TLS php", "arm": "pgo", "cpu_us": [41.89, 42.24, 43.82, 40.42, 40.62], "rps": [41718, 38383, 39096, 41337, 41964]}
+{"set": "trained_on_seven_loads", "cell": "php /hello", "arm": "dev", "cpu_us": [36.85, 30.71, 30.8, 32.04, 30.89, 30.89, 30.72], "rps": [44254, 56063, 54010, 53222, 53850, 56812, 54176]}
+{"set": "trained_on_seven_loads", "cell": "php /hello", "arm": "pgo", "cpu_us": [27.19, 28.55, 27.1, 26.9, 26.43, 27.1, 27.98], "rps": [56878, 52440, 58604, 57567, 57280, 54629, 55307]}
+{"set": "trained_on_seven_loads", "cell": "static 22B", "arm": "dev", "cpu_us": [23.55, 18.94, 19.6, 19.65, 18.45, 19.25, 18.6], "rps": [77672, 100183, 96258, 94734, 102357, 98551, 97884]}
+{"set": "trained_on_seven_loads", "cell": "static 22B", "arm": "pgo", "cpu_us": [20.35, 18.21, 17.35, 17.22, 17.83, 18.17, 18.2], "rps": [92370, 100475, 99799, 105767, 103052, 98870, 95062]}
+{"set": "trained_on_seven_loads", "cell": "static 200KB", "arm": "dev", "cpu_us": [68.47, 65.6, 64.3, 66.97, 64.09, 65.33, 65.78], "rps": [28916, 30352, 30907, 29812, 31011, 30425, 29959]}
+{"set": "trained_on_seven_loads", "cell": "static 200KB", "arm": "pgo", "cpu_us": [64.68, 65.05, 61.83, 65.32, 62.26, 62.17, 70.84], "rps": [30640, 30431, 31880, 30192, 31790, 31970, 27814]}
+{"set": "trained_on_seven_loads", "cell": "static zstd page", "arm": "dev", "cpu_us": [31.58, 22.08, 21.49, 21.0, 22.91, 20.85, 22.99], "rps": [60016, 88118, 89801, 90715, 83132, 92900, 83919]}
+{"set": "trained_on_seven_loads", "cell": "static zstd page", "arm": "pgo", "cpu_us": [21.39, 19.24, 19.08, 18.58, 18.73, 21.26, 20.44], "rps": [87475, 88583, 98903, 100234, 100328, 90689, 91109]}
+{"set": "trained_on_seven_loads", "cell": "static 304", "arm": "dev", "cpu_us": [25.68, 22.0, 22.19, 21.33, 21.16, 21.05, 20.61], "rps": [75766, 88434, 88459, 91894, 91583, 92436, 93608]}
+{"set": "trained_on_seven_loads", "cell": "static 304", "arm": "pgo", "cpu_us": [20.41, 20.8, 19.26, 19.81, 19.2, 19.87, 19.97], "rps": [94091, 93941, 99352, 95343, 98716, 96675, 96217]}
+{"set": "trained_on_seven_loads", "cell": "proxy", "arm": "dev", "cpu_us": [35.5, 32.45, 32.01, 32.08, 32.23, 32.01, 32.73], "rps": [43106, 54855, 55580, 54713, 54957, 56108, 53102]}
+{"set": "trained_on_seven_loads", "cell": "proxy", "arm": "pgo", "cpu_us": [28.95, 28.43, 28.15, 28.98, 28.54, 28.83, 29.49], "rps": [56868, 59668, 55547, 56820, 57690, 53981, 51891]}
+{"set": "trained_on_seven_loads", "cell": "php POST 4KB", "arm": "dev", "cpu_us": [40.76, 36.86, 37.12, 37.64, 38.25, 36.94, 39.0], "rps": [43449, 44918, 46826, 46431, 45429, 49311, 46065]}
+{"set": "trained_on_seven_loads", "cell": "php POST 4KB", "arm": "pgo", "cpu_us": [34.12, 32.84, 32.64, 33.06, 32.3, 32.12, 33.12], "rps": [48757, 51706, 51182, 50550, 51503, 51538, 48200]}
+{"set": "trained_on_seven_loads", "cell": "h1 TLS static", "arm": "dev", "cpu_us": [26.49, 21.58, 21.76, 21.11, 21.67, 21.13, 22.77], "rps": [70952, 85945, 82554, 85103, 85540, 88153, 79591]}
+{"set": "trained_on_seven_loads", "cell": "h1 TLS static", "arm": "pgo", "cpu_us": [18.89, 18.92, 19.05, 18.05, 18.63, 19.18, 18.65], "rps": [89764, 95385, 86408, 96279, 90097, 92790, 94537]}
+{"set": "trained_on_seven_loads", "cell": "h2 TLS static", "arm": "dev", "cpu_us": [24.27, 24.46, 23.97, 23.67, 24.51, 25.24, 23.95], "rps": [77065, 74446, 76709, 79039, 76344, 74810, 78851]}
+{"set": "trained_on_seven_loads", "cell": "h2 TLS static", "arm": "pgo", "cpu_us": [20.17, 21.14, 20.12, 20.33, 20.6, 19.95, 20.69], "rps": [91990, 87726, 91355, 91634, 88383, 92970, 88809]}
+{"set": "trained_on_seven_loads", "cell": "h2 TLS php", "arm": "dev", "cpu_us": [45.48, 37.96, 38.47, 39.04, 39.81, 39.49, 40.73], "rps": [38427, 49303, 47552, 47929, 43259, 44020, 40621]}
+{"set": "trained_on_seven_loads", "cell": "h2 TLS php", "arm": "pgo", "cpu_us": [34.12, 32.74, 32.98, 32.98, 34.99, 33.13, 34.77], "rps": [47974, 51595, 50418, 47668, 45169, 50711, 45228]}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 0, "boot": 456.401, "rps": 3627.776, "srv": 117.801, "php": 877.652, "p50": 4.314, "p99": 7.852, "pss": 227.613, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 0, "boot": 356.642, "rps": 3521.256, "srv": 111.419, "php": 921.155, "p50": 4.434, "p99": 7.937, "pss": 227.677, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 1, "boot": 459.354, "rps": 3506.7, "srv": 113.304, "php": 924.25, "p50": 4.459, "p99": 8.15, "pss": 227.325, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 1, "boot": 356.583, "rps": 3531.466, "srv": 118.82, "php": 906.712, "p50": 4.424, "p99": 7.878, "pss": 227.151, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 2, "boot": 460.425, "rps": 3585.358, "srv": 116.376, "php": 893.38, "p50": 4.374, "p99": 7.869, "pss": 227.399, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 2, "boot": 356.669, "rps": 3519.008, "srv": 113.62, "php": 917.483, "p50": 4.452, "p99": 7.858, "pss": 226.938, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 3, "boot": 457.435, "rps": 3004.718, "srv": 118.899, "php": 1072.587, "p50": 5.075, "p99": 9.27, "pss": 225.922, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 3, "boot": 406.87, "rps": 3505.684, "srv": 111.151, "php": 914.856, "p50": 4.455, "p99": 8.246, "pss": 227.24, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 4, "boot": 356.083, "rps": 3364.957, "srv": 119.56, "php": 937.175, "p50": 4.539, "p99": 8.52, "pss": 226.64, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 4, "boot": 356.457, "rps": 3606.927, "srv": 106.663, "php": 896.246, "p50": 4.342, "p99": 7.969, "pss": 227.518, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 5, "boot": 356.372, "rps": 3688.587, "srv": 102.932, "php": 874.924, "p50": 4.241, "p99": 7.824, "pss": 228.017, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 5, "boot": 507.215, "rps": 3552.39, "srv": 116.737, "php": 894.515, "p50": 4.392, "p99": 8.129, "pss": 227.258, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "base", "run": 6, "boot": 356.578, "rps": 3201.514, "srv": 125.624, "php": 999.532, "p50": 4.723, "p99": 9.171, "pss": 226.188, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/login", "c": 16, "dur": "4s"}, "arm": "broad", "run": 6, "boot": 355.439, "rps": 3822.757, "srv": 103.281, "php": 844.555, "p50": 4.107, "p99": 7.541, "pss": 228.193, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 0, "boot": 356.654, "rps": 2904.836, "srv": 146.098, "php": 1086.284, "p50": 5.411, "p99": 9.184, "pss": 245.708, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 0, "boot": 354.911, "rps": 2951.835, "srv": 137.137, "php": 1084.399, "p50": 5.321, "p99": 9.049, "pss": 245.734, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 1, "boot": 355.354, "rps": 2980.193, "srv": 137.457, "php": 1075.35, "p50": 5.267, "p99": 8.964, "pss": 245.684, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 1, "boot": 354.772, "rps": 2905.826, "srv": 147.906, "php": 1086.078, "p50": 5.405, "p99": 9.264, "pss": 245.522, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 2, "boot": 355.81, "rps": 2320.654, "srv": 178.706, "php": 1389.816, "p50": 6.723, "p99": 11.509, "pss": 244.035, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 2, "boot": 457.158, "rps": 1914.271, "srv": 191.806, "php": 1737.996, "p50": 8.272, "p99": 12.563, "pss": 243.186, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 3, "boot": 457.6, "rps": 2986.57, "srv": 137.112, "php": 1078.505, "p50": 5.255, "p99": 8.944, "pss": 245.646, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 3, "boot": 356.482, "rps": 2942.859, "srv": 150.28, "php": 1077.433, "p50": 5.332, "p99": 9.037, "pss": 245.704, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 4, "boot": 354.944, "rps": 2942.979, "srv": 148.544, "php": 1083.1, "p50": 5.333, "p99": 9.089, "pss": 245.729, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 4, "boot": 305.412, "rps": 2984.347, "srv": 137.307, "php": 1078.366, "p50": 5.259, "p99": 8.861, "pss": 245.687, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 5, "boot": 306.001, "rps": 3007.369, "srv": 137.077, "php": 1071.696, "p50": 5.221, "p99": 8.855, "pss": 245.753, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 5, "boot": 354.8, "rps": 2465.48, "srv": 168.135, "php": 1311.658, "p50": 5.781, "p99": 11.472, "pss": 244.868, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "base", "run": 6, "boot": 406.443, "rps": 2950.806, "srv": 147.358, "php": 1078.93, "p50": 5.327, "p99": 8.838, "pss": 245.726, "bad": 0}
+{"set": "trained_on_seven_loads_laravel", "cell": {"path": "/", "c": 16, "dur": "4s"}, "arm": "broad", "run": 6, "boot": 354.74, "rps": 2971.797, "srv": 139.566, "php": 1087.103, "p50": 5.283, "p99": 8.911, "pss": 245.978, "bad": 0}

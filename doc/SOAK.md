@@ -675,3 +675,75 @@ under 40 threads and a quarter of the private memory and handles under the
 same mixed load, and private bytes still grow more slowly each hour (about
 0.3 MiB in the last two hours). The OPEN item of the 2026-12-22 runs is
 closed.
+
+# Before 1.2.0: a real Laravel application, and the mixed load again (2026-12-26)
+
+1.2.0 changes how the Laravel worker runs a request
+(doc/LARAVEL_WORKER_0_4.md, "The request cycle"), so this is the first soak with
+a real application, and the first that checks what a request sees of others.
+
+## Laravel
+
+`benchmarks/soak_laravel.py` on the release branch at 3d50802, the `soak.yml`
+Laravel jobs and a 4-vCPU VM. Laravel 12.78, Octane 2.28, four workers,
+`APP_ENV=production`. Raw rows, one `run` name per line of the table:
+[`soak_laravel_20261226.jsonl`](../benchmarks/results/soak_laravel_20261226.jsonl).
+
+- **Load:** oha on `/login`, the welcome page, a database read, a file session
+  and a 256 KiB upload, 13 connections together.
+- **Checks:** four clients with cookies of their own, 60% of the visitors logged
+  in, 2% of the requests made to fail. Each request reports the state it finds
+  (user, session, configuration, locale, container bindings, URL root, queued
+  cookies, open transactions, query log, test clock, time zone, working
+  directory, log and `Context` data) and then dirties all of it.
+- **Events**, one a cycle: new code and `reload-workers`, one worker killed, a
+  configuration reload, nothing.
+
+| Run | Minutes | Load requests | Checked | Wrong state | Errors | Worker RSS, first / last cycle (MiB) |
+|---|---:|---:|---:|---:|---:|---|
+| Linux VM, PHP 8.5.14, JIT, the same workers throughout | 25 | 4,290,577 | 1,129,852 | 0 | 0 | 342 / 345 |
+| the same, JIT, `prefork`, events | 16 | 2,747,049 | 727,531 | 0 | 4 kills, 4 lost | 341 / 340 |
+| the same, default settings, events | 12 | 1,731,726 | 459,759 | 0 | 3 kills, 3 lost | 238 / 240 |
+| the same, OPcache, `max_requests = 3000`, events | 12 | 1,736,950 | 465,894 | 0 | 3 kills, 3 lost | 213 / 261 |
+| GitHub Linux, PHP 8.3, JIT, the same workers throughout | 60 | 1,959,105 | 535,731 | 0 | 0 | 408 / 410 |
+| GitHub Linux, OPcache, `prefork`, events | 60 | 2,650,008 | 724,353 | 0 | 15 kills, 13 lost | 337 / 337 |
+| GitHub Linux, default settings, events | 60 | 2,775,531 | 755,690 | 0 | 15 kills, 15 lost | 376 / 377 |
+| GitHub Windows, PHP 8.5.14, JIT, the same workers throughout | 60 | 4,272,107 | 1,311,852 | 0 | 0 | 150 / 150 (private) |
+| GitHub Windows, default settings, events | 60 | 3,313,149 | 1,130,289 | 0 | 14 kills, 14 lost | 176 / 176 (private) |
+| GitHub Windows, JIT, `max_requests = 5000`, events | 60 | 4,054,743 | 1,125,375 | 0 | 15 kills, 13 lost | 137 / 142 (private) |
+
+- FACT: 29,530,945 load requests and 8,366,326 checked ones, no wrong state, and
+  no error but the one request a killed worker held. Every reload brought the
+  new code, in 0.4-0.9 s on Linux and 4-9 s on Windows, without a lost request.
+- FACT: with the same workers throughout, their memory grew by 2-3 MiB for all
+  four in the first minutes and then stayed; the server's own stayed at 10-12
+  MiB on Linux and under 5 MiB of private bytes on Windows.
+- FACT: an earlier round of 40 minutes on the VM and three of 60 on GitHub's
+  Linux had no error either (14,645,225 load requests), but its check of
+  logged-in visitors was at fault: the fixture set the test clock to 2001, so
+  the session it saved had expired. Only the round above counts for isolation.
+- **Found by it:** on Windows with OPcache on, four workers that start together
+  sometimes ended one of them (`0xc0000005`). Fixed in 1.2.0: 23 of 320
+  starts failed before, none of 560 after (doc/PHP_SIZING.md, "On Windows").
+- Data that a request gives every view with `View::share()` is still there for
+  the next one. Octane does not reset it, with its own cycle or on any server.
+
+## Mixed load
+
+`dev` at 4de0f65, `soak.yml`, 90 minutes each. Raw rows:
+[`soak_linux_20261226.jsonl`](../benchmarks/results/soak_linux_20261226.jsonl),
+[`soak_windows_20261226.jsonl`](../benchmarks/results/soak_windows_20261226.jsonl).
+
+| Run | Requests | Non-proxy errors or non-200 | Proxy non-200 | Exit |
+|---|---:|---:|---:|---|
+| Linux, `--full --stream --proxy` | 121,617,162 + 11,922,331 proxied | 0 | 47, all in the 29 cycles that killed an origin | 0 |
+| Windows | 36,001,401 | 0 | 87 = upstream failures, 30 kills | 0 |
+
+- **Linux:** server RSS 27.5 MiB in the first cycle and 28.9 in the last ten;
+  descriptors 55-67, 9 threads and 9 worker processes throughout.
+- **Windows:** private bytes 5.3 to 9.2 MiB, most of it in the first 15 minutes,
+  the shape of the four hours of 2026-12-23; handles 145-177, following the
+  thread count.
+
+Not covered: an application of any size, a database server, Redis, queues, and
+days of running.

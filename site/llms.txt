@@ -8,6 +8,7 @@ Key facts:
 - Reload without closing connections: `SIGUSR1` on Linux and Docker, `--control reload` on Windows. Certificates alone: `SIGHUP`, or `--control reload-certificates`. PHP worker, proxy target, FastCGI target and listener changes need a restart.
 - New PHP code: a configuration reload does not load it. `SIGUSR2` (`docker kill -s USR2`), or `--control reload-workers` on Windows, replaces the workers without dropping a request.
 - PHP workers: `workers` is 1 unless set; one worker handles one request at a time. `workers = "auto"` or `HAMSTER_PHP_WORKERS=auto` gives two per CPU as far as memory allows. `memory_limit` or `HAMSTER_PHP_MEMORY_LIMIT` sets PHP's limit per worker (PHP's own 128M otherwise). The environment wins over the file; the server log shows the values and their origin.
+- OPcache and JIT are recommended and optional; PHP leaves both off for workers. After 1.1.1, `HAMSTER_PHP_OPCACHE=jit` (or `on`, `off`), or `opcache = "jit"` in the file, sets them; with any version, `opcache.enable_cli=1` and `opcache.jit=tracing` in a `php.ini` do.
 - TLS 1.2 and 1.3, HTTP/2 on by default over TLS, HTTP/3 opt-in with `server.tls.http3 = true` (UDP on the same port). No built-in ACME client: use Certbot or similar.
 - A `static` location looks up the whole URL path under `root`: `path = "/build"` goes with `root = ".../public"`, not `".../public/build"`.
 - Hosts are matched exactly, without wildcards; an unknown Host gets 404 unless one host has `default = true`. Locations are longest-prefix, without regular expressions.
@@ -29,7 +30,7 @@ Key facts:
 - [Static files](https://hamsterwheel.konexforge.com/docs/static-files/): Serve a website or a built front end, with compression and caching.
 - [HTTPS, HTTP/2 and HTTP/3](https://hamsterwheel.konexforge.com/docs/https/): Add a certificate, send visitors from HTTP to HTTPS, renew without downtime, and turn on HTTP/3.
 - [Laravel, Symfony and PSR-15](https://hamsterwheel.konexforge.com/docs/laravel-symfony/): Keep your PHP application loaded between requests, so each one skips the startup work.
-- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, which values fit your server, and how to check them.
+- [PHP workers and memory](https://hamsterwheel.konexforge.com/docs/php-workers/): What you get when you set nothing, how to set the number of workers and the memory for each, how to turn on OPcache and JIT, and how to check them.
 - [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/): Run WordPress, wikis and other traditional PHP applications through FastCGI, without changing them.
 - [Reverse proxy](https://hamsterwheel.konexforge.com/docs/reverse-proxy/): Put Hamster Wheel in front of a Node, Go, Python or other HTTP service, with WebSocket and several servers.
 - [Operations](https://hamsterwheel.konexforge.com/docs/operations/): Reload, stop, logs, health checks and metrics for a server in use.

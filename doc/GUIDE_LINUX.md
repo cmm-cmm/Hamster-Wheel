@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel trên Linux
 
-Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster Wheel v1.1.1** (sản phẩm của [KonexForge](https://konexforge.com)) trên Linux từ gói **`.deb`** (Debian 12+, Ubuntu 22.04+) và gói **`.tar.gz`** (mọi bản phân phối Linux glibc >= 2.34).
+Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster Wheel v1.2.0** (sản phẩm của [KonexForge](https://konexforge.com)) trên Linux từ gói **`.deb`** (Debian 12+, Ubuntu 22.04+) và gói **`.tar.gz`** (mọi bản phân phối Linux glibc >= 2.34).
 
 ---
 
@@ -8,14 +8,14 @@ Tài liệu hướng dẫn từng bước triển khai và vận hành **Hamster
 
 | Bản phân phối | Gói khuyến nghị | Tương thích glibc |
 | --- | --- | --- |
-| Debian 12+, Ubuntu 22.04+ / 24.04+ | `hamster-wheel_1.1.1-1_amd64.deb` | `libc6 >= 2.34` (tích hợp sẵn user, conffile 0640 & systemd unit) |
-| Fedora, RHEL, Rocky, AlmaLinux, Arch, Alpine glibc, cài không cần root | `hamster-wheel-1.1.1-linux-x86_64.tar.gz` | `libc6 >= 2.34` (giải nén chạy ngay từ thư mục bất kỳ) |
+| Debian 12+, Ubuntu 22.04+ / 24.04+ | `hamster-wheel_1.2.0-1_amd64.deb` | `libc6 >= 2.34` (tích hợp sẵn user, conffile 0640 & systemd unit) |
+| Fedora, RHEL, Rocky, AlmaLinux, Arch, Alpine glibc, cài không cần root | `hamster-wheel-1.2.0-linux-x86_64.tar.gz` | `libc6 >= 2.34` (giải nén chạy ngay từ thư mục bất kỳ) |
 
 Kiểm tra toàn vẹn trước khi cài:
 ```sh
-sha256sum -c hamster-wheel_1.1.1-1_amd64.deb.sha256
+sha256sum -c hamster-wheel_1.2.0-1_amd64.deb.sha256
 # hoặc:
-sha256sum -c hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
+sha256sum -c hamster-wheel-1.2.0-linux-x86_64.tar.gz.sha256
 ```
 
 ---
@@ -25,12 +25,12 @@ sha256sum -c hamster-wheel-1.1.1-linux-x86_64.tar.gz.sha256
 ### 2.1. Cài bằng `.deb` (Debian / Ubuntu)
 
 ```sh
-sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
+sudo dpkg -i hamster-wheel_1.2.0-1_amd64.deb
 ```
 
 Kiểm tra metadata gói (tùy chọn):
 ```sh
-dpkg-deb -I hamster-wheel_1.1.1-1_amd64.deb
+dpkg-deb -I hamster-wheel_1.2.0-1_amd64.deb
 ```
 
 Gói `.deb` tự động:
@@ -53,8 +53,8 @@ sudo systemctl status hamster-wheel
 ### 2.2. Cài bằng `.tar.gz` (Linux khác hoặc cài vào `/opt`)
 
 ```sh
-tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.1-linux-x86_64
+tar xzf hamster-wheel-1.2.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.2.0-linux-x86_64
 
 ./bin/hamster-wheel --config hamster.toml --validate
 ./bin/hamster-wheel --config hamster.toml
@@ -164,7 +164,23 @@ Chọn giá trị theo cỡ máy và cách kiểm tra: [`PHP_SIZING.md`](PHP_SIZ
 journalctl -u hamster-wheel -b | grep 'worker pool'
 ```
 
-Muốn đặt bằng biến môi trường thay cho file, thêm `Environment=HAMSTER_PHP_WORKERS=auto HAMSTER_PHP_MEMORY_LIMIT=256M` vào `[Service]` trong override unit bên dưới.
+**OPcache và JIT:** PHP tắt cả hai với chương trình dòng lệnh, mà worker là chương trình dòng lệnh, kể cả khi PHP-FPM trên cùng máy đang dùng OPcache. Cả hai là tùy chọn được đề xuất, không bắt buộc. Từ bản 1.2.0, thêm vào `[hosts.locations.php]` rồi khởi động lại dịch vụ:
+
+```toml
+opcache = "jit"               # hoặc "on": chỉ OPcache, "off": tắt hẳn và không nhắc
+```
+
+Với bản 1.1.1 trở về trước, hoặc nếu bạn muốn đặt trong PHP (đổi `8.5` theo bản PHP của bạn):
+
+```sh
+printf '%s\n' opcache.enable_cli=1 opcache.jit=tracing opcache.jit_buffer_size=64M \
+  | sudo tee /etc/php/8.5/cli/conf.d/hamster.ini
+sudo systemctl restart hamster-wheel
+```
+
+PHP 8.4 trở xuống cần gói `php8.4-opcache`. Từ bản 1.2.0, máy chủ ghi vào log OPcache và JIT đang bật hay tắt (`journalctl -u hamster-wheel -b | grep OPcache`), và đề xuất bật khi OPcache tắt mà bạn chưa chọn gì; máy chủ vẫn chạy bình thường. JIT cần PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên (CVE-2026-150691) khi dùng `prefork = true`; với PHP cũ hơn, `opcache = "jit"` chỉ bật OPcache. Khi OPcache bật, sau mỗi lần sửa code hoặc template hãy gửi `SIGUSR2` để thay worker. Mức tăng tốc, bộ nhớ và chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
+
+Muốn đặt bằng biến môi trường thay cho file, thêm `Environment=HAMSTER_PHP_WORKERS=auto HAMSTER_PHP_MEMORY_LIMIT=256M HAMSTER_PHP_OPCACHE=jit` vào `[Service]` trong override unit bên dưới.
 
 Nếu ứng dụng PHP cần ghi vào `/var/www/app/storage`, tạo systemd drop-in override:
 ```sh
@@ -277,7 +293,7 @@ Khuyến nghị dùng sẵn `rotate_bytes` + `keep` tích hợp của Hamster (x
   ```
 - **Nâng cấp `.deb`:**
   ```sh
-  sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
+  sudo dpkg -i hamster-wheel_1.2.0-1_amd64.deb
   ```
   `postinst` tự giữ nguyên `/etc/hamster-wheel/hamster.toml` đã chỉnh sửa và chạy `systemctl try-restart` (chỉ restart nếu dịch vụ đang chạy; `ExecStartPre --validate` sẽ chặn restart nếu cấu hình không tương thích).
 - **Gỡ bỏ sạch:**

@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel trên Windows
 
-Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v1.1.1** (`hamster-wheel-1.1.1-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
+Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster Wheel v1.2.0** (`hamster-wheel-1.2.0-windows-x86_64.zip`, sản phẩm của [KonexForge](https://konexforge.com)) cho tới khi chạy ổn định ở môi trường production trên Windows (bao gồm Static, HTTPS/HTTP/2, Reverse Proxy/WebSocket, PHP Worker/Laravel, FastCGI `php-cgi.exe`, Windows Service bằng WinSW, giám sát, nâng cấp và xử lý sự cố).
 
 ---
 
@@ -10,10 +10,10 @@ Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster W
 - **Runtime C++:** **Không bắt buộc.** Binary phát hành trong ZIP được biên dịch với `+crt-static`, tự chạy độc lập mà không cần cài Microsoft Visual C++ Redistributable.
 - **PHP (chỉ cần khi chạy PHP):** Bản **PHP 8.5.13+ NTS x64 (VS17)** từ `windows.php.net` (tối thiểu `8.5.12-1` để tránh 2 lỗ hổng RCE Core; tuyệt đối không dùng bản Thread Safe / TS cho `php_worker`).
 
-Cấu trúc bên trong `hamster-wheel-1.1.1-windows-x86_64.zip`:
+Cấu trúc bên trong `hamster-wheel-1.2.0-windows-x86_64.zip`:
 
 ```text
-hamster-wheel-1.1.1-windows-x86_64/
+hamster-wheel-1.2.0-windows-x86_64/
   hamster-wheel.exe          Binary chính (đã nhúng icon & thông tin KonexForge)
   hamster.toml               Cấu hình mẫu khởi đầu (Static :8080 + Admin :9090)
   public/index.html          Trang tĩnh mẫu
@@ -31,16 +31,16 @@ hamster-wheel-1.1.1-windows-x86_64/
 ### Bước 1: Kiểm tra SHA-256
 
 ```powershell
-$actual = (Get-FileHash .\hamster-wheel-1.1.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
-$expected = (Get-Content .\hamster-wheel-1.1.1-windows-x86_64.zip.sha256).Split()[0].ToLower()
+$actual = (Get-FileHash .\hamster-wheel-1.2.0-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+$expected = (Get-Content .\hamster-wheel-1.2.0-windows-x86_64.zip.sha256).Split()[0].ToLower()
 if ($actual -ne $expected) { throw "SHA-256 mismatch!" } else { "SHA-256 OK: $actual" }
 ```
 
 ### Bước 2: Giải nén vào thư mục triển khai
 
 ```powershell
-Expand-Archive .\hamster-wheel-1.1.1-windows-x86_64.zip -DestinationPath C:\
-Rename-Item C:\hamster-wheel-1.1.1-windows-x86_64 C:\hamster
+Expand-Archive .\hamster-wheel-1.2.0-windows-x86_64.zip -DestinationPath C:\
+Rename-Item C:\hamster-wheel-1.2.0-windows-x86_64 C:\hamster
 cd C:\hamster
 ```
 
@@ -53,7 +53,7 @@ cd C:\hamster
 .\hamster-wheel.exe --config C:\hamster\hamster.toml
 ```
 
-- `--validate` biên dịch toàn bộ cấu hình (TLS, đường dẫn gốc, PHP path, upstream, headers) mà **không mở port, không spawn worker, không tạo file log**, nên luôn an toàn để chạy song song khi server đang phục vụ.
+- `--validate` biên dịch toàn bộ cấu hình (TLS, đường dẫn gốc, PHP path, upstream, headers) mà **không mở port, không spawn worker, không tạo file log** (chỉ chạy `php.exe` trong chốc lát để hỏi thiết lập của nó), nên luôn an toàn để chạy song song khi server đang phục vụ.
 - Mở PowerShell thứ hai để kiểm tra:
 
 ```powershell
@@ -161,6 +161,19 @@ max_request_body = 2097152    # 2 MiB (tối đa 6 MiB)
 HAMSTER_LARAVEL_PATH = "C:/apps/my-laravel"
 APP_ENV = "production"
 ```
+
+3. **Bật OPcache (đề xuất, không bắt buộc).** PHP tắt OPcache với chương trình dòng lệnh, mà worker là chương trình dòng lệnh. Từ bản 1.2.0, thêm vào `[hosts.locations.php]` rồi khởi động lại máy chủ:
+
+```toml
+opcache = "on"                # hoặc "jit": thêm JIT, "off": tắt hẳn và không nhắc
+```
+
+   - **Bản 1.1.1 trở về trước:** thêm `opcache.enable_cli=1` vào `C:\php\8.5\php.ini` (chưa có thì chép từ `php.ini-production`).
+   - **Kiểm tra:** từ bản 1.2.0, máy chủ ghi trạng thái OPcache và JIT vào log lúc khởi động và trong `--validate` (`php_opcache=`), và đề xuất bật khi OPcache tắt mà bạn chưa chọn gì; máy chủ vẫn chạy bình thường.
+   - **JIT:** `opcache = "jit"` bật thêm JIT; mức tăng tốc trên Windows chưa được đo. Nên dùng thiết lập này thay cho `php.ini`: nó cho mỗi worker một bộ đệm riêng. Nếu bật OPcache trong `php.ini`, mọi tiến trình PHP của cùng một tài khoản dùng chung một bộ đệm, đôi khi làm worker dừng lúc khởi động (`0xc0000005`), và JIT khi đó chỉ an toàn từ PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 (CVE-2026-150691).
+   - **Bộ nhớ:** Windows dành sẵn cho mỗi worker 128 MB, thêm 64 MB nếu có JIT. Phần này hiện ở cột *Commit size*, bộ nhớ dùng thật ít hơn nhiều.
+   - **Khi bật OPcache trong `php.ini`, giữ `opcache.validate_timestamps=1`** (mặc định). Nếu đặt `0`, `--control reload-workers` vẫn chạy code cũ, vì worker mới dùng chung bộ đệm với worker cũ; khi đó phải khởi động lại máy chủ.
+   - Chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
 
 - **Các adapter có sẵn trong `C:\hamster\php-worker\`:**
   - `worker.php`: mẫu PHP worker thuần.

@@ -1,6 +1,6 @@
 [package]
 name = "hamster-wheel"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 homepage = "https://konexforge.com"
@@ -27,7 +27,10 @@ zstd = { version = "0.14", default-features = false }
 # tell a peer's HTTP/2 protocol error from a local one (doc/HTTP2.md).
 h2 = "0.4.21"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+# 1.13 drops a response's Content-Length when it also has Transfer-Encoding
+# (hyper #4264), before the proxy can see that both were sent and close that
+# upstream connection. Raise this once the proxy has another way to know.
+hyper = { version = ">=1.12, <1.13", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # HTTP/3 (`server.tls.http3`, doc/HTTP3.md): QUIC from quinn over the same
 # rustls/aws-lc-rs provider as the TCP listener, HTTP/3 framing from h3.

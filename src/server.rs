@@ -1,10 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     future::{Future, poll_fn},
     io,
     net::SocketAddr,
-    path::PathBuf,
     sync::Arc,
     task::Poll,
 };
@@ -25,7 +24,7 @@ use crate::{
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
-    php_sizing::{MEMORY_LIMIT_ENV, PhpSettings, WORKERS_ENV},
+    php_sizing::{MEMORY_LIMIT_ENV, OPCACHE_ENV, PhpSettings, WORKERS_ENV, ask_php},
     request_body::RequestBody,
     router::HostRouter,
     tls::{CertificateScope, TlsListener},
@@ -97,6 +96,9 @@ impl From<PhpPoolsError> for ServerError {
 }
 
 pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
+    // Before anything that can start a child process: an inherited descriptor
+    // is inheritable until it is taken.
+    let mut inherited = crate::listen_fds::Inherited::take();
     // Generation 1 is what starts; a reload publishes into this holder, and
     // every later reader takes the generation that is current for it.
     let generations = Generations::new(Arc::clone(&config));
@@ -128,6 +130,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(settings) = config.request_id() {
         log_info!("Request identifiers: {}", settings.description());
     }
+    warn_request_id(&config);
     #[cfg(unix)]
     warn_unsafe_runtime_permissions(&config);
 
@@ -175,8 +178,8 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
 
     // Asked beside the boot, so the report costs no start-up time. Workers
     // come first: on Windows that is what contains every child process.
-    let (workers, php_settings) = tokio::join!(config.start_workers(), php_settings(&config));
-    report_php_sizing(&config, &php_settings);
+    let (workers, php_settings) = tokio::join!(config.start_workers(), ask_php(&config));
+    report_php_settings(&config, &php_settings);
     let workers = match workers {
         Ok(workers) => workers,
         Err(mut startup_error) => {
@@ -239,8 +242,14 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     // Every listener is bound before any is served, so a failure to bind the
     // second one never leaves the first serving on its own.
     let mut listeners = Vec::with_capacity(2);
+    let addresses: Vec<_> = config
+        .listen_address()
+        .into_iter()
+        .chain(config.tls().map(|tls| tls.address()))
+        .collect();
+    inherited.release_all_but(&addresses);
     if let Some(address) = config.listen_address() {
-        match TcpListener::bind(address).await {
+        match inherited.bind(address).await {
             Ok(socket) => listeners.push(Listener::cleartext(socket)),
             Err(error) => {
                 let error = listen_error("server.listen", address, error);
@@ -249,7 +258,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         }
     }
     if let Some(tls) = config.tls() {
-        match TcpListener::bind(tls.address()).await {
+        match inherited.bind(tls.address()).await {
             Ok(socket) => listeners.push(Listener::tls(socket, Arc::clone(tls))),
             Err(error) => {
                 let error = listen_error("server.tls.listen", tls.address(), error);
@@ -266,6 +275,11 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
                 return Err(stop_workers_after(&config, error).await);
             }
         }
+    }
+    // From here on a restart, or a crash, leaves the sockets open in systemd's
+    // hands when the unit has a descriptor store (doc/LINUX_PACKAGING.md).
+    for listener in &listeners {
+        crate::listen_fds::keep(&listener.socket);
     }
     let console_shutdown = match shutdown_signal() {
         Ok(shutdown) => shutdown,
@@ -637,6 +651,7 @@ impl Generations {
             .current
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&published);
+        warn_request_id(&published);
         Ok(published)
     }
 }
@@ -1079,10 +1094,13 @@ impl RequestService {
     + Send
     + use<> {
         // Made before routing, so every backend sees it as a header.
-        let assigned = self
-            .request_id
-            .as_ref()
-            .map(|settings| settings.assign(request.headers_mut()));
+        let assigned = self.request_id.as_ref().map(|settings| {
+            let value = settings.assign(request.headers_mut());
+            if let Some(assigned) = settings.assigned(&value) {
+                request.extensions_mut().insert(assigned);
+            }
+            value
+        });
         // After the identifier is set, so another spelling of it goes too.
         crate::header_names::drop_other_spellings(request.headers_mut());
         let echo = self
@@ -1504,44 +1522,36 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
     })
 }
 
-/// What each PHP binary of the configuration reports about itself.
-async fn php_settings(config: &RuntimeConfig) -> BTreeMap<PathBuf, PhpSettings> {
-    let mut probes = JoinSet::new();
-    let executables: BTreeSet<_> = config
-        .php_workers()
-        .iter()
-        .map(|pool| pool.executable().to_path_buf())
-        .collect();
-    for executable in executables {
-        probes.spawn(async move {
-            let settings = crate::php_sizing::probe(&executable).await;
-            (executable, settings)
-        });
-    }
-    let mut settings = BTreeMap::new();
-    while let Some(answer) = probes.join_next().await {
-        if let Ok((executable, Some(answer))) = answer {
-            settings.insert(executable, answer);
-        }
-    }
-    settings
-}
-
 /// Says how many workers each PHP pool runs, how much memory each may use,
-/// where both came from and how to change them.
-fn report_php_sizing(config: &RuntimeConfig, php_settings: &BTreeMap<PathBuf, PhpSettings>) {
+/// where both came from and how to change them, and whether PHP runs with
+/// OPcache and JIT.
+fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, PhpSettings>) {
     let mut reported = false;
     for (pool, sizing) in config.php_sizing() {
-        let php = php_settings.get(pool.executable());
-        log_info!("PHP worker pool {}: {}", pool.label(), sizing.summary(php));
+        let label = pool.label();
+        let php = php_settings.get(label);
+        log_info!("PHP worker pool {label}: {}", sizing.summary(php));
         for warning in sizing.warnings(php) {
-            log_warn!("PHP worker pool {} {warning}", pool.label());
+            log_warn!("PHP worker pool {label} {warning}");
+        }
+        match php.and_then(|php| php.opcache.as_ref()) {
+            Some(opcache) => {
+                log_info!(
+                    "PHP worker pool {label}: {}; {}",
+                    opcache.summary(),
+                    sizing.opcache_source()
+                );
+                if let Some(warning) = opcache.warning(sizing.opcache, pool.shares_opcache()) {
+                    log_warn!("PHP worker pool {label} {warning}");
+                }
+            }
+            None => log_info!("PHP worker pool {label}: PHP did not say whether OPcache is on"),
         }
         reported = true;
     }
     if reported {
         log_info!(
-            "To change them: {WORKERS_ENV} and {MEMORY_LIMIT_ENV} in the environment, or workers and memory_limit under [hosts.locations.php]"
+            "To change them: {WORKERS_ENV}, {MEMORY_LIMIT_ENV} and {OPCACHE_ENV} in the environment, or workers, memory_limit and opcache under [hosts.locations.php]"
         );
     }
 }
@@ -3022,6 +3032,13 @@ mod http2_error_tests {
 #[cfg(any(unix, test))]
 const fn is_world_readable_mode(mode: u32) -> bool {
     mode & 0o004 != 0
+}
+
+/// Says at start and on reload what a costly `[server.request_id]` name costs.
+fn warn_request_id(config: &RuntimeConfig) {
+    if let Some(warning) = config.request_id().and_then(|settings| settings.warning()) {
+        log_warn!("Request identifiers: {warning}");
+    }
 }
 
 /// Advisory startup checks for operator mistakes on Unix: running as root, or

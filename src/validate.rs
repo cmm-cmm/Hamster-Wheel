@@ -5,7 +5,9 @@
 //! **without starting anything**: no PHP worker is spawned, no listener is
 //! bound, no log file is created, no Job Object is established. An operator
 //! can therefore check a replacement configuration on the machine that will
-//! run it, while the current server keeps serving.
+//! run it, while the current server keeps serving. The one program it runs is
+//! PHP itself, for a moment and without the application, to say with which
+//! settings the workers would run.
 //!
 //! The report is `key=value` lines, like the control protocol, so it can be
 //! read by a person and grepped by a script. It lists the resources the file
@@ -13,12 +15,14 @@
 //! routing questions and does not enumerate itself, and inventing a second
 //! description of the routes here would be a second thing to keep true.
 
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
-use crate::config::RuntimeConfig;
+use crate::{config::RuntimeConfig, php_sizing::PhpSettings};
 
-/// The report for a configuration that compiled.
-pub fn report(config: &RuntimeConfig) -> String {
+/// The report for a configuration that compiled. `php` is what each pool's PHP
+/// said about its own settings, by label (`php_sizing::ask_php`); a pool that
+/// is not in it is reported without them.
+pub fn report(config: &RuntimeConfig, php: &BTreeMap<String, PhpSettings>) -> String {
     let mut out = String::with_capacity(1_024);
     out.push_str("configuration=ok\n");
     // Which build read the file. A deployment that validates with one binary
@@ -117,6 +121,9 @@ pub fn report(config: &RuntimeConfig) -> String {
             request_id.trust_incoming(),
             request_id.response_header()
         );
+        if let Some(warning) = request_id.warning() {
+            let _ = writeln!(out, "warning=request_id {warning}");
+        }
     }
 
     for pool in config.php_workers() {
@@ -130,7 +137,8 @@ pub fn report(config: &RuntimeConfig) -> String {
         );
     }
     for (pool, sizing) in config.php_sizing() {
-        // PHP is not run here, so a memory_limit left to it is only named.
+        // A memory_limit left to PHP is named as such, not by its value.
+        let php = php.get(pool.label());
         let _ = writeln!(
             out,
             "php_sizing={} workers_setting={} workers_from={} auto_would_be={} memory_limit={} memory_limit_from={}",
@@ -144,8 +152,30 @@ pub fn report(config: &RuntimeConfig) -> String {
                 .map_or("php", |limit| limit.as_str()),
             sizing.memory_origin.name()
         );
-        for warning in sizing.warnings(None) {
+        for warning in sizing.warnings(php) {
             let _ = writeln!(out, "warning={} {warning}", single_line(pool.label()));
+        }
+        let opcache = php.and_then(|php| php.opcache.as_ref());
+        let _ = writeln!(
+            out,
+            "php_opcache={} opcache_setting={} opcache_from={} {}",
+            single_line(pool.label()),
+            sizing.opcache.map_or("php", |setting| setting.name()),
+            sizing.opcache_origin.name(),
+            opcache.map_or_else(
+                || "php=unknown opcache=unknown jit=unknown".to_owned(),
+                |opcache| opcache.fields()
+            )
+        );
+        if let Some(warning) =
+            opcache.and_then(|opcache| opcache.warning(sizing.opcache, pool.shares_opcache()))
+        {
+            let _ = writeln!(
+                out,
+                "warning={} {}",
+                single_line(pool.label()),
+                single_line(&warning)
+            );
         }
     }
     for upstream in config.upstreams() {
@@ -208,11 +238,15 @@ mod tests {
         config::compile_str(source, Path::new(".")).expect("the test source should compile")
     }
 
+    fn report_without_php(config: &RuntimeConfig) -> String {
+        report(config, &BTreeMap::new())
+    }
+
     const HOSTS: &str = "\n\n[[hosts]]\nname = \"localhost\"\nlocations = [{ path = \"/\", handler = \"not_found\" }]\n";
 
     #[test]
     fn a_minimal_configuration_reports_its_listener_and_limits() {
-        let report = report(&compiled(&format!(
+        let report = report_without_php(&compiled(&format!(
             "[server]\nlisten = \"127.0.0.1:8080\"{HOSTS}"
         )));
         assert!(report.starts_with("configuration=ok\n"), "{report}");
@@ -236,7 +270,7 @@ mod tests {
     fn the_report_names_what_validation_did_not_check() {
         // A report that looked complete would invite the conclusion that a
         // validated configuration is a working deployment.
-        let report = report(&compiled(&format!(
+        let report = report_without_php(&compiled(&format!(
             "[server]\nlisten = \"127.0.0.1:8080\"{HOSTS}"
         )));
         let last = report.lines().last().unwrap();
@@ -248,7 +282,7 @@ mod tests {
 
     #[test]
     fn configured_surfaces_each_appear_once_with_their_settings() {
-        let report = report(&compiled(&format!(
+        let report = report_without_php(&compiled(&format!(
             "[server]\nlisten = \"127.0.0.1:8080\"\n\n[server.admin]\nlisten = \"127.0.0.1:9090\"\n\n\
              [server.access_log]\npath = \"logs/access.jsonl\"\ninclude_query = true\nqueue_capacity = 32{HOSTS}"
         )));
@@ -263,7 +297,7 @@ mod tests {
 
     #[test]
     fn the_server_log_and_request_ids_are_reported() {
-        let report = report(&compiled(&format!(
+        let report = report_without_php(&compiled(&format!(
             "[server]\nlisten = \"127.0.0.1:8080\"\n\n[server.log]\nlevel = \"warn\"\nformat = \"json\"\n\n\
              [server.request_id]\ntrust_incoming = true{HOSTS}"
         )));
@@ -278,8 +312,24 @@ mod tests {
     }
 
     #[test]
+    fn a_costly_request_id_header_is_a_warning() {
+        let report = |header: &str| {
+            report_without_php(&compiled(&format!(
+                "[server]\nlisten = \"127.0.0.1:8080\"\n\n[server.request_id]\nheader = \"{header}\"{HOSTS}"
+            )))
+        };
+        let warned = report("X_Request_Id");
+        assert!(warned.contains("request_id=x_request_id "), "{warned}");
+        assert!(
+            warned.contains("\nwarning=request_id header x_request_id "),
+            "{warned}"
+        );
+        assert!(!report("X-Request-Id").contains("warning="));
+    }
+
+    #[test]
     fn a_proxy_upstream_reports_the_address_it_resolved_to() {
-        let report = report(&compiled(
+        let report = report_without_php(&compiled(
             "[server]\nlisten = \"127.0.0.1:8080\"\n\n[[hosts]]\nname = \"localhost\"\n\n\
              [[hosts.locations]]\npath = \"/\"\nhandler = \"proxy\"\n\n\
              [hosts.locations.proxy]\nupstream = \"http://127.0.0.1:3000\"\n",

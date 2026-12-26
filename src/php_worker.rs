@@ -8,7 +8,7 @@ use std::{
     process::{ExitStatus, Stdio},
     sync::{
         Arc, Mutex as StdMutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -32,6 +32,7 @@ use crate::{
     body_budget::{BodyBudget, BodyReservation},
     config::SERVER_NAME,
     handler::{HandlerResponse, simple_response},
+    php_opcache::PoolOpcache,
     php_protocol::{
         MAX_HEADERS, PartReader, ProtocolError, ResponseCommit, ResponseStart, StreamFrame,
         WorkerHttpVersion, WorkerRequest, WorkerResponse, decode_cleanup_done, decode_ready,
@@ -154,6 +155,13 @@ const POOL_OUTAGE_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// crash-looping pool from bouncing one job between dead generations.
 const MAX_NOT_STARTED_REDISPATCHES: u8 = 1;
 
+/// How Windows reports a process that touched memory it may not, as
+/// [`ExitReport`] prints it; see [`PhpWorkerPool::start`].
+const ACCESS_VIOLATION: &str = "0xc0000005";
+const ACCESS_VIOLATION_RESTARTS: u8 = 3;
+/// Lets PHP processes that are ending give the memory back.
+const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
+
 #[derive(Clone)]
 pub struct PhpWorkerConfig {
     pub executable: PathBuf,
@@ -182,6 +190,8 @@ pub struct PhpWorkerConfig {
     /// PHP's `memory_limit`, passed as `-d memory_limit=`. `None` leaves it to
     /// the PHP binary's own settings.
     pub memory_limit: Option<Arc<str>>,
+    /// OPcache and JIT in the workers (`php.opcache`).
+    pub opcache: PoolOpcache,
 }
 
 /// Default `php.max_response_size`: 512 MiB. A response larger than one
@@ -199,6 +209,7 @@ impl Default for PhpWorkerConfig {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: PoolOpcache::default(),
         }
     }
 }
@@ -234,6 +245,7 @@ impl fmt::Debug for PhpWorkerConfig {
             .field("max_request_body", &self.max_request_body)
             .field("prefork", &self.prefork)
             .field("memory_limit", &self.memory_limit)
+            .field("opcache", &self.opcache)
             .finish()
     }
 }
@@ -279,6 +291,8 @@ pub struct PhpWorkerPoolConfig {
     /// it is replaced. PHP rarely returns memory to the system, so a worker
     /// that once served a heavy request keeps it until replaced.
     pub max_idle_time: Option<Duration>,
+    /// A request answered later than this is written to the server log.
+    pub slow_request: Option<Duration>,
     /// The process-wide request-body ceiling. Every PHP pool compiled from one
     /// configuration shares one budget, because the resource being bounded is
     /// process memory, not a pool.
@@ -567,6 +581,15 @@ pub(crate) struct SentRequest {
 /// the pipe; Linux and Windows both give at least 64 KiB.
 const OVERLAP_FRAME_LIMIT: usize = 32 * 1024;
 
+/// A cleanup at most this long is worth waiting for: the worker that has just
+/// answered still has the application's code and data in its CPU caches, and
+/// an idle one takes longer than this to load them again.
+const BRIEF_CLEANUP: Duration = Duration::from_millis(1);
+
+/// Cleanups in a row that have to be brief before a worker whose last long
+/// one kept a job waiting is preferred again.
+const BRIEF_CLEANUPS_TO_TRUST: u8 = 16;
+
 /// What became of the next job while the previous request cleaned up.
 pub(crate) enum Overlap<T> {
     /// No job arrived.
@@ -578,6 +601,9 @@ pub(crate) enum Overlap<T> {
     /// CLEANUP_DONE, so if cleanup fails it may have been read by nobody, but
     /// that cannot be proved and it is failed, never sent again.
     Sent(T, SentRequest),
+    /// The job was held for a brief cleanup that turned out long, and went to
+    /// another worker.
+    Moved,
     /// Writing the job's request failed. `started` is whether any byte moved.
     WriteFailed { job: T, started: bool },
 }
@@ -1762,11 +1788,18 @@ impl PhpWorker {
     /// the moment it has reported its cleanup instead of waiting for Hamster
     /// to notice the report and dispatch. Waiting for CLEANUP_DONE has
     /// priority; the job is only taken while none has arrived.
+    ///
+    /// A job that `may_move` was sent here although another worker was free.
+    /// It is not written, so that it can still leave: when the cleanup is not
+    /// done within [`BRIEF_CLEANUP`], `move_on` passes it to a free worker,
+    /// or returns it when there is none any more.
     pub(crate) async fn finish_cleanup_overlapping<T, F>(
         &mut self,
         pending: PendingCleanup,
         next: F,
         request_of: impl Fn(&T) -> &WorkerRequest,
+        may_move: impl Fn(&T) -> bool,
+        move_on: impl Fn(T) -> Option<T>,
     ) -> (Result<(), PhpWorkerError>, Overlap<T>)
     where
         F: Future<Output = Option<T>>,
@@ -1804,6 +1837,7 @@ impl PhpWorker {
                 tokio::pin!(read);
                 tokio::pin!(next);
                 let mut taken = false;
+                let mut leaves_at: Option<Instant> = None;
                 loop {
                     tokio::select! {
                         biased;
@@ -1811,6 +1845,11 @@ impl PhpWorker {
                         job = &mut next, if !taken => {
                             taken = true;
                             let Some(job) = job else { continue };
+                            if may_move(&job) {
+                                *overlap = Overlap::Held(job);
+                                leaves_at = Some(Instant::now() + BRIEF_CLEANUP);
+                                continue;
+                            }
                             let request_id = *next_request_id;
                             let frame = match encode_request_frame(request_id, request_of(&job)) {
                                 Ok(frame) if frame.wire_len() <= OVERLAP_FRAME_LIMIT => frame,
@@ -1840,6 +1879,19 @@ impl PhpWorker {
                                     };
                                     return Err(error.source);
                                 }
+                            }
+                        }
+                        () = async {
+                            match leaves_at {
+                                Some(at) => tokio::time::sleep_until(at.into()).await,
+                                None => std::future::pending().await,
+                            }
+                        }, if leaves_at.is_some() => {
+                            leaves_at = None;
+                            if let Overlap::Held(job) = std::mem::replace(overlap, Overlap::Moved)
+                                && let Some(job) = move_on(job)
+                            {
+                                *overlap = Overlap::Held(job);
                             }
                         }
                     }
@@ -1946,18 +1998,35 @@ impl PhpWorker {
     }
 }
 
+/// PHP with a pool's settings and environment, and no script yet.
+fn php_command(config: &PhpWorkerConfig) -> Command {
+    let mut command = Command::new(&config.executable);
+    // Before the script, so PHP takes them and the script never sees them.
+    if let Some(limit) = &config.memory_limit {
+        command.arg("-d").arg(format!("memory_limit={limit}"));
+    }
+    command.args(config.opcache.arguments());
+    #[cfg(windows)]
+    if config.opcache.is_ours() {
+        // A cache for this process alone: see `PoolOpcache::is_ours`.
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+        command.arg("-d").arg(format!(
+            "opcache.cache_id=hamster-{}-{}",
+            std::process::id(),
+            STARTED.fetch_add(1, Ordering::Relaxed)
+        ));
+    }
+    command.envs(&config.env);
+    command
+}
+
 /// The command that starts a worker: its script, environment, pipes and
 /// process settings. A prefork parent is the same command with
 /// [`PREFORK_ENV`] added.
 pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
-    let mut command = Command::new(&config.executable);
-    if let Some(limit) = &config.memory_limit {
-        // Before the script, so PHP takes it and the script never sees it.
-        command.arg("-d").arg(format!("memory_limit={limit}"));
-    }
+    let mut command = php_command(config);
     command
         .arg(&config.script)
-        .envs(&config.env)
         .env_remove(RESPOND_BEFORE_CLEANUP_ENV)
         .env_remove(PREFORK_ENV)
         .env_remove(SHARED_BODY_ENV)
@@ -1984,7 +2053,10 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
     // systemd's notification variables describe Hamster, not its workers
     // (`crate::sd_notify`). Removed after the configured `env`, so a pool
     // cannot hand them back to PHP either.
-    for name in crate::sd_notify::ENVIRONMENT {
+    for name in crate::sd_notify::ENVIRONMENT
+        .iter()
+        .chain(&crate::listen_fds::ENVIRONMENT)
+    {
         command.env_remove(name);
     }
     #[cfg(windows)]
@@ -2188,6 +2260,79 @@ struct PhpJob {
     /// proved it never received the request. Bounds the retry so a pool that
     /// is crash-looping cannot bounce one job forever.
     redispatches: u8,
+    /// Where to note that a worker took this job; only with `slow_request`.
+    taken: Option<Arc<Taken>>,
+    /// The worker it was sent to is still cleaning up although another one
+    /// was free; see [`take_idle`].
+    may_move: bool,
+}
+
+impl PhpJob {
+    /// Notes the worker that runs this job from now on. The last one counts,
+    /// for a job that was queued again.
+    fn note_taken(&self, pid: Option<u32>) {
+        if let Some(taken) = &self.taken {
+            *taken.0.lock().unwrap_or_else(|error| error.into_inner()) =
+                Some((Instant::now(), pid));
+        }
+    }
+}
+
+/// When a worker took a job, and its process.
+#[derive(Default)]
+struct Taken(std::sync::Mutex<Option<(Instant, Option<u32>)>>);
+
+/// A request of a pool with `slow_request`, timed from the moment its body
+/// was read, which is when it can go to a worker.
+struct SlowRequest {
+    threshold: Duration,
+    started: Instant,
+    method: hyper::Method,
+    /// Without the query, which may carry credentials.
+    path: String,
+    taken: Arc<Taken>,
+}
+
+impl SlowRequest {
+    fn new(threshold: Duration, request: &WorkerRequest) -> Self {
+        Self {
+            threshold,
+            started: Instant::now(),
+            method: request.method.clone(),
+            path: request.target.path().to_owned(),
+            taken: Arc::default(),
+        }
+    }
+
+    /// The line for the server log, or `None` for a request that was in time.
+    fn line(&self, now: Instant, status: StatusCode, label: &str) -> Option<String> {
+        let total = now.saturating_duration_since(self.started);
+        if total < self.threshold {
+            return None;
+        }
+        let taken = *self
+            .taken
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let share = match taken {
+            Some((at, pid)) => format!(
+                "waited_ms={} php_ms={} pid={}",
+                at.saturating_duration_since(self.started).as_millis(),
+                now.saturating_duration_since(at).as_millis(),
+                pid.map_or_else(|| "none".to_owned(), |pid| pid.to_string()),
+            ),
+            // Refused, or given up on, before a worker was free.
+            None => format!("waited_ms={} pid=none", total.as_millis()),
+        };
+        Some(format!(
+            "slow PHP request: {} {} status={} total_ms={} {share} pool={label}",
+            self.method,
+            self.path,
+            status.as_u16(),
+            total.as_millis(),
+        ))
+    }
 }
 
 enum PoolJobError {
@@ -2219,14 +2364,36 @@ struct IdleWorker {
     slot: usize,
     generation: u64,
     mailbox: mpsc::Sender<WorkerCommand>,
-    /// Set while the generation is still cleaning up after a response sent
-    /// before cleanup (`php.respond_before_cleanup`); cleared when it is done.
-    cleaning: Arc<AtomicBool>,
+    /// Whether the generation is still cleaning up after a response sent
+    /// before cleanup (`php.respond_before_cleanup`).
+    cleaning: Arc<CleanupState>,
 }
 
-impl IdleWorker {
-    fn is_cleaning(&self) -> bool {
-        self.cleaning.load(Ordering::Relaxed)
+/// What a generation says of the cleanup it is in, for [`take_idle`].
+#[derive(Default)]
+struct CleanupState(AtomicU8);
+
+impl CleanupState {
+    const NONE: u8 = 0;
+    const RUNNING: u8 = 1;
+    /// Running, in a worker whose cleanups have been brief of late.
+    const BRIEF: u8 = 2;
+
+    fn begin(&self, brief: bool) {
+        let state = if brief { Self::BRIEF } else { Self::RUNNING };
+        self.0.store(state, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.0.store(Self::NONE, Ordering::Relaxed);
+    }
+
+    fn is_running(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != Self::NONE
+    }
+
+    fn is_brief(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == Self::BRIEF
     }
 }
 
@@ -2372,6 +2539,7 @@ impl PhpWorkerPool {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         };
         let slots = (0..workers)
@@ -2423,6 +2591,27 @@ impl PhpWorkerPool {
         &self.shared.config.worker.executable
     }
 
+    /// Whether the workers keep PHP's OPcache in one place: forked from one
+    /// parent, or on Windows, where all of a user's PHP processes share it
+    /// unless Hamster turned it on.
+    pub fn shares_opcache(&self) -> bool {
+        self.prefork() || (cfg!(windows) && !self.shared.config.worker.opcache.is_ours())
+    }
+
+    /// Before PHP is started for this pool; see [`PoolOpcache::check_jit`].
+    pub(crate) async fn check_jit(&self) {
+        let worker = &self.shared.config.worker;
+        worker
+            .opcache
+            .check_jit(&worker.executable, self.shares_opcache())
+            .await;
+    }
+
+    /// PHP as this pool starts it, for asking it about its own settings.
+    pub(crate) fn php_command(&self) -> Command {
+        php_command(&self.shared.config.worker)
+    }
+
     pub fn queue_capacity(&self) -> usize {
         self.shared.config.queue_capacity
     }
@@ -2449,6 +2638,10 @@ impl PhpWorkerPool {
 
     pub fn max_idle_time(&self) -> Option<Duration> {
         self.shared.config.max_idle_time
+    }
+
+    pub fn slow_request(&self) -> Option<Duration> {
+        self.shared.config.slow_request
     }
 
     pub fn max_response_size(&self) -> usize {
@@ -2508,6 +2701,7 @@ impl PhpWorkerPool {
             *lifecycle = PoolLifecycle::Starting;
         }
         out_of_memory::watch();
+        self.check_jit().await;
 
         #[cfg(target_os = "linux")]
         if let Some(zygote) = &self.shared.zygote
@@ -2519,27 +2713,63 @@ impl PhpWorkerPool {
             )));
         }
 
+        // On Windows the PHP processes of one user share OPcache's memory when
+        // a `php.ini` turns it on, and PHP lets a second process use it before
+        // the first has finished setting it up (`accel_post_startup` in
+        // php-src), or while the last ones are still ending. That process
+        // ends with 0xc0000005. So the first worker starts alone there, the
+        // others find the memory ready, and one that ended that way is started
+        // again. With Hamster's own setting each worker has its own memory;
+        // see `php_command`.
+        let shared_memory = cfg!(windows) && self.shared.config.worker.opcache.is_left_to_php();
         let mut startup = JoinSet::new();
+        let mut started = Vec::with_capacity(self.shared.config.workers);
         for (index, config) in self.shared.worker_configs.iter().cloned().enumerate() {
             let shared = Arc::clone(&self.shared);
             startup.spawn(async move {
-                let mut worker = PhpWorker::with_pool_timeouts(
-                    config,
-                    shared.config.startup_timeout,
-                    shared.config.request_timeout,
-                    Arc::clone(&shared.config.label),
-                );
-                #[cfg(target_os = "linux")]
-                worker.use_zygote(shared.zygote.clone());
-                let result = worker.start_guarded(&shared.spawn_gate, None).await;
-                (index, worker, result)
+                let mut again = if shared_memory { ACCESS_VIOLATION_RESTARTS } else { 0 };
+                loop {
+                    let mut worker = PhpWorker::with_pool_timeouts(
+                        config.clone(),
+                        shared.config.startup_timeout,
+                        shared.config.request_timeout,
+                        Arc::clone(&shared.config.label),
+                    );
+                    #[cfg(target_os = "linux")]
+                    worker.use_zygote(shared.zygote.clone());
+                    let result = worker.start_guarded(&shared.spawn_gate, None).await;
+                    if again > 0
+                        && let Err(error) = &result
+                        && error.to_string().contains(ACCESS_VIOLATION)
+                    {
+                        log_warn!(
+                            "PHP worker pool {} worker {index} is started again: PHP failed on the OPcache memory it shares with other processes ({ACCESS_VIOLATION}). HAMSTER_PHP_OPCACHE=on or jit gives each worker its own (doc/PHP_SIZING.md, On Windows)",
+                            shared.config.label
+                        );
+                        again -= 1;
+                        tokio::time::sleep(ACCESS_VIOLATION_PAUSE).await;
+                        continue;
+                    }
+                    break (index, worker, result);
+                }
             });
+            if index == 0 && shared_memory {
+                let first = startup.join_next().await.expect("one worker is starting");
+                let failed = !matches!(first, Ok((_, _, Ok(_))));
+                started.push(first);
+                if failed {
+                    break;
+                }
+            }
+        }
+        while let Some(joined) = startup.join_next().await {
+            started.push(joined);
         }
 
         let mut workers = Vec::with_capacity(self.shared.config.workers);
         workers.resize_with(self.shared.config.workers, || None);
         let mut first_error = None;
-        while let Some(joined) = startup.join_next().await {
+        for joined in started {
             match joined {
                 Ok((index, worker, Ok(report))) => workers[index] = Some((worker, report)),
                 Ok((index, _worker, Err(error))) => {
@@ -2749,6 +2979,7 @@ impl PhpWorkerPool {
     }
 
     async fn boot_new_code(&self) -> Result<(), String> {
+        self.check_jit().await;
         let config = &self.shared.config;
         #[cfg(target_os = "linux")]
         if let Some(zygote) = &self.shared.zygote {
@@ -2802,8 +3033,27 @@ impl PhpWorkerPool {
             Ok(admitted) => admitted,
             Err(error) => return body_admission_response(error),
         };
+        let slow = self
+            .shared
+            .config
+            .slow_request
+            .map(|threshold| SlowRequest::new(threshold, &admitted.request));
+        let taken = slow.as_ref().map(|slow| Arc::clone(&slow.taken));
+        let response = self.answer(admitted, taken).await;
+        if let Some(line) = slow.and_then(|slow| {
+            slow.line(Instant::now(), response.status(), &self.shared.config.label)
+        }) {
+            log_warn!("{line}");
+        }
+        response
+    }
 
-        match self.execute(admitted).await {
+    async fn answer(
+        &self,
+        admitted: AdmittedRequest,
+        taken: Option<Arc<Taken>>,
+    ) -> HandlerResponse {
+        match self.execute_noting(admitted, taken).await {
             Ok(response) => match http_response(response) {
                 Ok(response) => response,
                 Err(error) => {
@@ -2869,7 +3119,17 @@ impl PhpWorkerPool {
         }
     }
 
+    #[cfg(test)]
     async fn execute(&self, admitted: AdmittedRequest) -> Result<WorkerResponse, PoolExecuteError> {
+        self.execute_noting(admitted, None).await
+    }
+
+    /// Runs one request on a worker and notes in `taken` which and when.
+    async fn execute_noting(
+        &self,
+        admitted: AdmittedRequest,
+        taken: Option<Arc<Taken>>,
+    ) -> Result<WorkerResponse, PoolExecuteError> {
         if !self.shared.accepting.load(Ordering::Acquire) {
             return Err(PoolExecuteError::Unavailable);
         }
@@ -2892,6 +3152,8 @@ impl PhpWorkerPool {
             _body: admitted.body,
             response_tx,
             redispatches: 0,
+            taken,
+            may_move: false,
         };
         let queued = match self.shared.dispatch_direct(job) {
             None => Ok(()),
@@ -2946,9 +3208,10 @@ impl PoolShared {
             return Some(job);
         }
         loop {
-            let Some(idle_worker) = take_idle(&mut self.idle_stash().workers) else {
+            let Some((idle_worker, may_move)) = take_idle(&mut self.idle_stash().workers) else {
                 return Some(job);
             };
+            job.may_move = may_move;
             match idle_worker.mailbox.try_send(WorkerCommand::Job(job)) {
                 Ok(()) => return None,
                 Err(mpsc::error::TrySendError::Closed(WorkerCommand::Job(returned))) => {
@@ -2963,6 +3226,24 @@ impl PoolShared {
                     );
                     return Some(returned);
                 }
+            }
+        }
+    }
+
+    /// Passes a job that waits for a worker's cleanup to a worker that is
+    /// free, or returns it when none is.
+    fn move_job(&self, mut job: PhpJob) -> Option<PhpJob> {
+        job.may_move = false;
+        loop {
+            let Some(idle_worker) = take_finished(&mut self.idle_stash().workers) else {
+                return Some(job);
+            };
+            match idle_worker.mailbox.try_send(WorkerCommand::Job(job)) {
+                Ok(()) => return None,
+                Err(
+                    mpsc::error::TrySendError::Closed(WorkerCommand::Job(returned))
+                    | mpsc::error::TrySendError::Full(WorkerCommand::Job(returned)),
+                ) => job = returned,
             }
         }
     }
@@ -3367,7 +3648,10 @@ async fn run_worker_generation(
     if spawn_reason.is_planned() {
         shared.release_recycle(slot);
     }
-    let cleaning = Arc::new(AtomicBool::new(false));
+    let cleaning = Arc::new(CleanupState::default());
+    // Brief cleanups still to be seen before this worker is preferred while
+    // it cleans up.
+    let mut distrust = 0_u8;
     let idle = || IdleWorker {
         slot,
         generation,
@@ -3474,6 +3758,7 @@ async fn run_worker_generation(
             continue;
         }
         shared.mark_busy(slot, generation);
+        job.note_taken(worker.pid());
         let result = match sent {
             None => worker.begin(&job.request).await,
             Some(sent) => worker.receive_overlapped(sent).await,
@@ -3499,12 +3784,13 @@ async fn run_worker_generation(
                     // waits in the mailbox and is written to PHP only
                     // after CLEANUP_DONE; if cleanup fails it was never
                     // sent and goes back to the queue.
-                    cleaning.store(true, Ordering::Relaxed);
+                    cleaning.begin(distrust == 0);
+                    let cleanup_began = Instant::now();
                     let offered = recycle_reason.is_none()
                         && !*shutdown_rx.borrow()
                         && shared.publish_idle(&idle_tx, idle()).is_ok();
                     if !offered {
-                        cleaning.store(false, Ordering::Relaxed);
+                        cleaning.end();
                         if let Err(error) = worker.finish_cleanup(pending).await {
                             return cleanup_failed(slot, generation, idle_tx, &shared, &error);
                         }
@@ -3530,14 +3816,31 @@ async fn run_worker_generation(
                             }
                         };
                         let (cleanup, overlap) = worker
-                            .finish_cleanup_overlapping(pending, next, |job: &PhpJob| &job.request)
+                            .finish_cleanup_overlapping(
+                                pending,
+                                next,
+                                |job: &PhpJob| &job.request,
+                                |job| job.may_move,
+                                |job| shared.move_job(job),
+                            )
                             .await;
-                        cleaning.store(false, Ordering::Relaxed);
+                        cleaning.end();
+                        distrust = if cleanup_began.elapsed() > BRIEF_CLEANUP {
+                            BRIEF_CLEANUPS_TO_TRUST
+                        } else {
+                            distrust.saturating_sub(1)
+                        };
                         match (cleanup, overlap) {
                             (Ok(()), Overlap::Nothing) => {
                                 shared.mark_ready_after_job(slot, generation);
                             }
                             (Ok(()), Overlap::Held(job)) => carried = Some((job, None)),
+                            (Ok(()), Overlap::Moved) => {
+                                shared.mark_ready_after_job(slot, generation);
+                                if shared.publish_idle(&idle_tx, idle()).is_err() {
+                                    break;
+                                }
+                            }
                             (Ok(()), Overlap::Sent(job, sent)) => {
                                 carried = Some((job, Some(sent)));
                             }
@@ -3546,7 +3849,7 @@ async fn run_worker_generation(
                             }
                             (Err(error), overlap) => {
                                 match overlap {
-                                    Overlap::Nothing => {}
+                                    Overlap::Nothing | Overlap::Moved => {}
                                     Overlap::Held(job)
                                     | Overlap::WriteFailed {
                                         job,
@@ -4051,6 +4354,7 @@ async fn drain_and_stop_generation(
             continue;
         }
         shared.mark_busy(slot, generation);
+        job.note_taken(worker.pid());
         match worker.begin(&job.request).await {
             Ok(begun) => {
                 shared.record_success(slot, generation);
@@ -4548,21 +4852,41 @@ fn stash_idle(stash: &mut VecDeque<IdleWorker>, published: IdleWorker, workers: 
 }
 
 /// Returns the capability the next job goes to, discarding those whose
-/// generation can no longer receive one.
+/// generation can no longer receive one, and whether the job may still leave
+/// that generation for another.
 ///
 /// The most recently published one wins. Under light load that keeps sending
 /// work to the same worker, whose code and data are still in the CPU caches,
 /// and leaves the others idle; at one connection on four workers this
 /// measured 10 to 20% more Laravel requests per second than taking the
-/// oldest. A generation still cleaning up is passed over while a finished one
-/// is available, so a slow cleanup never holds a job another worker could
-/// start now.
-fn take_idle(stash: &mut VecDeque<IdleWorker>) -> Option<IdleWorker> {
+/// oldest.
+///
+/// That holds for a generation that is still cleaning up, too, as long as its
+/// cleanups are brief: at one to three connections on four workers, passing
+/// it over for a finished one cost Laravel 5 to 30% of its throughput. The
+/// job then `may_move`, so a cleanup that turns out long holds it for
+/// [`BRIEF_CLEANUP`] and no longer. Any other generation in cleanup is passed
+/// over while a finished one is available.
+fn take_idle(stash: &mut VecDeque<IdleWorker>) -> Option<(IdleWorker, bool)> {
+    stash.retain(|idle_worker| !idle_worker.mailbox.is_closed());
+    let finished = stash
+        .iter()
+        .rposition(|idle_worker| !idle_worker.cleaning.is_running());
+    let newest = stash.len().checked_sub(1)?;
+    let index = match finished {
+        Some(finished) if !stash[newest].cleaning.is_brief() => finished,
+        _ => newest,
+    };
+    let may_move = finished.is_some_and(|finished| finished != index);
+    Some((stash.remove(index)?, may_move))
+}
+
+/// Returns a capability whose generation has finished its cleanup, if any.
+fn take_finished(stash: &mut VecDeque<IdleWorker>) -> Option<IdleWorker> {
     stash.retain(|idle_worker| !idle_worker.mailbox.is_closed());
     let index = stash
         .iter()
-        .rposition(|idle_worker| !idle_worker.is_cleaning())
-        .or_else(|| stash.len().checked_sub(1))?;
+        .rposition(|idle_worker| !idle_worker.cleaning.is_running())?;
     stash.remove(index)
 }
 
@@ -4633,7 +4957,10 @@ async fn dispatcher_task(
                 taken
             };
             let idle_worker = match taken {
-                Some(idle_worker) => idle_worker,
+                Some((idle_worker, may_move)) => {
+                    job.may_move = may_move;
+                    idle_worker
+                }
                 None => {
                     let published = if idle_closed {
                         None
@@ -4642,7 +4969,10 @@ async fn dispatcher_task(
                     };
                     shared.idle_stash().dispatcher_waiting = false;
                     match published {
-                        Some(idle_worker) => idle_worker,
+                        Some(idle_worker) => {
+                            job.may_move = false;
+                            idle_worker
+                        }
                         None => {
                             shared.accepting.store(false, Ordering::Release);
                             jobs_rx.close();
@@ -4731,6 +5061,7 @@ pub(crate) fn spawn_stderr_drain(
 
 enum HttpRequestError {
     UnsupportedVersion,
+    UnsupportedTransferEncoding,
     TooLarge,
     TooManyHeaders,
     Timeout,
@@ -4747,7 +5078,8 @@ fn body_admission_response(error: HttpRequestError) -> HandlerResponse {
     // on their own.
     let body_unread = matches!(
         error,
-        HttpRequestError::TooLarge
+        HttpRequestError::UnsupportedTransferEncoding
+            | HttpRequestError::TooLarge
             | HttpRequestError::Timeout
             | HttpRequestError::Body
             | HttpRequestError::BudgetExhausted
@@ -4767,6 +5099,9 @@ fn body_refusal(error: HttpRequestError) -> HandlerResponse {
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
             "Unsupported HTTP Version",
         ),
+        HttpRequestError::UnsupportedTransferEncoding => {
+            simple_response(StatusCode::BAD_REQUEST, "Unsupported Transfer-Encoding")
+        }
         HttpRequestError::TooLarge => {
             simple_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large")
         }
@@ -4822,6 +5157,9 @@ async fn http_request(
     };
     if parts.headers.len() > MAX_HEADERS {
         return Err(HttpRequestError::TooManyHeaders);
+    }
+    if unsupported_transfer_coding(&parts.headers) {
+        return Err(HttpRequestError::UnsupportedTransferEncoding);
     }
     let declared = body.size_hint().lower();
     if declared > limit as u64 {
@@ -4932,12 +5270,26 @@ fn next_body_capacity(
     target.max(needed)
 }
 
+fn unsupported_transfer_coding(headers: &hyper::HeaderMap) -> bool {
+    let mut values = headers.get_all(hyper::header::TRANSFER_ENCODING).iter();
+    let Some(value) = values.next() else {
+        return false;
+    };
+    values.next().is_some()
+        || !value
+            .to_str()
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("chunked"))
+}
+
 fn build_worker_request(
-    parts: hyper::http::request::Parts,
+    mut parts: hyper::http::request::Parts,
     http_version: WorkerHttpVersion,
     connection: ConnectionInfo,
     bytes: Vec<u8>,
 ) -> WorkerRequest {
+    // Defense in depth for CVE-2016-5385 (httpoxy): never forward a `Proxy`
+    // request header to any PHP worker even when called outside `RequestService`.
+    parts.headers.remove(&crate::header_names::PROXY);
     let transport = connection.transport();
     WorkerRequest {
         http_version,
@@ -4977,20 +5329,24 @@ fn http_response(worker: WorkerResponse) -> Result<HandlerResponse, String> {
     Ok(response)
 }
 
+/// Response headers a worker may not send. The PHP adapters drop the same names
+/// from what an application returns, so their lists must match this one.
+const RESERVED_RESPONSE_HEADERS: [&str; 11] = [
+    "connection",
+    "content-length",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "server",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 fn reserved_response_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "connection"
-            | "content-length"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "server"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
+    RESERVED_RESPONSE_HEADERS.contains(&name.as_str())
 }
 
 /// Passes one chunk of a streamed response to its client, waiting while the
@@ -5020,6 +5376,88 @@ mod tests {
     #[cfg(not(windows))]
     const PHP_RELATIVE_PATH: &str = "php/8.5/php";
 
+    #[test]
+    fn php_adapters_drop_every_header_the_server_refuses() {
+        for (file, source) in [
+            (
+                "adapter_support.php",
+                include_str!("../fixtures/php-worker/adapter_support.php"),
+            ),
+            (
+                "laravel_fresh_worker.php",
+                include_str!("../fixtures/php-worker/laravel_fresh_worker.php"),
+            ),
+        ] {
+            let list = source
+                .split_once("FORBIDDEN_RESPONSE_HEADERS = [")
+                .and_then(|(_, rest)| rest.split_once("];"))
+                .expect("the adapter declares its list")
+                .0;
+            let dropped: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+            assert_eq!(dropped, RESERVED_RESPONSE_HEADERS, "{file}");
+        }
+    }
+
+    #[test]
+    fn unsupported_transfer_coding_and_proxy_headers_are_blocked() {
+        let mut single_chunked = hyper::HeaderMap::new();
+        single_chunked.insert(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        assert!(!unsupported_transfer_coding(&single_chunked));
+
+        let mut gzip_chunked = hyper::HeaderMap::new();
+        gzip_chunked.insert(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("gzip, chunked"),
+        );
+        assert!(unsupported_transfer_coding(&gzip_chunked));
+
+        let mut repeated_chunked = hyper::HeaderMap::new();
+        repeated_chunked.append(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        repeated_chunked.append(
+            hyper::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        assert!(unsupported_transfer_coding(&repeated_chunked));
+
+        let refused = body_admission_response(HttpRequestError::UnsupportedTransferEncoding);
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused
+                .headers()
+                .get(hyper::header::CONNECTION)
+                .and_then(|value| value.to_str().ok()),
+            Some("close")
+        );
+
+        assert!(reserved_response_header(&HeaderName::from_static(
+            "proxy-connection"
+        )));
+
+        let request = Request::builder()
+            .uri("/hello")
+            .header("host", "localhost")
+            .header("proxy", "http://203.0.113.9")
+            .body(())
+            .unwrap();
+        let (parts, ()) = request.into_parts();
+        let conn = ConnectionInfo::new(
+            crate::transport::TransportInfo::new(
+                "127.0.0.1:8080".parse().unwrap(),
+                "127.0.0.1:40000".parse().unwrap(),
+            ),
+            crate::transport::Scheme::Http,
+        );
+        let worker_request =
+            build_worker_request(parts, WorkerHttpVersion::Http11, conn, Vec::new());
+        assert!(worker_request.headers.get("proxy").is_none());
+    }
+
     fn worker_config(script: &str) -> PhpWorkerConfig {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         PhpWorkerConfig {
@@ -5038,7 +5476,10 @@ mod tests {
             .insert("NOTIFY_SOCKET".to_owned(), "/run/systemd/notify".to_owned());
         let command = worker_command(&config);
         let envs: Vec<_> = command.as_std().get_envs().collect();
-        for name in crate::sd_notify::ENVIRONMENT {
+        for name in crate::sd_notify::ENVIRONMENT
+            .iter()
+            .chain(&crate::listen_fds::ENVIRONMENT)
+        {
             assert!(
                 envs.contains(&(std::ffi::OsStr::new(name), None)),
                 "{name} must be removed from the worker environment"
@@ -5081,6 +5522,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }))
     }
@@ -5127,6 +5569,8 @@ mod tests {
                     _body: BodyReservation::none(),
                     response_tx,
                     redispatches,
+                    taken: None,
+                    may_move: false,
                 },
                 response_rx,
             )
@@ -5179,6 +5623,8 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5225,6 +5671,7 @@ mod tests {
             max_request_body: MAX_REQUEST_BODY,
             prefork: false,
             memory_limit: None,
+            opcache: PoolOpcache::default(),
         };
 
         let rendered = format!("{config:?}");
@@ -5255,6 +5702,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
@@ -5279,6 +5727,8 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5312,6 +5762,8 @@ mod tests {
             _body: BodyReservation::none(),
             response_tx,
             redispatches: 0,
+            taken: None,
+            may_move: false,
         };
         (job, response_rx)
     }
@@ -5333,6 +5785,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         });
         let shared = &pool.shared;
@@ -5393,6 +5846,7 @@ mod tests {
             max_worker_age: None,
             max_worker_memory: None,
             max_idle_time: None,
+            slow_request: None,
             body_budget: BodyBudget::disabled(),
         }));
         let (jobs_tx, jobs_rx) = mpsc::channel(8);
@@ -5443,6 +5897,8 @@ mod tests {
                 _body: BodyReservation::none(),
                 response_tx,
                 redispatches: 0,
+                taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5500,25 +5956,60 @@ mod tests {
     #[test]
     fn take_idle_prefers_the_newest_finished_capability() {
         let mut receivers = Vec::new();
-        let mut live = |slot: usize, cleaning: bool| {
+        let mut live = |slot: usize, cleaning: u8| {
             let (mailbox, receiver) = mpsc::channel(1);
             receivers.push(receiver);
             IdleWorker {
                 slot,
                 generation: 1,
                 mailbox,
-                cleaning: Arc::new(AtomicBool::new(cleaning)),
+                cleaning: Arc::new(CleanupState(AtomicU8::new(cleaning))),
             }
         };
-        let capabilities = [live(0, false), live(1, false), live(2, true)];
+        let capabilities = [
+            live(0, CleanupState::NONE),
+            live(1, CleanupState::NONE),
+            live(2, CleanupState::RUNNING),
+        ];
         let mut stash = VecDeque::from(capabilities);
         // Slot 2 is newest but still cleaning; slot 1 is the newest finished.
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 1);
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 0);
+        let mut take = || take_idle(&mut stash).map(|(idle, may_move)| (idle.slot, may_move));
+        assert_eq!(take(), Some((1, false)));
+        assert_eq!(take(), Some((0, false)));
         // Only a cleaning generation is left: it still gets the job, which
         // waits in its mailbox until the cleanup is done.
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 2);
-        assert!(take_idle(&mut stash).is_none());
+        assert_eq!(take(), Some((2, false)));
+        assert_eq!(take(), None);
+    }
+
+    #[test]
+    fn take_idle_prefers_the_worker_that_is_about_to_finish_its_cleanup() {
+        let mut receivers = Vec::new();
+        let mut live = |slot: usize, cleaning: u8| {
+            let (mailbox, receiver) = mpsc::channel(1);
+            receivers.push(receiver);
+            IdleWorker {
+                slot,
+                generation: 1,
+                mailbox,
+                cleaning: Arc::new(CleanupState(AtomicU8::new(cleaning))),
+            }
+        };
+        let mut stash = VecDeque::from([
+            live(0, CleanupState::NONE),
+            live(1, CleanupState::BRIEF),
+            live(2, CleanupState::BRIEF),
+        ]);
+        // The newest, whose job may still go to slot 0, which is free.
+        let (idle, may_move) = take_idle(&mut stash).unwrap();
+        assert_eq!((idle.slot, may_move), (2, true));
+        // A job that moves takes the finished generation, never one that
+        // cleans up, however briefly.
+        assert_eq!(take_finished(&mut stash).unwrap().slot, 0);
+        assert!(take_finished(&mut stash).is_none());
+        // With no finished generation there is nowhere to move to.
+        let (idle, may_move) = take_idle(&mut stash).unwrap();
+        assert_eq!((idle.slot, may_move), (1, false));
     }
 
     #[tokio::test]
@@ -5538,7 +6029,8 @@ mod tests {
             cleaning: Arc::default(),
         });
 
-        let taken = take_idle(&mut stash).expect("the live capability must survive");
+        let (taken, may_move) = take_idle(&mut stash).expect("the live capability must survive");
+        assert!(!may_move);
         assert_eq!(taken.slot, 2);
         assert_eq!(taken.generation, 7);
         assert!(
@@ -5558,6 +6050,8 @@ mod tests {
                 request: request("GET", "/", "", Vec::new()),
                 response_tx,
                 redispatches: 0,
+                taken: None,
+                may_move: false,
             }))
             .expect("the live mailbox must accept the job");
         let WorkerCommand::Job(delivered) = live_rx.recv().await.expect("job must be delivered");
@@ -5781,6 +6275,40 @@ mod tests {
         assert_eq!(early.body, &b"early"[..]);
         assert_eq!(worker.state(), WorkerState::Ready);
         worker.shutdown().await.unwrap();
+    }
+
+    /// The worker that has just answered is preferred while it cleans up, but
+    /// a cleanup that turns out long must not keep a request waiting while
+    /// another worker is free.
+    #[tokio::test]
+    #[ignore = "requires repository php/8.5/php"]
+    async fn a_long_cleanup_gives_its_waiting_job_to_a_free_worker() {
+        let mut config = fixture("worker.php");
+        config.respond_before_cleanup = true;
+        let pool = pool_with(config, 2, 8);
+        pool.start().await.unwrap();
+        let send = |path: &'static str, query: &'static str| {
+            pool.execute(admitted(request("GET", path, query, Vec::new())))
+        };
+        for query in ["ms=600", "ms=0", "ms=600"] {
+            let early = send("/early", query).await.unwrap();
+            assert_eq!(early.body, &b"early"[..]);
+            let asked = Instant::now();
+            let hello = send("/hello", "").await.unwrap();
+            assert_eq!(hello.body, &b"Hello from PHP"[..]);
+            assert!(
+                asked.elapsed() < Duration::from_millis(300),
+                "{query}: waited {:?} behind another request's cleanup",
+                asked.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        // Both workers are whole: each still serves, at the same time.
+        let (first, second) = tokio::join!(send("/early", "ms=300"), send("/early", "ms=300"));
+        assert!(first.is_ok() && second.is_ok());
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.total_respawns, 0);
+        pool.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -6036,6 +6564,56 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         worker.shutdown().await.unwrap();
         assert_eq!(worker.state(), WorkerState::Stopped);
+    }
+
+    #[test]
+    fn only_a_request_past_the_threshold_is_slow() {
+        let slow = SlowRequest::new(
+            Duration::from_millis(500),
+            &request("GET", "/report", "token=secret", Vec::new()),
+        );
+        let at = |ms| slow.started + Duration::from_millis(ms);
+        assert_eq!(slow.line(at(499), StatusCode::OK, "site/"), None);
+        assert_eq!(
+            slow.line(at(700), StatusCode::SERVICE_UNAVAILABLE, "site/")
+                .unwrap(),
+            "slow PHP request: GET /report status=503 total_ms=700 waited_ms=700 pid=none pool=site/"
+        );
+        *slow.taken.0.lock().unwrap() = Some((at(100), Some(42)));
+        assert_eq!(
+            slow.line(at(700), StatusCode::OK, "site/").unwrap(),
+            "slow PHP request: GET /report status=200 total_ms=700 waited_ms=100 php_ms=600 pid=42 pool=site/"
+        );
+    }
+
+    /// Two requests for one worker: the second waits for the first, and its
+    /// line says so.
+    #[tokio::test]
+    #[ignore = "requires repository php/8.5/php.exe"]
+    async fn a_slow_request_is_split_into_its_wait_and_php() {
+        let pool = pool("worker.php", 1, 8);
+        let pid = pool.start().await.unwrap()[0].pid;
+        let timed = |pool: Arc<PhpWorkerPool>| async move {
+            let request = request("GET", "/delay", "ms=200", Vec::new());
+            let slow = SlowRequest::new(Duration::from_millis(150), &request);
+            let taken = Arc::clone(&slow.taken);
+            pool.execute_noting(admitted(request), Some(taken))
+                .await
+                .unwrap();
+            let (at, by) = slow.taken.0.lock().unwrap().unwrap();
+            assert_eq!(by, Some(pid));
+            (at - slow.started, at.elapsed())
+        };
+        let first = tokio::spawn(timed(Arc::clone(&pool)));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let second = tokio::spawn(timed(Arc::clone(&pool)));
+        let (waited, ran) = first.await.unwrap();
+        assert!(waited < Duration::from_millis(100), "{waited:?}");
+        assert!(ran >= Duration::from_millis(190), "{ran:?}");
+        let (waited, ran) = second.await.unwrap();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(ran >= Duration::from_millis(190), "{ran:?}");
+        pool.shutdown().await.unwrap();
     }
 
     #[tokio::test]

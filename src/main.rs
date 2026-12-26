@@ -1,6 +1,6 @@
-use std::{error::Error, io::Write, process::ExitCode};
+use std::{collections::BTreeMap, error::Error, io::Write, process::ExitCode};
 
-use hamster_wheel::{config, control, server, validate};
+use hamster_wheel::{config, control, php_sizing, server, validate};
 
 fn main() -> ExitCode {
     match run() {
@@ -55,7 +55,15 @@ fn run() -> Result<(), Box<dyn Error>> {
 /// checks.
 fn validate(selection: config::ConfigSelection) -> Result<(), Box<dyn Error>> {
     let runtime = config::load(selection)?;
-    let report = validate::report(&runtime);
+    let php = if runtime.php_workers().is_empty() {
+        BTreeMap::new()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(php_sizing::ask_php(&runtime))
+    };
+    let report = validate::report(&runtime, &php);
     // Not `println!`: a closed stdout must not turn a successful validation
     // into a panic and exit code 101. See `src/output.rs`.
     let _ = write!(std::io::stdout().lock(), "{report}");
