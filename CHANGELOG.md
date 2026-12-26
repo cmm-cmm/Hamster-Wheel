@@ -22,6 +22,7 @@ Stability and security fixes; no setting changes and none is needed.
 ### Fixed
 - **The server uses the open files it is allowed**: it raises its own limit to the hard one on Linux, serves no more connections than fit, says at start when `max_connections` does not, and its listeners, the administrative one included, carry on when a connection cannot be accepted (doc/CONFIGURATION.md).
 - **A worker that ends during a request is back within half a second, however often it happens**: only a worker that cannot start goes through the long waits. A request that finds no worker meanwhile waits for the new one instead of getting a `503` (doc/PHP_WORKER.md).
+- **The OPcache report on Windows asks PHP again** when PHP ended on the OPcache memory that processes share there, as a worker does since 1.2.0; the report was left out (doc/PHP_SIZING.md).
 - **No log line for each client that resets its connection**: over cleartext HTTP/1.1 each one wrote a warning.
 
 ## [1.2.0] - 2026-12-26
