@@ -19,6 +19,7 @@ if (! class_exists(Laravel\Octane\Worker::class)) {
 }
 
 require __DIR__ . '/laravel_lifecycle.php';
+require __DIR__ . '/laravel_cycle.php';
 
 final class HamsterLifecycleProbeState
 {
@@ -131,6 +132,16 @@ foreach ($app['events']->getRawListeners() as $event => $listeners) {
         }
     }
 }
+// Every request below goes the way the worker sends it: through
+// HamsterOctaneCycle, or Octane's own Worker::handle() when the listeners are
+// left unresolved or HAMSTER_LARAVEL_FAST_CYCLE=0.
+$cycleOff = $resolveOff || getenv('HAMSTER_LARAVEL_FAST_CYCLE') === '0';
+$cycle = $cycleOff ? null : HamsterOctaneCycle::create($worker, $client, $cycleReason);
+if (! $cycleOff && $cycle === null) {
+    throw new RuntimeException("HamsterOctaneCycle cannot serve this application: {$cycleReason}");
+}
+$handler = $cycle ?? $worker;
+
 $app['router']->get('/__hamster/ownership/{value}', function (
     Illuminate\Foundation\Application $current,
     string $value
@@ -177,7 +188,7 @@ $app['router']->get('/__hamster/controller', HamsterLifecycleProbeController::cl
 
 foreach (['/__hamster/ownership/alice', '/__hamster/ownership/bob', '/__hamster/controller', '/__hamster/controller'] as $uri) {
     $request = Illuminate\Http\Request::create($uri, 'GET');
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
 }
 
@@ -277,10 +288,10 @@ if ($app->bound('tymon.jwt.parser')) {
         [],
         ['HTTP_AUTHORIZATION' => 'Bearer alice-token']
     );
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
     $request = Illuminate\Http\Request::create('/__hamster/jwt', 'GET');
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
     $checks['warmed JWT parser sees request A token'] =
         $client->responses[$jwtStart]['token'] === 'alice-token';
@@ -310,7 +321,7 @@ if (class_exists(App\Models\Accesstokenlink::class)) {
 
     $authStart = count($client->responses);
     $request = Illuminate\Http\Request::create('/__hamster/auth-seed', 'GET');
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
     $authenticatedId = $client->responses[$authStart]['id'];
     $cookieName = $app['config']->get('session.cookie');
@@ -331,11 +342,11 @@ if (class_exists(App\Models\Accesstokenlink::class)) {
         [],
         [$cookieName => $sessionCookie]
     );
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
 
     $request = Illuminate\Http\Request::create('/__hamster/auth-state', 'GET');
-    $worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+    $handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
     $lifecycle->completeRequest();
 
     $checks['PMS auth seed logs in an existing user without remember state'] =
@@ -361,7 +372,7 @@ $app['events']->listen(
 );
 $responsesBeforeFailure = count($client->responses);
 $request = Illuminate\Http\Request::create('/__hamster/controller', 'GET');
-$worker->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
+$handler->handle($request, new Laravel\Octane\RequestContext(['request' => $request]));
 $lifecycle->completeRequest();
 $checks['request executed before injected termination failure'] = count($client->responses) === $responsesBeforeFailure + 1;
 $checks['termination failure retires the worker'] = $client->stopped;

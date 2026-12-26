@@ -44,8 +44,11 @@ for tool in php composer git; do
 done
 php -r 'exit(version_compare(PHP_VERSION, "8.2", ">=") ? 0 : 1);' \
     || { echo "Laravel 12 needs PHP 8.2 or newer" >&2; exit 1; }
+# Kept first: grep -q leaves the pipe early, and pipefail would count PHP's
+# broken pipe as a missing extension.
+modules="$(php -m)"
 for extension in pdo_sqlite mbstring xml ctype tokenizer; do
-    php -m | grep -qix "$extension" \
+    grep -qix "$extension" <<< "$modules" \
         || { echo "PHP extension $extension is required" >&2; exit 1; }
 done
 if [ -e "$target" ]; then

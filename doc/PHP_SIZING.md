@@ -211,6 +211,17 @@ runs, requests per second against the same PHP without OPcache:
   speed.
 - A worker takes longer to start, since it now also optimizes the code it
   loads: 155 ms without, 305 ms with OPcache, 355 ms with the tracing JIT.
+- **PHP stops compiling after 1,024 traces**, which one page of a framework can
+  use up. `opcache = "jit"` raises that: the welcome page answers 9-10% more
+  requests than with the JIT alone, `/login` 0-2%, for 3 MiB a pool
+  (doc/BENCHMARKS.md, 2026-12-26). In a `php.ini` of your own the lines are:
+
+  ```ini
+  opcache.jit_max_root_traces=16384
+  opcache.jit_max_side_traces=16384
+  opcache.jit_max_exit_counters=65536
+  opcache.jit_max_polymorphic_calls=8
+  ```
 - **Leave `opcache.jit=function` alone:** it was slower for Laravel, and a worker
   took about three seconds to start, near the default `startup_timeout` of 5.
 

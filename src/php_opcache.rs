@@ -78,6 +78,18 @@ impl OpcacheSetting {
                 "opcache.jit=tracing",
                 "-d",
                 "opcache.jit_buffer_size=64M",
+                // PHP stops compiling after 1,024 traces and 8,192 exits,
+                // which a framework reaches in one page; the rest of the
+                // application would then stay interpreted. The buffer is
+                // still the limit on memory.
+                "-d",
+                "opcache.jit_max_root_traces=16384",
+                "-d",
+                "opcache.jit_max_side_traces=16384",
+                "-d",
+                "opcache.jit_max_exit_counters=65536",
+                "-d",
+                "opcache.jit_max_polymorphic_calls=8",
             ],
         }
     }

@@ -9,6 +9,8 @@ laravel_stdout.php
 laravel_request.php
 laravel_lifecycle.php
 laravel_octane_client.php
+laravel_cycle.php
+laravel_cycle_reviewed.php
 worker.php
 bootstrap.php
 psr15_worker.php

@@ -8,7 +8,7 @@ use std::{
     process::{ExitStatus, Stdio},
     sync::{
         Arc, Mutex as StdMutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -574,6 +574,15 @@ pub(crate) struct SentRequest {
 /// the pipe; Linux and Windows both give at least 64 KiB.
 const OVERLAP_FRAME_LIMIT: usize = 32 * 1024;
 
+/// A cleanup at most this long is worth waiting for: the worker that has just
+/// answered still has the application's code and data in its CPU caches, and
+/// an idle one takes longer than this to load them again.
+const BRIEF_CLEANUP: Duration = Duration::from_millis(1);
+
+/// Cleanups in a row that have to be brief before a worker whose last long
+/// one kept a job waiting is preferred again.
+const BRIEF_CLEANUPS_TO_TRUST: u8 = 16;
+
 /// What became of the next job while the previous request cleaned up.
 pub(crate) enum Overlap<T> {
     /// No job arrived.
@@ -585,6 +594,9 @@ pub(crate) enum Overlap<T> {
     /// CLEANUP_DONE, so if cleanup fails it may have been read by nobody, but
     /// that cannot be proved and it is failed, never sent again.
     Sent(T, SentRequest),
+    /// The job was held for a brief cleanup that turned out long, and went to
+    /// another worker.
+    Moved,
     /// Writing the job's request failed. `started` is whether any byte moved.
     WriteFailed { job: T, started: bool },
 }
@@ -1769,11 +1781,18 @@ impl PhpWorker {
     /// the moment it has reported its cleanup instead of waiting for Hamster
     /// to notice the report and dispatch. Waiting for CLEANUP_DONE has
     /// priority; the job is only taken while none has arrived.
+    ///
+    /// A job that `may_move` was sent here although another worker was free.
+    /// It is not written, so that it can still leave: when the cleanup is not
+    /// done within [`BRIEF_CLEANUP`], `move_on` passes it to a free worker,
+    /// or returns it when there is none any more.
     pub(crate) async fn finish_cleanup_overlapping<T, F>(
         &mut self,
         pending: PendingCleanup,
         next: F,
         request_of: impl Fn(&T) -> &WorkerRequest,
+        may_move: impl Fn(&T) -> bool,
+        move_on: impl Fn(T) -> Option<T>,
     ) -> (Result<(), PhpWorkerError>, Overlap<T>)
     where
         F: Future<Output = Option<T>>,
@@ -1811,6 +1830,7 @@ impl PhpWorker {
                 tokio::pin!(read);
                 tokio::pin!(next);
                 let mut taken = false;
+                let mut leaves_at: Option<Instant> = None;
                 loop {
                     tokio::select! {
                         biased;
@@ -1818,6 +1838,11 @@ impl PhpWorker {
                         job = &mut next, if !taken => {
                             taken = true;
                             let Some(job) = job else { continue };
+                            if may_move(&job) {
+                                *overlap = Overlap::Held(job);
+                                leaves_at = Some(Instant::now() + BRIEF_CLEANUP);
+                                continue;
+                            }
                             let request_id = *next_request_id;
                             let frame = match encode_request_frame(request_id, request_of(&job)) {
                                 Ok(frame) if frame.wire_len() <= OVERLAP_FRAME_LIMIT => frame,
@@ -1847,6 +1872,19 @@ impl PhpWorker {
                                     };
                                     return Err(error.source);
                                 }
+                            }
+                        }
+                        () = async {
+                            match leaves_at {
+                                Some(at) => tokio::time::sleep_until(at.into()).await,
+                                None => std::future::pending().await,
+                            }
+                        }, if leaves_at.is_some() => {
+                            leaves_at = None;
+                            if let Overlap::Held(job) = std::mem::replace(overlap, Overlap::Moved)
+                                && let Some(job) = move_on(job)
+                            {
+                                *overlap = Overlap::Held(job);
                             }
                         }
                     }
@@ -2207,6 +2245,9 @@ struct PhpJob {
     redispatches: u8,
     /// Where to note that a worker took this job; only with `slow_request`.
     taken: Option<Arc<Taken>>,
+    /// The worker it was sent to is still cleaning up although another one
+    /// was free; see [`take_idle`].
+    may_move: bool,
 }
 
 impl PhpJob {
@@ -2306,14 +2347,36 @@ struct IdleWorker {
     slot: usize,
     generation: u64,
     mailbox: mpsc::Sender<WorkerCommand>,
-    /// Set while the generation is still cleaning up after a response sent
-    /// before cleanup (`php.respond_before_cleanup`); cleared when it is done.
-    cleaning: Arc<AtomicBool>,
+    /// Whether the generation is still cleaning up after a response sent
+    /// before cleanup (`php.respond_before_cleanup`).
+    cleaning: Arc<CleanupState>,
 }
 
-impl IdleWorker {
-    fn is_cleaning(&self) -> bool {
-        self.cleaning.load(Ordering::Relaxed)
+/// What a generation says of the cleanup it is in, for [`take_idle`].
+#[derive(Default)]
+struct CleanupState(AtomicU8);
+
+impl CleanupState {
+    const NONE: u8 = 0;
+    const RUNNING: u8 = 1;
+    /// Running, in a worker whose cleanups have been brief of late.
+    const BRIEF: u8 = 2;
+
+    fn begin(&self, brief: bool) {
+        let state = if brief { Self::BRIEF } else { Self::RUNNING };
+        self.0.store(state, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.0.store(Self::NONE, Ordering::Relaxed);
+    }
+
+    fn is_running(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != Self::NONE
+    }
+
+    fn is_brief(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == Self::BRIEF
     }
 }
 
@@ -3036,6 +3099,7 @@ impl PhpWorkerPool {
             response_tx,
             redispatches: 0,
             taken,
+            may_move: false,
         };
         let queued = match self.shared.dispatch_direct(job) {
             None => Ok(()),
@@ -3090,9 +3154,10 @@ impl PoolShared {
             return Some(job);
         }
         loop {
-            let Some(idle_worker) = take_idle(&mut self.idle_stash().workers) else {
+            let Some((idle_worker, may_move)) = take_idle(&mut self.idle_stash().workers) else {
                 return Some(job);
             };
+            job.may_move = may_move;
             match idle_worker.mailbox.try_send(WorkerCommand::Job(job)) {
                 Ok(()) => return None,
                 Err(mpsc::error::TrySendError::Closed(WorkerCommand::Job(returned))) => {
@@ -3107,6 +3172,24 @@ impl PoolShared {
                     );
                     return Some(returned);
                 }
+            }
+        }
+    }
+
+    /// Passes a job that waits for a worker's cleanup to a worker that is
+    /// free, or returns it when none is.
+    fn move_job(&self, mut job: PhpJob) -> Option<PhpJob> {
+        job.may_move = false;
+        loop {
+            let Some(idle_worker) = take_finished(&mut self.idle_stash().workers) else {
+                return Some(job);
+            };
+            match idle_worker.mailbox.try_send(WorkerCommand::Job(job)) {
+                Ok(()) => return None,
+                Err(
+                    mpsc::error::TrySendError::Closed(WorkerCommand::Job(returned))
+                    | mpsc::error::TrySendError::Full(WorkerCommand::Job(returned)),
+                ) => job = returned,
             }
         }
     }
@@ -3511,7 +3594,10 @@ async fn run_worker_generation(
     if spawn_reason.is_planned() {
         shared.release_recycle(slot);
     }
-    let cleaning = Arc::new(AtomicBool::new(false));
+    let cleaning = Arc::new(CleanupState::default());
+    // Brief cleanups still to be seen before this worker is preferred while
+    // it cleans up.
+    let mut distrust = 0_u8;
     let idle = || IdleWorker {
         slot,
         generation,
@@ -3644,12 +3730,13 @@ async fn run_worker_generation(
                     // waits in the mailbox and is written to PHP only
                     // after CLEANUP_DONE; if cleanup fails it was never
                     // sent and goes back to the queue.
-                    cleaning.store(true, Ordering::Relaxed);
+                    cleaning.begin(distrust == 0);
+                    let cleanup_began = Instant::now();
                     let offered = recycle_reason.is_none()
                         && !*shutdown_rx.borrow()
                         && shared.publish_idle(&idle_tx, idle()).is_ok();
                     if !offered {
-                        cleaning.store(false, Ordering::Relaxed);
+                        cleaning.end();
                         if let Err(error) = worker.finish_cleanup(pending).await {
                             return cleanup_failed(slot, generation, idle_tx, &shared, &error);
                         }
@@ -3675,14 +3762,31 @@ async fn run_worker_generation(
                             }
                         };
                         let (cleanup, overlap) = worker
-                            .finish_cleanup_overlapping(pending, next, |job: &PhpJob| &job.request)
+                            .finish_cleanup_overlapping(
+                                pending,
+                                next,
+                                |job: &PhpJob| &job.request,
+                                |job| job.may_move,
+                                |job| shared.move_job(job),
+                            )
                             .await;
-                        cleaning.store(false, Ordering::Relaxed);
+                        cleaning.end();
+                        distrust = if cleanup_began.elapsed() > BRIEF_CLEANUP {
+                            BRIEF_CLEANUPS_TO_TRUST
+                        } else {
+                            distrust.saturating_sub(1)
+                        };
                         match (cleanup, overlap) {
                             (Ok(()), Overlap::Nothing) => {
                                 shared.mark_ready_after_job(slot, generation);
                             }
                             (Ok(()), Overlap::Held(job)) => carried = Some((job, None)),
+                            (Ok(()), Overlap::Moved) => {
+                                shared.mark_ready_after_job(slot, generation);
+                                if shared.publish_idle(&idle_tx, idle()).is_err() {
+                                    break;
+                                }
+                            }
                             (Ok(()), Overlap::Sent(job, sent)) => {
                                 carried = Some((job, Some(sent)));
                             }
@@ -3691,7 +3795,7 @@ async fn run_worker_generation(
                             }
                             (Err(error), overlap) => {
                                 match overlap {
-                                    Overlap::Nothing => {}
+                                    Overlap::Nothing | Overlap::Moved => {}
                                     Overlap::Held(job)
                                     | Overlap::WriteFailed {
                                         job,
@@ -4694,21 +4798,41 @@ fn stash_idle(stash: &mut VecDeque<IdleWorker>, published: IdleWorker, workers: 
 }
 
 /// Returns the capability the next job goes to, discarding those whose
-/// generation can no longer receive one.
+/// generation can no longer receive one, and whether the job may still leave
+/// that generation for another.
 ///
 /// The most recently published one wins. Under light load that keeps sending
 /// work to the same worker, whose code and data are still in the CPU caches,
 /// and leaves the others idle; at one connection on four workers this
 /// measured 10 to 20% more Laravel requests per second than taking the
-/// oldest. A generation still cleaning up is passed over while a finished one
-/// is available, so a slow cleanup never holds a job another worker could
-/// start now.
-fn take_idle(stash: &mut VecDeque<IdleWorker>) -> Option<IdleWorker> {
+/// oldest.
+///
+/// That holds for a generation that is still cleaning up, too, as long as its
+/// cleanups are brief: at one to three connections on four workers, passing
+/// it over for a finished one cost Laravel 5 to 30% of its throughput. The
+/// job then `may_move`, so a cleanup that turns out long holds it for
+/// [`BRIEF_CLEANUP`] and no longer. Any other generation in cleanup is passed
+/// over while a finished one is available.
+fn take_idle(stash: &mut VecDeque<IdleWorker>) -> Option<(IdleWorker, bool)> {
+    stash.retain(|idle_worker| !idle_worker.mailbox.is_closed());
+    let finished = stash
+        .iter()
+        .rposition(|idle_worker| !idle_worker.cleaning.is_running());
+    let newest = stash.len().checked_sub(1)?;
+    let index = match finished {
+        Some(finished) if !stash[newest].cleaning.is_brief() => finished,
+        _ => newest,
+    };
+    let may_move = finished.is_some_and(|finished| finished != index);
+    Some((stash.remove(index)?, may_move))
+}
+
+/// Returns a capability whose generation has finished its cleanup, if any.
+fn take_finished(stash: &mut VecDeque<IdleWorker>) -> Option<IdleWorker> {
     stash.retain(|idle_worker| !idle_worker.mailbox.is_closed());
     let index = stash
         .iter()
-        .rposition(|idle_worker| !idle_worker.is_cleaning())
-        .or_else(|| stash.len().checked_sub(1))?;
+        .rposition(|idle_worker| !idle_worker.cleaning.is_running())?;
     stash.remove(index)
 }
 
@@ -4779,7 +4903,10 @@ async fn dispatcher_task(
                 taken
             };
             let idle_worker = match taken {
-                Some(idle_worker) => idle_worker,
+                Some((idle_worker, may_move)) => {
+                    job.may_move = may_move;
+                    idle_worker
+                }
                 None => {
                     let published = if idle_closed {
                         None
@@ -4788,7 +4915,10 @@ async fn dispatcher_task(
                     };
                     shared.idle_stash().dispatcher_waiting = false;
                     match published {
-                        Some(idle_worker) => idle_worker,
+                        Some(idle_worker) => {
+                            job.may_move = false;
+                            idle_worker
+                        }
                         None => {
                             shared.accepting.store(false, Ordering::Release);
                             jobs_rx.close();
@@ -5386,6 +5516,7 @@ mod tests {
                     response_tx,
                     redispatches,
                     taken: None,
+                    may_move: false,
                 },
                 response_rx,
             )
@@ -5439,6 +5570,7 @@ mod tests {
                 response_tx,
                 redispatches: 0,
                 taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5542,6 +5674,7 @@ mod tests {
                 response_tx,
                 redispatches: 0,
                 taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5576,6 +5709,7 @@ mod tests {
             response_tx,
             redispatches: 0,
             taken: None,
+            may_move: false,
         };
         (job, response_rx)
     }
@@ -5710,6 +5844,7 @@ mod tests {
                 response_tx,
                 redispatches: 0,
                 taken: None,
+                may_move: false,
             })
             .await
             .unwrap();
@@ -5767,25 +5902,60 @@ mod tests {
     #[test]
     fn take_idle_prefers_the_newest_finished_capability() {
         let mut receivers = Vec::new();
-        let mut live = |slot: usize, cleaning: bool| {
+        let mut live = |slot: usize, cleaning: u8| {
             let (mailbox, receiver) = mpsc::channel(1);
             receivers.push(receiver);
             IdleWorker {
                 slot,
                 generation: 1,
                 mailbox,
-                cleaning: Arc::new(AtomicBool::new(cleaning)),
+                cleaning: Arc::new(CleanupState(AtomicU8::new(cleaning))),
             }
         };
-        let capabilities = [live(0, false), live(1, false), live(2, true)];
+        let capabilities = [
+            live(0, CleanupState::NONE),
+            live(1, CleanupState::NONE),
+            live(2, CleanupState::RUNNING),
+        ];
         let mut stash = VecDeque::from(capabilities);
         // Slot 2 is newest but still cleaning; slot 1 is the newest finished.
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 1);
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 0);
+        let mut take = || take_idle(&mut stash).map(|(idle, may_move)| (idle.slot, may_move));
+        assert_eq!(take(), Some((1, false)));
+        assert_eq!(take(), Some((0, false)));
         // Only a cleaning generation is left: it still gets the job, which
         // waits in its mailbox until the cleanup is done.
-        assert_eq!(take_idle(&mut stash).unwrap().slot, 2);
-        assert!(take_idle(&mut stash).is_none());
+        assert_eq!(take(), Some((2, false)));
+        assert_eq!(take(), None);
+    }
+
+    #[test]
+    fn take_idle_prefers_the_worker_that_is_about_to_finish_its_cleanup() {
+        let mut receivers = Vec::new();
+        let mut live = |slot: usize, cleaning: u8| {
+            let (mailbox, receiver) = mpsc::channel(1);
+            receivers.push(receiver);
+            IdleWorker {
+                slot,
+                generation: 1,
+                mailbox,
+                cleaning: Arc::new(CleanupState(AtomicU8::new(cleaning))),
+            }
+        };
+        let mut stash = VecDeque::from([
+            live(0, CleanupState::NONE),
+            live(1, CleanupState::BRIEF),
+            live(2, CleanupState::BRIEF),
+        ]);
+        // The newest, whose job may still go to slot 0, which is free.
+        let (idle, may_move) = take_idle(&mut stash).unwrap();
+        assert_eq!((idle.slot, may_move), (2, true));
+        // A job that moves takes the finished generation, never one that
+        // cleans up, however briefly.
+        assert_eq!(take_finished(&mut stash).unwrap().slot, 0);
+        assert!(take_finished(&mut stash).is_none());
+        // With no finished generation there is nowhere to move to.
+        let (idle, may_move) = take_idle(&mut stash).unwrap();
+        assert_eq!((idle.slot, may_move), (1, false));
     }
 
     #[tokio::test]
@@ -5805,7 +5975,8 @@ mod tests {
             cleaning: Arc::default(),
         });
 
-        let taken = take_idle(&mut stash).expect("the live capability must survive");
+        let (taken, may_move) = take_idle(&mut stash).expect("the live capability must survive");
+        assert!(!may_move);
         assert_eq!(taken.slot, 2);
         assert_eq!(taken.generation, 7);
         assert!(
@@ -5826,6 +5997,7 @@ mod tests {
                 response_tx,
                 redispatches: 0,
                 taken: None,
+                may_move: false,
             }))
             .expect("the live mailbox must accept the job");
         let WorkerCommand::Job(delivered) = live_rx.recv().await.expect("job must be delivered");
@@ -6049,6 +6221,40 @@ mod tests {
         assert_eq!(early.body, &b"early"[..]);
         assert_eq!(worker.state(), WorkerState::Ready);
         worker.shutdown().await.unwrap();
+    }
+
+    /// The worker that has just answered is preferred while it cleans up, but
+    /// a cleanup that turns out long must not keep a request waiting while
+    /// another worker is free.
+    #[tokio::test]
+    #[ignore = "requires repository php/8.5/php"]
+    async fn a_long_cleanup_gives_its_waiting_job_to_a_free_worker() {
+        let mut config = fixture("worker.php");
+        config.respond_before_cleanup = true;
+        let pool = pool_with(config, 2, 8);
+        pool.start().await.unwrap();
+        let send = |path: &'static str, query: &'static str| {
+            pool.execute(admitted(request("GET", path, query, Vec::new())))
+        };
+        for query in ["ms=600", "ms=0", "ms=600"] {
+            let early = send("/early", query).await.unwrap();
+            assert_eq!(early.body, &b"early"[..]);
+            let asked = Instant::now();
+            let hello = send("/hello", "").await.unwrap();
+            assert_eq!(hello.body, &b"Hello from PHP"[..]);
+            assert!(
+                asked.elapsed() < Duration::from_millis(300),
+                "{query}: waited {:?} behind another request's cleanup",
+                asked.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        // Both workers are whole: each still serves, at the same time.
+        let (first, second) = tokio::join!(send("/early", "ms=300"), send("/early", "ms=300"));
+        assert!(first.is_ok() && second.is_ok());
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.total_respawns, 0);
+        pool.shutdown().await.unwrap();
     }
 
     #[tokio::test]
