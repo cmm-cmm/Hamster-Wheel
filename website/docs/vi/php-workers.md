@@ -95,7 +95,7 @@ OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịc
 
 > **Thiết lập này cần bản 1.2.0 trở lên.** Bản 1.1.1 trở về trước bỏ qua biến và từ chối `opcache` trong file. Với các bản đó, hãy dùng [thiết lập của PHP](#opcache-ini).
 
-**JIT cần bản PHP đã vá lỗi bảo mật:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật `prefork` hoặc trên Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). Khi đó `jit` chỉ bật OPcache, không bật JIT, và log ghi rõ lý do.
+**JIT cần bản PHP đã vá lỗi bảo mật:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật `prefork`, hoặc trên Windows khi bật OPcache trong `php.ini` ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). Khi đó `jit` chỉ bật OPcache, không bật JIT, và log ghi rõ lý do.
 
 ### Nhanh hơn bao nhiêu {#opcache-gain}
 
@@ -108,7 +108,7 @@ Số request mỗi giây so với khi tắt OPcache, đo với một ứng dụn
 
 Ứng dụng có cơ sở dữ liệu, các phiên bản PHP khác và Windows chưa được đo, nên hãy so sánh trên chính các trang của bạn.
 
-Mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, `prefork = true` cho chúng dùng chung một bộ đệm, và con số đó là 100 MB.
+Mỗi worker có bộ đệm riêng, nằm ngoài `memory_limit`: bốn worker cộng lại tăng từ 146 MB lên 228 MB khi bật cả hai. Trên Linux, `prefork = true` cho chúng dùng chung một bộ đệm, và con số đó là 100 MB. Windows dành sẵn 128 MB cho bộ đệm của mỗi worker, thêm 64 MB cho JIT, và hiện ở cột *Commit size*; phần dùng thật ít hơn nhiều.
 
 ### Kiểm tra {#opcache-check}
 
@@ -122,7 +122,7 @@ Máy chủ ghi rõ PHP đang chạy thế nào trong log và trong `--validate`,
 
 Khi OPcache bật, worker giữ cả những file mà PHP đọc lại ở mỗi request, như template. Hãy [thay các worker](docs:laravel-symfony#deploy) sau mỗi lần sửa. Trên máy phát triển, dùng `off`, hoặc thêm `opcache.revalidate_freq=0` vào `php.ini`, là template vừa sửa hiện ra ngay.
 
-Trên Windows, giữ `opcache.validate_timestamps` ở `1`. Nếu đặt `0`, `reload-workers` vẫn giữ code cũ, và chỉ khởi động lại máy chủ mới nạp code mới.
+Trên Windows, nếu bật OPcache trong `php.ini`, giữ `opcache.validate_timestamps` ở `1`. Nếu đặt `0`, `reload-workers` vẫn giữ code cũ, và chỉ khởi động lại máy chủ mới nạp code mới.
 
 ### Đặt trong PHP {#opcache-ini}
 
@@ -135,6 +135,8 @@ Trên Debian và Ubuntu, đổi đường dẫn theo phiên bản PHP của bạ
 @@code
 
 Trên Windows, ghi `opcache.enable_cli=1` và `opcache.jit=tracing` vào file `php.ini` nằm cạnh `php.exe`, rồi khởi động lại máy chủ. Muốn chỉ dùng OPcache, bỏ các dòng `opcache.jit`. Đừng dùng `opcache.jit=function`: Laravel chạy chậm đi.
+
+Từ bản 1.2.0 trên Windows, hãy dùng [thiết lập ở trên](#opcache) thay cho `php.ini`: mỗi worker có bộ đệm riêng. Với `php.ini`, các worker dùng chung một bộ đệm, và đôi khi PHP làm một worker dừng với mã `0xc0000005` khi nhiều worker khởi động cùng lúc.
 
 ## Kiểm tra giá trị đang chạy {#check}
 
