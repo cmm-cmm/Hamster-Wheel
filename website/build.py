@@ -34,7 +34,7 @@ REPO = "https://github.com/cmm-cmm/Hamster-Wheel"
 
 # Sizes are the GitHub release assets', in decimal megabytes.
 RELEASE = {
-    "VERSION": "1.2.0",
+    "VERSION": "1.2.1",
     "RELEASE_DATE": "2026-12-26",
     "ZIP_SIZE": "5.0 MB",
     "DEB_SIZE": "3.7 MB",

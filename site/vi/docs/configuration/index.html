@@ -91,7 +91,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.2.0</span>
+      <span class="ver">v1.2.1</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
@@ -202,12 +202,12 @@
 <span class="k">Cache-Control</span> = <span class="v">"public, max-age=3600"</span></pre></div>
 <p>Các header này được đặt cho mọi phản hồi của location đó và thay giá trị cùng tên do ứng dụng đặt. Chỉ thêm <code>Strict-Transport-Security</code> khi HTTPS đã chạy ổn định, vì trình duyệt sẽ ghi nhớ nó.</p>
 <h2 id="limits">Những giới hạn nên biết<a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Thiết lập trong <code>[server]</code></th><th scope="col">Mặc định</th><th scope="col">Ý nghĩa</th></tr></thead><tbody><tr><td><code>max_connections</code></td><td>1024</td><td>Số kết nối mở cùng lúc</td></tr><tr><td><code>header_read_timeout</code></td><td>30 giây</td><td>Thời gian để nhận phần đầu của request</td></tr><tr><td><code>body_read_timeout</code></td><td>30 giây</td><td>Khoảng im lặng dài nhất khi đang tải lên</td></tr><tr><td><code>write_progress_timeout</code></td><td>30 giây</td><td>Thời gian tối đa client không nhận thêm dữ liệu</td></tr><tr><td><code>max_body_memory</code></td><td>64 MiB</td><td>Bộ nhớ cho nội dung request đang chuyển tới PHP worker</td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Thiết lập trong <code>[server]</code></th><th scope="col">Mặc định</th><th scope="col">Ý nghĩa</th></tr></thead><tbody><tr><td><code>max_connections</code></td><td>1024</td><td>Số kết nối mở cùng lúc. Mỗi kết nối là một file đang mở; khi hệ thống cho phép ít hơn, log báo lúc khởi động, và <code>--ulimit nofile=65536:65536</code> (Docker) hoặc <code>LimitNOFILE=</code> (systemd) nâng giới hạn</td></tr><tr><td><code>header_read_timeout</code></td><td>30 giây</td><td>Thời gian để nhận phần đầu của request</td></tr><tr><td><code>body_read_timeout</code></td><td>30 giây</td><td>Khoảng im lặng dài nhất khi đang tải lên</td></tr><tr><td><code>write_progress_timeout</code></td><td>30 giây</td><td>Thời gian tối đa client không nhận thêm dữ liệu</td></tr><tr><td><code>max_body_memory</code></td><td>64 MiB</td><td>Bộ nhớ cho nội dung request đang chuyển tới PHP worker</td></tr></tbody></table></div>
 <h2 id="validate">Kiểm tra và áp dụng<a class="anchor" href="#validate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">hamster-wheel --config hamster.toml --validate</pre></div>
 <p>Lệnh này kiểm tra đường dẫn, chứng chỉ và mọi thiết lập, không khởi động gì. Nó không thể biết cổng còn trống hay không, PHP có chạy được hay không, hoặc dịch vụ khác có trả lời hay không. Sau đó hãy <a href="/vi/docs/operations/#reload">reload hoặc khởi động lại</a> máy chủ.</p>
 <div class="pager"><a class="prev" href="/vi/docs/docker/"><small>Trang trước</small>Docker</a><a class="next" href="/vi/docs/static-files/"><small>Trang sau</small>File tĩnh</a></div>
-<p class="doc-meta">Dành cho Hamster Wheel 1.2.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/configuration.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+<p class="doc-meta">Dành cho Hamster Wheel 1.2.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/configuration.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
 <aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#structure">Ba phần của file</a></li><li><a href="#hosts">Host nào trả lời</a></li><li><a href="#locations">Location nào trả lời</a></li><li><a href="#several-sites">Nhiều website trên một máy chủ</a></li><li><a href="#redirects">Chuyển hướng địa chỉ cũ</a></li><li><a href="#deny">Giữ kín file riêng tư</a></li><li><a href="#headers">Thêm header vào phản hồi</a></li><li><a href="#limits">Những giới hạn nên biết</a></li><li><a href="#validate">Kiểm tra và áp dụng</a></li></ul></nav></aside>
 </div>
@@ -220,7 +220,7 @@
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Ghi chú phát hành v1.2.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.1" target="_blank" rel="noopener">Ghi chú phát hành v1.2.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

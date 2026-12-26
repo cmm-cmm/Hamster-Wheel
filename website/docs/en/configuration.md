@@ -126,7 +126,7 @@ They are set on every response from that location and replace the application's 
 
 | Setting in `[server]` | Default | Meaning |
 | --- | --- | --- |
-| `max_connections` | 1024 | Connections open at the same time |
+| `max_connections` | 1024 | Connections open at the same time. Each one is an open file; when the system allows fewer, the log says so at start, and `--ulimit nofile=65536:65536` (Docker) or `LimitNOFILE=` (systemd) raises it |
 | `header_read_timeout` | 30 seconds | Time to receive the start of a request |
 | `body_read_timeout` | 30 seconds | Longest silence during an upload |
 | `write_progress_timeout` | 30 seconds | Longest time a client may accept no data |
