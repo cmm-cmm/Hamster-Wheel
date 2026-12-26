@@ -260,7 +260,8 @@ up ends with `0xc0000005`. When several workers start at once that happens. Of
 the JIT and without (2026-12-26, GitHub's Windows runner).
 
 So with `opcache = "on"` or `"jit"`, or `HAMSTER_PHP_OPCACHE`, Hamster gives
-each worker a cache of its own there, as workers have on Linux. Windows sets the
+each worker a cache of its own there, as workers have on Linux: 560 such starts,
+none failed. Windows sets the
 size of the cache aside for each: 128 MB (`opcache.memory_consumption`), and 64
 MB more with the JIT. It shows in Task Manager's *Commit size*; the memory in use
 is what the application fills. With many workers and a small page file, lower
@@ -268,7 +269,9 @@ is what the application fills. With many workers and a small page file, lower
 
 When a `php.ini` turns OPcache on instead, the workers share it as before, and
 the first one starts alone so that the others find it ready. That avoids most of
-those crashes and not all; the setting is the better way.
+those crashes and not all, so a worker that ends that way at the start is
+started again, up to three times, and the log says so. The setting is the better
+way.
 
 ### What it changes for new code
 
@@ -343,6 +346,7 @@ What it does not cover:
 | `runs 1 worker because workers is not set` | One request at a time | Set `workers` |
 | `may need more memory than there is` | `workers x memory_limit` is above the limit | Lower one of them, or allow more memory |
 | `runs without OPcache, which is recommended but optional` | A recommendation, not a fault | Set `HAMSTER_PHP_OPCACHE=jit` or `on` for faster PHP; `off` ends the message |
+| `PHP failed on the OPcache memory it shares` | Windows, with OPcache turned on in `php.ini` | Use `opcache = "on"` or `"jit"` instead ([on Windows](#on-windows)) |
 | `CVE-2026-150691` | The JIT is unsafe with this PHP where workers share a cache | Update PHP; without the JIT nothing is at risk |
 | `Allowed memory size of ... bytes exhausted`, page answers `502` or `500` | One request reached `memory_limit` | Raise `memory_limit`, or make the page use less |
 | `out of memory` with `SIGKILL` | The container or machine ran out, and the kernel killed a worker | Fewer workers, a lower `memory_limit`, or more memory |

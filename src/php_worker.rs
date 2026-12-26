@@ -155,6 +155,13 @@ const POOL_OUTAGE_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// crash-looping pool from bouncing one job between dead generations.
 const MAX_NOT_STARTED_REDISPATCHES: u8 = 1;
 
+/// How Windows reports a process that touched memory it may not, as
+/// [`ExitReport`] prints it; see [`PhpWorkerPool::start`].
+const ACCESS_VIOLATION: &str = "0xc0000005";
+const ACCESS_VIOLATION_RESTARTS: u8 = 3;
+/// Lets PHP processes that are ending give the memory back.
+const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
+
 #[derive(Clone)]
 pub struct PhpWorkerConfig {
     pub executable: PathBuf,
@@ -2709,27 +2716,44 @@ impl PhpWorkerPool {
         // On Windows the PHP processes of one user share OPcache's memory when
         // a `php.ini` turns it on, and PHP lets a second process use it before
         // the first has finished setting it up (`accel_post_startup` in
-        // php-src). That process ends with 0xc0000005. So the first worker
-        // starts alone there, and the others find the memory ready. With
-        // Hamster's own setting each worker has its own; see `php_command`.
-        let first_alone = cfg!(windows) && self.shared.config.worker.opcache.is_left_to_php();
+        // php-src), or while the last ones are still ending. That process
+        // ends with 0xc0000005. So the first worker starts alone there, the
+        // others find the memory ready, and one that ended that way is started
+        // again. With Hamster's own setting each worker has its own memory;
+        // see `php_command`.
+        let shared_memory = cfg!(windows) && self.shared.config.worker.opcache.is_left_to_php();
         let mut startup = JoinSet::new();
         let mut started = Vec::with_capacity(self.shared.config.workers);
         for (index, config) in self.shared.worker_configs.iter().cloned().enumerate() {
             let shared = Arc::clone(&self.shared);
             startup.spawn(async move {
-                let mut worker = PhpWorker::with_pool_timeouts(
-                    config,
-                    shared.config.startup_timeout,
-                    shared.config.request_timeout,
-                    Arc::clone(&shared.config.label),
-                );
-                #[cfg(target_os = "linux")]
-                worker.use_zygote(shared.zygote.clone());
-                let result = worker.start_guarded(&shared.spawn_gate, None).await;
-                (index, worker, result)
+                let mut again = if shared_memory { ACCESS_VIOLATION_RESTARTS } else { 0 };
+                loop {
+                    let mut worker = PhpWorker::with_pool_timeouts(
+                        config.clone(),
+                        shared.config.startup_timeout,
+                        shared.config.request_timeout,
+                        Arc::clone(&shared.config.label),
+                    );
+                    #[cfg(target_os = "linux")]
+                    worker.use_zygote(shared.zygote.clone());
+                    let result = worker.start_guarded(&shared.spawn_gate, None).await;
+                    if again > 0
+                        && let Err(error) = &result
+                        && error.to_string().contains(ACCESS_VIOLATION)
+                    {
+                        log_warn!(
+                            "PHP worker pool {} worker {index} is started again: PHP failed on the OPcache memory it shares with other processes ({ACCESS_VIOLATION}). HAMSTER_PHP_OPCACHE=on or jit gives each worker its own (doc/PHP_SIZING.md, On Windows)",
+                            shared.config.label
+                        );
+                        again -= 1;
+                        tokio::time::sleep(ACCESS_VIOLATION_PAUSE).await;
+                        continue;
+                    }
+                    break (index, worker, result);
+                }
             });
-            if index == 0 && first_alone {
+            if index == 0 && shared_memory {
                 let first = startup.join_next().await.expect("one worker is starting");
                 let failed = !matches!(first, Ok((_, _, Ok(_))));
                 started.push(first);
