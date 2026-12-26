@@ -548,6 +548,8 @@ pub(crate) enum PendingBody {
         sender: WorkerStreamSender,
         first: bytes::Bytes,
         request_id: u64,
+        #[cfg(target_os = "linux")]
+        link: std::sync::Arc<crate::stream_lane::StreamLink>,
     },
 }
 
@@ -1460,6 +1462,10 @@ impl PhpWorker {
                 // The head goes to the client now, without a length; the
                 // chunks follow as the worker writes them.
                 let (sender, body) = WorkerBody::stream();
+                #[cfg(target_os = "linux")]
+                let link = std::sync::Arc::<crate::stream_lane::StreamLink>::default();
+                #[cfg(target_os = "linux")]
+                let body = body.with_link(std::sync::Arc::clone(&link));
                 head.stream = Some(body);
                 Ok(Begun {
                     response: head,
@@ -1467,6 +1473,8 @@ impl PhpWorker {
                         sender,
                         first,
                         request_id: sent.request_id,
+                        #[cfg(target_os = "linux")]
+                        link,
                     }),
                     pending_cleanup: None,
                 })
@@ -1494,7 +1502,18 @@ impl PhpWorker {
                 sender,
                 first,
                 request_id,
-            } => self.finish_stream(sender, first, request_id).await,
+                #[cfg(target_os = "linux")]
+                link,
+            } => {
+                self.finish_stream(
+                    sender,
+                    first,
+                    request_id,
+                    #[cfg(target_os = "linux")]
+                    &link,
+                )
+                .await
+            }
         }
     }
 
@@ -1513,6 +1532,7 @@ impl PhpWorker {
         sender: WorkerStreamSender,
         first: bytes::Bytes,
         request_id: u64,
+        #[cfg(target_os = "linux")] link: &std::sync::Arc<crate::stream_lane::StreamLink>,
     ) -> Result<(), PhpWorkerError> {
         let idle = self.timeouts.request;
         let WorkerSlot::Running(worker) = &mut self.inner else {
@@ -1589,7 +1609,61 @@ impl PhpWorker {
                         deliver(&mut sender, chunk, idle).await;
                     }
                 }
+                #[cfg(target_os = "linux")]
+                Next::Frame(Ok(Ok(StreamFrame::DirectWanted))) => {
+                    let socket = match &sender {
+                        Some(client) => tokio::select! {
+                            socket = link.request() => socket,
+                            () = client.closed() => None,
+                        },
+                        None => None,
+                    };
+                    let sent = match worker.stdout.get_ref() {
+                        WorkerOutput::Split(output) => {
+                            crate::stream_lane::send_descriptor(output.bulk_fd(), socket.as_ref())
+                        }
+                        _ => Err(io::ErrorKind::Unsupported.into()),
+                    };
+                    if let Err(error) = sent {
+                        break PhpWorkerError::Request(format!(
+                            "lending the connection failed: {error}"
+                        ));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                Next::Frame(Ok(Ok(StreamFrame::DirectDone(bytes)))) => link.wrote(bytes),
+                #[cfg(not(target_os = "linux"))]
+                Next::Frame(Ok(Ok(StreamFrame::DirectWanted | StreamFrame::DirectDone(_)))) => {}
                 Next::Frame(Ok(Ok(StreamFrame::Shared { position, length }))) => {
+                    #[cfg(target_os = "linux")]
+                    if length >= stream_ring::LANE_BYTES && lane_enabled() {
+                        match write_from_lane(
+                            worker,
+                            &mut sender,
+                            link,
+                            request_id,
+                            position,
+                            length,
+                            idle,
+                        )
+                        .await
+                        {
+                            Some(Ok(true)) => {
+                                worker.state = WorkerState::Ready;
+                                if let Some(sender) = sender {
+                                    let _ = sender.send(Ok(bytes::Bytes::new())).await;
+                                }
+                                return Ok(());
+                            }
+                            Some(Ok(false)) => continue,
+                            Some(Err(error)) => {
+                                break PhpWorkerError::Request(format!(
+                                    "reading the streamed response failed: {error}"
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
                     #[cfg(target_os = "linux")]
                     let chunk = match &worker.ring {
                         Some(ring) => {
@@ -5295,6 +5369,83 @@ fn reserved_response_header(name: &HeaderName) -> bool {
     RESERVED_RESPONSE_HEADERS.contains(&name.as_str())
 }
 
+#[cfg(target_os = "linux")]
+fn lane_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("HAMSTER_STREAM_LANE").is_ok_and(|value| value == "1"))
+}
+
+/// Writes the chunk at `position`, and those the worker announces right after
+/// it, from one thread that waits on the worker's pipe
+/// (`src/stream_lane.rs`). `None` when the connection cannot be lent, with
+/// nothing done; else whether the stream ended.
+#[cfg(target_os = "linux")]
+async fn write_from_lane(
+    worker: &mut RunningWorker,
+    sender: &mut Option<WorkerStreamSender>,
+    link: &std::sync::Arc<crate::stream_lane::StreamLink>,
+    request_id: u64,
+    position: u64,
+    length: u64,
+    idle: Duration,
+) -> Option<Result<bool, ProtocolError>> {
+    let client = sender.as_ref()?;
+    let ring = std::sync::Arc::clone(worker.ring.as_ref()?);
+    // Chunks already queued for hyper go first: it only lends a connection
+    // whose body has nothing to give.
+    let socket = tokio::select! {
+        socket = link.request() => socket?,
+        () = client.closed() => return None,
+    };
+    let (pipe, announced) = {
+        let buffered = worker.stdout.buffer().to_vec();
+        if !stream_ring::only_announcements(&buffered, request_id) {
+            return None;
+        }
+        let WorkerOutput::Split(output) = worker.stdout.get_mut() else {
+            return None;
+        };
+        let (pipe, mut inner) = output.lane_begin()?;
+        let mut announced = buffered;
+        let count = announced.len();
+        announced.append(&mut inner);
+        tokio::io::AsyncBufRead::consume(Pin::new(&mut worker.stdout), count);
+        (pipe, announced)
+    };
+    let shared = std::sync::Arc::clone(link);
+    let done = tokio::task::spawn_blocking(move || {
+        stream_ring::run_lane(
+            pipe, announced, socket, &ring, &shared, request_id, position, length,
+        )
+    })
+    .await
+    .expect("the lane does not panic");
+    let WorkerOutput::Split(output) = worker.stdout.get_mut() else {
+        unreachable!("checked above");
+    };
+    output.lane_end(&done.rest);
+    match done.end {
+        stream_ring::LaneEnd::Ended => Some(Ok(true)),
+        stream_ring::LaneEnd::Idle => Some(Ok(false)),
+        stream_ring::LaneEnd::Invalid(error) => Some(Err(error)),
+        stream_ring::LaneEnd::ClientGone => {
+            *sender = None;
+            Some(Ok(false))
+        }
+        stream_ring::LaneEnd::Slow(mut chunk) => {
+            let size = chunk.data_len() as u64;
+            tokio::select! {
+                written = chunk.finish(done.socket, idle) => match written {
+                    Ok(_) => link.wrote(size),
+                    Err(_) => *sender = None,
+                },
+                () = client.closed() => *sender = None,
+            }
+            Some(Ok(false))
+        }
+    }
+}
+
 /// Passes one chunk of a streamed response to its client, waiting while the
 /// client reads up to `idle`. A client gone, or one that read nothing for
 /// that long, is let go: dropping the sender ends its body as an error.
@@ -7094,9 +7245,10 @@ mod worker_bulk {
             super::pipe_capacity::grow(&stdin);
             super::pipe_capacity::grow(&stdout);
             // Only read: requests go through the stdin pipe.
-            parent.shutdown(std::net::Shutdown::Write)?;
+            // PROTOTYPE: a lent connection goes the other way.
             parent.set_nonblocking(true)?;
-            let (bulk, _) = tokio::net::UnixStream::from_std(parent)?.into_split();
+            let (bulk, back) = tokio::net::UnixStream::from_std(parent)?.into_split();
+            back.forget();
             Ok((
                 WorkerInput::Pipe(stdin),
                 WorkerOutput::Split(Box::new(SplitOutput::new(stdout, bulk))),
@@ -7241,6 +7393,32 @@ mod worker_bulk {
     }
 
     impl SplitOutput {
+        /// The pipe's descriptor and what was read ahead from it, for a
+        /// thread that reads frames from it itself until [`Self::lane_end`].
+        /// `None` inside a frame.
+        pub(super) fn lane_begin(&mut self) -> Option<(std::os::fd::OwnedFd, Vec<u8>)> {
+            use std::os::fd::AsRawFd;
+            if self.state != SplitState::Boundary || self.pipe.eof {
+                return None;
+            }
+            let pipe = crate::stream_lane::duplicate(self.pipe.reader.as_raw_fd())?;
+            let ahead = self.pipe.buffered().to_vec();
+            self.pipe.consume(ahead.len());
+            Some((pipe, ahead))
+        }
+
+        pub(super) fn bulk_fd(&self) -> i32 {
+            use std::os::fd::AsRawFd;
+            self.bulk.reader.as_ref().as_raw_fd()
+        }
+
+        /// Gives back what that thread read and did not use.
+        pub(super) fn lane_end(&mut self, rest: &[u8]) {
+            self.pipe.buffer[..rest.len()].copy_from_slice(rest);
+            self.pipe.start = 0;
+            self.pipe.end = rest.len();
+        }
+
         pub(super) fn new(pipe: ChildStdout, bulk: OwnedReadHalf) -> Self {
             Self {
                 pipe: Source::new(pipe, PIPE_BUFFER),
@@ -7493,6 +7671,9 @@ mod worker_bulk {
 /// The kind byte of STREAM_CHUNK_SHARED, as php_protocol.rs reads it.
 #[cfg(target_os = "linux")]
 const STREAM_CHUNK_SHARED_KIND: u8 = 19;
+/// The kind byte of STREAM_END.
+#[cfg(target_os = "linux")]
+const STREAM_END_KIND: u8 = 15;
 
 /// Names the descriptor of a spawned worker's stream ring; see
 /// [`stream_ring`].
@@ -7795,6 +7976,161 @@ mod stream_ring {
     const SHARED_FRAME: usize = 4 + 21;
     /// The most one joined view covers.
     const JOIN_BYTES: u64 = 1024 * 1024;
+
+    /// Chunks from this size on are worth a thread that follows the worker.
+    pub(super) const LANE_BYTES: u64 = 32 * 1024;
+    /// How long that thread waits for the next announcement, and for a
+    /// client that reads slower than the worker writes.
+    const LANE_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+    const END_FRAME: usize = 4 + 9;
+
+    pub(super) enum LaneEnd {
+        /// STREAM_END was read; every chunk is written.
+        Ended,
+        /// Nothing more came, or a frame that is not for the lane.
+        Idle,
+        /// The client does not keep up: this chunk is partly written.
+        Slow(crate::stream_lane::Chunk),
+        ClientGone,
+        Invalid(ProtocolError),
+    }
+
+    pub(super) struct LaneDone {
+        pub(super) end: LaneEnd,
+        /// Bytes read from the pipe and not used, from a frame's start.
+        pub(super) rest: Vec<u8>,
+        pub(super) socket: std::os::fd::OwnedFd,
+    }
+
+    enum Announced {
+        Chunk { position: u64, length: u64 },
+        End,
+        Other,
+        Partial,
+    }
+
+    fn announced(buffer: &[u8], request_id: u64) -> Announced {
+        let is = |size: u32, kind: u8| {
+            buffer.starts_with(&size.to_be_bytes())
+                && buffer.get(4).is_none_or(|found| *found == kind)
+                && buffer
+                    .get(5..13)
+                    .is_none_or(|id| id == request_id.to_be_bytes())
+        };
+        if buffer.len() < 4 {
+            return Announced::Partial;
+        }
+        if is(21, super::STREAM_CHUNK_SHARED_KIND) {
+            if buffer.len() < SHARED_FRAME {
+                return Announced::Partial;
+            }
+            return Announced::Chunk {
+                position: u64::from_be_bytes(buffer[13..21].try_into().expect("eight bytes")),
+                length: u64::from(u32::from_be_bytes(
+                    buffer[21..25].try_into().expect("four bytes"),
+                )),
+            };
+        }
+        if is(9, super::STREAM_END_KIND) {
+            return if buffer.len() < END_FRAME {
+                Announced::Partial
+            } else {
+                Announced::End
+            };
+        }
+        Announced::Other
+    }
+
+    /// Whether `buffer` holds nothing but whole announcements.
+    pub(super) fn only_announcements(mut buffer: &[u8], request_id: u64) -> bool {
+        while !buffer.is_empty() {
+            let size = match announced(buffer, request_id) {
+                Announced::Chunk { .. } => SHARED_FRAME,
+                Announced::End => END_FRAME,
+                Announced::Other | Announced::Partial => return false,
+            };
+            buffer = &buffer[size..];
+        }
+        true
+    }
+
+    /// The lane: writes the chunk at `position`, then each one announced on
+    /// `pipe`, until the stream ends, pauses or its client falls behind.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_lane(
+        pipe: std::os::fd::OwnedFd,
+        mut buffer: Vec<u8>,
+        socket: std::os::fd::OwnedFd,
+        ring: &Arc<StreamRing>,
+        link: &crate::stream_lane::StreamLink,
+        request_id: u64,
+        position: u64,
+        length: u64,
+    ) -> LaneDone {
+        use crate::stream_lane::{Chunk, read_some};
+        let mut used = 0;
+        let mut next = Some((position, length));
+        let end = 'lane: loop {
+            let (position, mut length) = match next.take() {
+                Some(chunk) => chunk,
+                None => loop {
+                    match announced(&buffer[used..], request_id) {
+                        Announced::Chunk { position, length } => {
+                            used += SHARED_FRAME;
+                            break (position, length);
+                        }
+                        Announced::End => {
+                            used += END_FRAME;
+                            break 'lane LaneEnd::Ended;
+                        }
+                        Announced::Other => break 'lane LaneEnd::Idle,
+                        Announced::Partial => {
+                            buffer.drain(..used);
+                            used = 0;
+                            let held = buffer.len();
+                            buffer.resize(held + 1024, 0);
+                            let count = read_some(pipe.as_raw_fd(), &mut buffer[held..], LANE_WAIT);
+                            let count = count.ok().flatten().unwrap_or(0);
+                            buffer.truncate(held + count);
+                            if count == 0 {
+                                break 'lane LaneEnd::Idle;
+                            }
+                        }
+                    }
+                },
+            };
+            // What was announced right behind it goes out with it.
+            while let Announced::Chunk {
+                position: more,
+                length: size,
+            } = announced(&buffer[used..], request_id)
+                && more == position + length
+                && !more.is_multiple_of(RING_BYTES)
+                && more % RING_BYTES + size <= RING_BYTES
+                && length + size <= JOIN_BYTES
+                && size > 0
+            {
+                used += SHARED_FRAME;
+                length += size;
+            }
+            let data = match ring.take(position, length) {
+                Ok(data) => data,
+                Err(error) => break LaneEnd::Invalid(error),
+            };
+            let mut chunk = Chunk::new(data);
+            match chunk.write_within(socket.as_raw_fd(), LANE_WAIT) {
+                Ok(true) => link.wrote(length),
+                Ok(false) => break LaneEnd::Slow(chunk),
+                Err(_) => break LaneEnd::ClientGone,
+            }
+        };
+        buffer.drain(..used);
+        LaneDone {
+            end,
+            rest: buffer,
+            socket,
+        }
+    }
 
     /// The total length of the STREAM_CHUNK_SHARED frames for `request_id`
     /// already in `reader`'s buffer that continue the ring at `end` without

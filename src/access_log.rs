@@ -567,6 +567,19 @@ pub(crate) enum MaybeObserved {
 }
 
 impl MaybeObserved {
+    /// The streamed worker response this is, if it is one as the worker sends it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stream_link(&self) -> Option<&Arc<crate::stream_lane::StreamLink>> {
+        match self {
+            Self::Plain(ResponseBody::Worker(body)) => body.link(),
+            Self::Observed(body) => match &body.inner {
+                ResponseBody::Worker(body) => body.link(),
+                _ => None,
+            },
+            Self::Plain(_) => None,
+        }
+    }
+
     /// Wraps `response` when anything observes requests, leaving its body
     /// untouched when nothing does.
     pub(crate) fn wrap(
@@ -689,6 +702,12 @@ impl ObservedBody {
             return;
         };
         let total_micros = pending.at.elapsed().as_micros() as u64;
+        #[cfg(target_os = "linux")]
+        if let ResponseBody::Worker(body) = &self.inner
+            && let Some(link) = body.link()
+        {
+            self.bytes += link.bytes();
+        }
         let complete = self.ended || pending.expected == Some(self.bytes);
         if let Some(metrics) = &pending.metrics {
             metrics.request_finished(pending.status, self.bytes, complete, total_micros);

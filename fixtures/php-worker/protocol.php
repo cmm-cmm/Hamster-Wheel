@@ -658,9 +658,128 @@ function hamster_stream_write($stdin, $stdout, int $id, string $data): bool
     return true;
 }
 
+/** PROTOTYPE: the client's connection, borrowed for one response. */
+final class HamsterDirect
+{
+    public static ?object $ffi = null;
+    public static bool $tried = false;
+    public static int $fd = -1;
+    public static bool $refused = false;
+    public static int $bytes = 0;
+    public static bool $gone = false;
+    public static string $held = '';
+
+    public static function borrow($stdout, int $id): bool
+    {
+        if (self::$fd >= 0) {
+            return true;
+        }
+        if (self::$refused) {
+            return false;
+        }
+        if (! self::$tried) {
+            self::$tried = true;
+            if (getenv('HAMSTER_DIRECT') === '1' && extension_loaded('ffi') && getenv('HAMSTER_BULK_FD') !== false) {
+                self::$ffi = FFI::cdef('
+                    struct iov { void *base; size_t len; };
+                    struct msg { void *name; unsigned int namelen; struct iov *iov; size_t iovlen; void *control; size_t controllen; int flags; };
+                    struct ctl { size_t len; int level; int type; int fd; int pad; };
+                    struct pfd { int fd; short events; short revents; };
+                    long recvmsg(int fd, struct msg *m, int flags);
+                    long send(int fd, const char *b, size_t n, int flags);
+                    int poll(struct pfd *p, unsigned long n, int timeout);
+                    int close(int fd); int *__errno_location(void);');
+            }
+        }
+        if (self::$ffi === null) {
+            return false;
+        }
+        hamster_write_all($stdout, pack('N', 9) . chr(20) . hamster_pack_u64($id));
+        $f = self::$ffi;
+        $byte = $f->new('char[1]');
+        $iov = $f->new('struct iov');
+        $iov->base = FFI::addr($byte);
+        $iov->len = 1;
+        $ctl = $f->new('struct ctl');
+        $msg = $f->new('struct msg');
+        $msg->iov = FFI::addr($iov);
+        $msg->iovlen = 1;
+        $msg->control = FFI::addr($ctl);
+        $msg->controllen = 24;
+        $bulk = (int) getenv('HAMSTER_BULK_FD');
+        while ($f->recvmsg($bulk, FFI::addr($msg), 0x40000000) !== 1) {
+            self::wait($bulk, 1);
+        }
+        if (ord($byte[0]) !== 1) {
+            self::$refused = true;
+            return false;
+        }
+        self::$fd = $ctl->fd;
+        return true;
+    }
+
+    private static function wait(int $fd, int $events): void
+    {
+        $p = self::$ffi->new('struct pfd');
+        $p->fd = $fd;
+        $p->events = $events;
+        self::$ffi->poll(FFI::addr($p), 1, 30000);
+    }
+
+    public static function chunk(string $data): void
+    {
+        self::$bytes += strlen($data);
+        $framed = (self::$bytes === strlen($data) ? '' : "\r\n") . dechex(strlen($data)) . "\r\n" . $data;
+        // Measurement only: holding pieces back breaks streaming.
+        self::$held .= $framed;
+        if (strlen(self::$held) >= (int) getenv('HAMSTER_DIRECT_HOLD')) {
+            self::send(self::$held, 0);
+            self::$held = '';
+        }
+    }
+
+    private static function send(string $data, int $flags): void
+    {
+        $f = self::$ffi;
+        while ($data !== '' && ! self::$gone) {
+            $n = $f->send(self::$fd, $data, strlen($data), $flags | 0x4040);
+            if ($n === strlen($data)) {
+                return;
+            }
+            if ($n > 0) {
+                $data = substr($data, $n);
+            } elseif ($f->__errno_location()[0] === 11) {
+                self::wait(self::$fd, 4);
+            } else {
+                self::$gone = true;
+            }
+        }
+    }
+
+    public static function finish($stdout, int $id): void
+    {
+        if (self::$fd >= 0) {
+            if (self::$bytes > 0) {
+                self::send(self::$held . "\r\n", 0);
+                self::$held = '';
+            }
+            self::$ffi->close(self::$fd);
+            self::$fd = -1;
+            hamster_write_all($stdout, pack('N', 17) . chr(21) . hamster_pack_u64($id) . hamster_pack_u64(self::$bytes));
+        }
+        self::$bytes = 0;
+        self::$refused = false;
+        self::$gone = false;
+    }
+}
+
 /** Writes $data as STREAM_CHUNK frames, without copying a piece that fits one. */
 function hamster_stream_send($stdout, int $id, string $data): void
 {
+    if ($data !== '' && (HamsterDirect::$fd >= 0 || strlen($data) >= 32768) && HamsterDirect::borrow($stdout, $id)) {
+        HamsterDirect::chunk($data);
+        return;
+    }
     $length = strlen($data);
     for ($offset = 0; $offset < $length; $offset += HAMSTER_STREAM_CHUNK_BYTES) {
         $size = min(HAMSTER_STREAM_CHUNK_BYTES, $length - $offset);
@@ -784,6 +903,7 @@ function hamster_ring_send($stdout, int $id, string $data): bool
 /** Ends request $id's streamed body. Send it once the request is cleaned up. */
 function hamster_stream_end($stdout, int $id): void
 {
+    HamsterDirect::finish($stdout, $id);
     hamster_write_frame($stdout, chr(HAMSTER_STREAM_END) . hamster_pack_u64($id));
 }
 

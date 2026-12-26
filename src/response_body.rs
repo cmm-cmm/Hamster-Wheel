@@ -280,6 +280,9 @@ pub(crate) struct WorkerBody {
     /// What a streamed body received after the pieces it joined into one
     /// frame: its end, or an error, returned on the next poll.
     after_joined: Option<Option<io::Error>>,
+    /// Lets the worker's task write large chunks itself (Linux).
+    #[cfg(target_os = "linux")]
+    link: Option<std::sync::Arc<crate::stream_lane::StreamLink>>,
 }
 
 /// A streamed body joins the chunks that are already waiting into one frame
@@ -329,8 +332,24 @@ impl WorkerBody {
                 remaining: Some(length),
                 finished: length == 0,
                 after_joined: None,
+                #[cfg(target_os = "linux")]
+                link: None,
             },
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_link(
+        mut self,
+        link: std::sync::Arc<crate::stream_lane::StreamLink>,
+    ) -> Self {
+        self.link = Some(link);
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn link(&self) -> Option<&std::sync::Arc<crate::stream_lane::StreamLink>> {
+        self.link.as_ref()
     }
 
     /// A body of unknown length, ended by an empty piece, and its sender.
@@ -343,6 +362,8 @@ impl WorkerBody {
                 remaining: None,
                 finished: false,
                 after_joined: None,
+                #[cfg(target_os = "linux")]
+                link: None,
             },
         )
     }
@@ -410,7 +431,13 @@ impl Body for WorkerBody {
             None => {}
         }
         match self.pieces.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => {
+                #[cfg(target_os = "linux")]
+                if let Some(link) = &self.link {
+                    link.body_waits(cx.waker());
+                }
+                Poll::Pending
+            }
             Poll::Ready(Some(Ok(piece))) => {
                 let Some(remaining) = self.remaining else {
                     // A streamed body: an empty piece is its end.

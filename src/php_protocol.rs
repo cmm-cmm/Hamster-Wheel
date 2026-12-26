@@ -931,6 +931,10 @@ pub(crate) enum StreamFrame {
         position: u64,
         length: u64,
     },
+    /// PROTOTYPE: the worker asks to write the body to the client itself.
+    DirectWanted,
+    /// It wrote this many bytes and has closed its copy of the socket.
+    DirectDone(u64),
     End,
 }
 
@@ -945,7 +949,7 @@ where
     R: AsyncRead + Unpin,
 {
     let (kind, rest) = read_frame_start(reader).await?;
-    if kind != STREAM_CHUNK && kind != STREAM_END && kind != STREAM_CHUNK_SHARED {
+    if ![STREAM_CHUNK, STREAM_END, STREAM_CHUNK_SHARED, 20, 21].contains(&kind) {
         return Err(ProtocolError::Invalid(format!(
             "expected STREAM_CHUNK or STREAM_END, received {kind}"
         )));
@@ -964,6 +968,15 @@ where
     if kind == STREAM_END {
         decoder.finish()?;
         return Ok(StreamFrame::End);
+    }
+    if kind == 20 {
+        decoder.finish()?;
+        return Ok(StreamFrame::DirectWanted);
+    }
+    if kind == 21 {
+        let bytes = decoder.u64()?;
+        decoder.finish()?;
+        return Ok(StreamFrame::DirectDone(bytes));
     }
     if kind == STREAM_CHUNK_SHARED {
         let position = decoder.u64()?;

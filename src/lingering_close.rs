@@ -66,6 +66,9 @@ pub(crate) const LINGER_IDLE: Duration = Duration::from_secs(1);
 pub(crate) struct CloseSignals {
     request_body: AtomicBool,
     stopping: AtomicBool,
+    /// Lends the connection to a streamed PHP response.
+    #[cfg(target_os = "linux")]
+    pub(crate) lane: Arc<crate::stream_lane::LaneSocket>,
 }
 
 impl CloseSignals {
@@ -77,6 +80,21 @@ impl CloseSignals {
     /// Server shutdown has begun; a connection closing now does not linger.
     pub(crate) fn server_stopping(&self) {
         self.stopping.store(true, Ordering::Release);
+    }
+}
+
+/// The descriptor a streamed PHP response may borrow, if this is a socket.
+pub(crate) trait LaneIo {
+    #[cfg(target_os = "linux")]
+    fn lane_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+}
+
+impl LaneIo for tokio::net::TcpStream {
+    #[cfg(target_os = "linux")]
+    fn lane_fd(&self) -> Option<std::os::fd::RawFd> {
+        Some(std::os::fd::AsRawFd::as_raw_fd(self))
     }
 }
 
@@ -146,7 +164,7 @@ fn discard<T: AsyncRead + Unpin>(inner: &mut T, cx: &mut Context<'_>) -> Poll<Op
     }
 }
 
-impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for LingeringClose<T> {
+impl<T: AsyncRead + AsyncWrite + LaneIo + Unpin> AsyncWrite for LingeringClose<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -156,7 +174,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for LingeringClose<T> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let flushed = Pin::new(&mut self.inner).poll_flush(cx);
+        #[cfg(target_os = "linux")]
+        if flushed.is_ready()
+            && let Some(socket) = self.inner.lane_fd()
+        {
+            self.signals.lane.granted_at_flush(socket);
+        }
+        flushed
     }
 
     fn poll_write_vectored(
