@@ -49,7 +49,7 @@
    "description": "Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.",
    "url": "https://hamsterwheel.konexforge.com/vi/docs/docker/",
    "inLanguage": "vi",
-   "dateModified": "2026-12-23",
+   "dateModified": "2026-12-26",
    "about": {
     "@id": "https://hamsterwheel.konexforge.com/#app"
    },
@@ -91,7 +91,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.1</span>
+      <span class="ver">v1.2.0</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/" aria-current="true">Tài liệu</a>
@@ -126,13 +126,13 @@
 <p class="lead">Dùng image chính thức cho website tĩnh và proxy, ghép với PHP-FPM bằng Docker Compose, hoặc build một image cho ứng dụng Laravel rồi chọn số worker và bộ nhớ.</p>
 <p>Image là <code>cmmcmm/hamster-wheel</code> trên <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>, có bản sao ở <code>ghcr.io/cmm-cmm/hamster-wheel</code>. Image dành cho <code>linux/amd64</code> và chạy bằng user thường (uid 10001), không phải root.</p>
 <h2 id="run">Chạy lần đầu<a class="anchor" href="#run" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="cmd"><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.1
+<div class="cmd"><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.2.0
 curl -i http://127.0.0.1:8080/</pre></div>
 <p>Luôn thêm <code>--init</code>, hoặc <code>init: true</code> trong Compose, để tín hiệu dừng và reload tới được máy chủ và các tiến trình đã kết thúc được dọn dẹp.</p>
 <h2 id="site">Website của bạn<a class="anchor" href="#site" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.1
+    image: cmmcmm/hamster-wheel:1.2.0
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -169,7 +169,7 @@ curl -i http://127.0.0.1:8080/</pre></div>
 <p>Với WordPress và các ứng dụng truyền thống, hãy chạy PHP-FPM trong container thứ hai:</p>
 <div class="cmd"><div class="cmd-head">compose.yaml</div><pre tabindex="0">services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.1.1
+    image: cmmcmm/hamster-wheel:1.2.0
     init: true
     ports:
       - "8080:8080"
@@ -212,7 +212,7 @@ networks:
 <ul><li><code>servers</code> nhận địa chỉ dạng số, không nhận tên service như <code>php-fpm</code>. Vì vậy container PHP có địa chỉ cố định.</li><li>Cả hai container phải thấy ứng dụng ở cùng một đường dẫn, ở đây là <code>/var/www/html</code>.</li><li><code>concurrency</code> là số request PHP-FPM xử lý cùng lúc. Image PHP chính thức cho phép 5, trừ khi bạn đổi <code>pm.max_children</code>.</li></ul>
 <h2 id="laravel">Laravel trong một image<a class="anchor" href="#laravel" aria-hidden="true" tabindex="-1">#</a></h2>
 <p>Image Hamster Wheel không có PHP, nên hãy chép máy chủ vào image PHP chính thức. Ứng dụng cần có <a href="/vi/docs/laravel-symfony/#laravel">Laravel Octane</a>.</p>
-<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">FROM cmmcmm/hamster-wheel:1.1.1 AS hamster
+<div class="cmd"><div class="cmd-head">Dockerfile</div><pre tabindex="0">FROM cmmcmm/hamster-wheel:1.2.0 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
@@ -276,7 +276,7 @@ docker kill -s HUP hamster-wheel
 docker stop -t 30 hamster-wheel</pre></div>
 <div class="note"><p><strong>Nếu reload không nhận thay đổi của bạn:</strong> một số trình soạn thảo lưu bằng cách thay hẳn file, còn container vẫn giữ bản cũ của file được mount riêng lẻ. Hãy khởi động lại container, hoặc mount cả thư mục chứa <code>hamster.toml</code> thay vì chỉ một file.</p></div>
 <div class="pager"><a class="prev" href="/vi/docs/linux/"><small>Trang trước</small>Linux</a><a class="next" href="/vi/docs/configuration/"><small>Trang sau</small>Cấu hình</a></div>
-<p class="doc-meta">Dành cho Hamster Wheel 1.1.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/docker.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
+<p class="doc-meta">Dành cho Hamster Wheel 1.2.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/vi/docker.md" target="_blank" rel="noopener">Góp ý sửa trang này</a></p>
 </main>
 <aside class="toc"><nav aria-label="Trong trang này"><p>Trong trang này</p><ul><li><a href="#run">Chạy lần đầu</a></li><li><a href="#site">Website của bạn</a></li><li><a href="#https">HTTPS</a></li><li><a href="#php-fpm">PHP truyền thống với PHP-FPM</a></li><li><a href="#laravel">Laravel trong một image</a></li><li><a href="#workers">Worker và bộ nhớ</a></li><li><a href="#deploy">Code mới</a></li><li><a href="#operate">Log, reload và dừng</a></li></ul></nav></aside>
 </div>
@@ -289,7 +289,7 @@ docker stop -t 30 hamster-wheel</pre></div>
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Ghi chú phát hành v1.1.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Ghi chú phát hành v1.2.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

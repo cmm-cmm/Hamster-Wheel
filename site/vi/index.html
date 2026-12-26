@@ -66,9 +66,9 @@
    "applicationCategory": "DeveloperApplication",
    "applicationSubCategory": "Web Server",
    "operatingSystem": "Windows x86_64, Linux x86_64, Docker",
-   "softwareVersion": "1.1.1",
-   "dateModified": "2026-12-23",
-   "downloadUrl": "https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1",
+   "softwareVersion": "1.2.0",
+   "dateModified": "2026-12-26",
+   "downloadUrl": "https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0",
    "softwareHelp": "https://hamsterwheel.konexforge.com/vi/docs/",
    "license": "https://opensource.org/licenses/MIT",
    "isAccessibleForFree": true,
@@ -155,7 +155,7 @@
     <a class="brand" href="/vi/" aria-label="Trang chủ Hamster Wheel">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.1.1</span>
+      <span class="ver">v1.2.0</span>
     </a>
     <nav class="nav" aria-label="Điều hướng chính">
       <a class="keep" href="/vi/docs/">Tài liệu</a>
@@ -175,11 +175,11 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Đã có phiên bản 1.1.1</a>
+      <a class="chip" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Đã có phiên bản 1.2.0</a>
       <h1>Một máy chủ cho website và <em>ứng dụng PHP</em></h1>
       <p class="lead">Hamster Wheel giữ Laravel và Symfony luôn nạp sẵn, chạy PHP truyền thống, phục vụ file, lo HTTPS và chuyển request tới dịch vụ khác. Một chương trình, một file cấu hình.</p>
       <div class="cta">
-        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb" data-linux-title="Tải cho Linux" data-linux-note="Phiên bản 1.1.1 · Debian và Ubuntu · 3.7 MB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Tải cho Windows</b><small>Phiên bản 1.1.1 · ZIP · 5.0 MB</small></span></a>
+        <a class="btn btn-primary" id="heroDownloadBtn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip" data-linux-href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb" data-linux-title="Tải cho Linux" data-linux-note="Phiên bản 1.2.0 · Debian và Ubuntu · 3.7 MB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><b>Tải cho Windows</b><small>Phiên bản 1.2.0 · ZIP · 5.0 MB</small></span></a>
         <a class="btn btn-ghost" href="/vi/docs/quick-start/">Xem hướng dẫn bắt đầu</a>
       </div>
       <ul class="checks"><li>Miễn phí, mã nguồn mở (MIT)</li><li>Windows, Linux, Docker</li><li>Không cần phần mềm nào khác</li></ul>
@@ -195,7 +195,7 @@ admin=http://127.0.0.1:9090
 <span class="p">&gt; </span>curl -I https://example.com
 <span class="ok">HTTP/2 200</span>
 content-type: text/html; charset=utf-8
-server: HamsterWheel/1.1.1
+server: HamsterWheel/1.2.0
 
 <span class="p">&gt; </span>curl http://127.0.0.1:9090/ready
 <span class="ok">ready</span></pre>
@@ -225,32 +225,32 @@ server: HamsterWheel/1.1.1
       <div class="bench-card"><div class="bench-top"><h3>PHP worker, script tối thiểu, 32 kết nối</h3><span class="ratio">1.89×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>45,677</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>24,128</strong></div><div class="track"><div class="fill-ref" style="width:52.8%"></div></div></div></div>
       <div class="bench-card"><div class="bench-top"><h3>PHP truyền thống, trả JSON, 16 kết nối</h3><span class="ratio">1.99×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>36,680</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>18,433</strong></div><div class="track"><div class="fill-ref" style="width:50.3%"></div></div></div></div>
       <div class="bench-card"><div class="bench-top"><h3>Sự kiện trực tiếp (SSE), 16 kết nối</h3><span class="ratio">1.92×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>22,233</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>11,554</strong></div><div class="track"><div class="fill-ref" style="width:52.0%"></div></div></div></div>
-      <div class="bench-card"><div class="bench-top"><h3>Stream phản hồi 1 MB, 16 kết nối</h3><span class="ratio">1.33×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,932</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>4,464</strong></div><div class="track"><div class="fill-ref" style="width:75.3%"></div></div></div></div>
-      <div class="bench-card"><div class="bench-top"><h3>Trang đăng nhập Laravel 12, 16 kết nối</h3><span class="ratio">1.19×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>3,493</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>2,946</strong></div><div class="track"><div class="fill-ref" style="width:84.3%"></div></div></div></div>
+      <div class="bench-card"><div class="bench-top"><h3>Stream phản hồi 1 MB, 16 kết nối</h3><span class="ratio">1.27×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,673</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>4,481</strong></div><div class="track"><div class="fill-ref" style="width:79.0%"></div></div></div></div>
+      <div class="bench-card"><div class="bench-top"><h3>Trang đăng nhập Laravel 12, 16 kết nối</h3><span class="ratio">1.73×</span></div><div class="bar-row"><div class="bar-meta"><span>Hamster Wheel</span><strong>5,006</strong></div><div class="track"><div class="fill-hw" style="width:100.0%"></div></div></div><div class="bar-row"><div class="bar-meta"><span>FrankenPHP 1.14.1</span><strong>2,898</strong></div><div class="track"><div class="fill-ref" style="width:57.9%"></div></div></div></div>
     </div>
-    <div class="note-box"><span>Mỗi số là trung vị của ba lần chạy ngày 21/12/2026. Ứng dụng thật tốn phần lớn thời gian trong PHP và cơ sở dữ liệu, nên mức cải thiện thường gần với kết quả Laravel.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">Toàn bộ kết quả và cách đo →</a></div>
+    <div class="note-box"><span>Mỗi số là trung vị của các lần chạy trong cùng một ngày: 26/12/2026 với hai dòng cuối, 21/12 với các dòng còn lại. Laravel chạy với OPcache và JIT bật trên cả hai máy chủ. Ứng dụng thật tốn phần lớn thời gian trong PHP và cơ sở dữ liệu, nên mức cải thiện thường gần với kết quả Laravel.</span><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md" target="_blank" rel="noopener">Toàn bộ kết quả và cách đo →</a></div>
   </div>
 </section>
 
 <section class="sec" id="download">
   <div class="wrap" id="install">
-    <div class="sec-head"><h2>Tải phiên bản 1.1.1</h2><p>Phát hành ngày 23/12/2026. Dành cho bộ xử lý Intel và AMD 64-bit.</p></div>
+    <div class="sec-head"><h2>Tải phiên bản 1.2.0</h2><p>Phát hành ngày 26/12/2026. Dành cho bộ xử lý Intel và AMD 64-bit.</p></div>
     <div class="dl">
       <div class="dl-card">
         <div class="dl-actions">
-          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip">
+          <a class="dl-btn primary" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Windows</span><span class="dl-btn-sub">ZIP, không cần cài đặt</span></span></span>
             <span class="dl-size">5.0 MB</span></a>
-          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb">
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Debian và Ubuntu</span><span class="dl-btn-sub">Gói .deb kèm service systemd</span></span></span>
             <span class="dl-size">3.7 MB</span></a>
-          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz">
+          <a class="dl-btn" href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-linux-x86_64.tar.gz">
             <span class="dl-btn-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg><span><span class="dl-btn-title">Linux khác</span><span class="dl-btn-sub">.tar.gz, chạy từ thư mục bất kỳ</span></span></span>
             <span class="dl-size">5.1 MB</span></a>
         </div>
         <div class="dl-meta">
-          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/SHA256SUMS">Mã kiểm tra SHA-256</a>
-          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Ghi chú phát hành</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/SHA256SUMS">Mã kiểm tra SHA-256</a>
+          <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Ghi chú phát hành</a>
           <a href="https://github.com/cmm-cmm/Hamster-Wheel/releases" target="_blank" rel="noopener">Mọi phiên bản</a>
           <a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a>
         </div>
@@ -260,7 +260,7 @@ server: HamsterWheel/1.1.1
         <p class="dl-req">Để chạy ứng dụng PHP, bạn cần cài thêm PHP. Nên dùng bản 8.5.12 trở lên.</p>
       </div>
     </div>
-    <div class="tabs" role="tablist" data-tabs="install" aria-label="Tải phiên bản 1.1.1">
+    <div class="tabs" role="tablist" data-tabs="install" aria-label="Tải phiên bản 1.2.0">
       <button role="tab" id="t-docker" aria-controls="install-docker" aria-selected="true" data-hash="install-docker" type="button">Docker</button>
       <button role="tab" id="t-windows" aria-controls="install-windows" aria-selected="false" data-hash="install-windows" type="button">Windows</button>
       <button role="tab" id="t-deb" aria-controls="install-deb" aria-selected="false" data-hash="install-deb" type="button">Debian, Ubuntu</button>
@@ -269,29 +269,29 @@ server: HamsterWheel/1.1.1
     </div>
     <div class="panel" role="tabpanel" id="install-docker" aria-labelledby="t-docker">
       <h3 class="panel-title">Docker</h3>
-<div class="cmd"><div class="cmd-head">Docker</div><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.1.1</pre></div>
+<div class="cmd"><div class="cmd-head">Docker</div><pre tabindex="0">docker run -d --init --name hamster-wheel -p 8080:8080 cmmcmm/hamster-wheel:1.2.0</pre></div>
       <div class="panel-foot"><span>Image chạy bằng user thường, không phải root.</span><a href="/vi/docs/docker/">Hướng dẫn đầy đủ →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-windows" aria-labelledby="t-windows">
       <h3 class="panel-title">Windows</h3>
-<div class="cmd"><div class="cmd-head">Windows</div><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-windows-x86_64.zip -OutFile hamster-wheel.zip
+<div class="cmd"><div class="cmd-head">Windows</div><pre tabindex="0">Invoke-WebRequest https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-windows-x86_64.zip -OutFile hamster-wheel.zip
 Expand-Archive hamster-wheel.zip -DestinationPath C:\
-cd C:\hamster-wheel-1.1.1-windows-x86_64
+cd C:\hamster-wheel-1.2.0-windows-x86_64
 .\hamster-wheel.exe --config hamster.toml</pre></div>
       <div class="panel-foot"><span>Dùng được trên Windows 10, 11 và Server 2019 trở lên.</span><a href="/vi/docs/windows/">Hướng dẫn đầy đủ →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-deb" aria-labelledby="t-deb">
       <h3 class="panel-title">Debian, Ubuntu</h3>
-<div class="cmd"><div class="cmd-head">Debian, Ubuntu</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel_1.1.1-1_amd64.deb
-sudo dpkg -i hamster-wheel_1.1.1-1_amd64.deb
+<div class="cmd"><div class="cmd-head">Debian, Ubuntu</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel_1.2.0-1_amd64.deb
+sudo dpkg -i hamster-wheel_1.2.0-1_amd64.deb
 sudo systemctl enable --now hamster-wheel</pre></div>
       <div class="panel-foot"><span>Cần Debian 12, Ubuntu 22.04 trở lên.</span><a href="/vi/docs/linux/">Hướng dẫn đầy đủ →</a></div>
     </div>
     <div class="panel" role="tabpanel" id="install-tarball" aria-labelledby="t-tarball">
       <h3 class="panel-title">Linux khác</h3>
-<div class="cmd"><div class="cmd-head">Linux khác</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.1.1/hamster-wheel-1.1.1-linux-x86_64.tar.gz
-tar xzf hamster-wheel-1.1.1-linux-x86_64.tar.gz
-cd hamster-wheel-1.1.1-linux-x86_64
+<div class="cmd"><div class="cmd-head">Linux khác</div><pre tabindex="0">curl -LO https://github.com/cmm-cmm/Hamster-Wheel/releases/download/v1.2.0/hamster-wheel-1.2.0-linux-x86_64.tar.gz
+tar xzf hamster-wheel-1.2.0-linux-x86_64.tar.gz
+cd hamster-wheel-1.2.0-linux-x86_64
 ./bin/hamster-wheel --config hamster.toml</pre></div>
       <div class="panel-foot"><span>Cần glibc 2.34 trở lên.</span><a href="/vi/docs/linux/#tarball">Hướng dẫn đầy đủ →</a></div>
     </div>
@@ -455,7 +455,7 @@ cargo build --release --locked
       </div>
       <div><h2>Tài liệu</h2><ul><li><a href="/vi/docs/quick-start/">Bắt đầu nhanh</a></li><li><a href="/vi/docs/windows/">Windows</a></li><li><a href="/vi/docs/linux/">Linux</a></li><li><a href="/vi/docs/docker/">Docker</a></li><li><a href="/vi/docs/laravel-symfony/">Laravel và Symfony</a></li><li><a href="/vi/docs/php-workers/">PHP worker và bộ nhớ</a></li><li><a href="/vi/docs/troubleshooting/">Xử lý sự cố</a></li></ul></div>
       <div><h2>Phát hành</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.1.1" target="_blank" rel="noopener">Ghi chú phát hành v1.1.1</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Ghi chú phát hành v1.2.0</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Lịch sử thay đổi</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>

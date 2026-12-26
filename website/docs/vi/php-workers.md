@@ -93,7 +93,7 @@ OPcache giữ lại code PHP đã được biên dịch và tối ưu. JIT dịc
 | `off` | Không có cả hai, và không nhắc nữa |
 | Không đặt | Theo thiết lập của PHP, thường là không có cả hai |
 
-> **Thiết lập này cần bản sau 1.1.1.** Bản 1.1.1 trở về trước bỏ qua biến và từ chối `opcache` trong file. Với các bản đó, hãy dùng [thiết lập của PHP](#opcache-ini).
+> **Thiết lập này cần bản 1.2.0 trở lên.** Bản 1.1.1 trở về trước bỏ qua biến và từ chối `opcache` trong file. Với các bản đó, hãy dùng [thiết lập của PHP](#opcache-ini).
 
 **JIT cần bản PHP đã vá lỗi bảo mật:** 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 trở lên. Với bản cũ hơn, một worker bị dừng sai thời điểm có thể làm hỏng các worker khác khi chúng dùng chung bộ đệm, như khi bật `prefork` hoặc trên Windows ([CVE-2026-150691](https://github.com/php/php-src/security/advisories/GHSA-72xx-jh52-448m)). Khi đó `jit` chỉ bật OPcache, không bật JIT, và log ghi rõ lý do.
 
