@@ -38,6 +38,7 @@ const HAMSTER_FORBIDDEN_RESPONSE_HEADERS = [
     'keep-alive' => true,
     'proxy-authenticate' => true,
     'proxy-authorization' => true,
+    'proxy-connection' => true,
     'server' => true,
     'te' => true,
     'trailer' => true,

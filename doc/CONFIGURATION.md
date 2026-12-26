@@ -646,6 +646,11 @@ trust_incoming = false       # default: a client's value is replaced
 response_header = true       # default: the response carries the identifier
 ```
 
+`header` may use only ASCII letters, digits and `-`, and may not name a header
+Hamster sets, removes or interprets itself, such as `X-Forwarded-For`,
+`X-Real-IP` or `Proxy`; such a configuration does not start. 1.1.1 and earlier
+accepted some of these names.
+
 The identifier is 32 hex digits, unique across processes and restarts. It is
 set as a request header before routing, so a PHP worker or FastCGI script reads
 it as `$_SERVER['HTTP_X_REQUEST_ID']` and a proxied upstream receives the
