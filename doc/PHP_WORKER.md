@@ -378,10 +378,10 @@ requests. Total-byte admission and body streaming remain backlog items outside
 envelope.
 
 Startup is all-or-nothing: children start concurrently, all must validate READY,
-and admission is exposed only afterwards. On Windows the first child starts alone
-and the others follow once it is READY, unless `opcache = "off"`: PHP processes
-share OPcache's memory there, and PHP lets one attach to it before another has
-finished setting it up, which ended the late one with `0xc0000005`. Any partial failure shuts down every
+and admission is exposed only afterwards. On Windows, when `opcache` is not
+set, the first child starts alone and the others follow once it is READY: with
+OPcache on in `php.ini` they share its memory (`doc/PHP_SIZING.md`, *On
+Windows*). Any partial failure shuts down every
 child that reached READY and kills/reaps failed handshakes. Explicit shutdown
 stops admission, drains accepted jobs, lets in-flight transactions finish, sends
 SHUTDOWN to healthy workers, validates SHUTDOWN_ACK, applies the two-second

@@ -124,9 +124,21 @@ impl PoolOpcache {
         }
     }
 
-    /// Whether the workers may run OPcache: without a setting, only PHP knows.
-    pub(crate) fn may_run(&self) -> bool {
-        self.setting != Some(OpcacheSetting::Off)
+    /// Whether `"on"` or `"jit"` turns OPcache on, rather than a `php.ini`.
+    ///
+    /// Only then does each worker on Windows get a cache of its own, by an
+    /// `opcache.cache_id` (`php_worker::php_command`). There all PHP processes
+    /// of one user with the same settings otherwise share one, and PHP is not
+    /// safe at that: one that attaches while another still sets the memory up
+    /// ends with 0xc0000005, which kept 4-11% of the starts of a four-worker
+    /// pool from succeeding (doc/PHP_SIZING.md, *Windows*).
+    pub(crate) fn is_ours(&self) -> bool {
+        matches!(self.setting, Some(OpcacheSetting::On | OpcacheSetting::Jit))
+    }
+
+    /// Whether PHP's own settings alone decide if OPcache runs.
+    pub(crate) fn is_left_to_php(&self) -> bool {
+        self.setting.is_none()
     }
 
     /// Decides whether `"jit"` may run the JIT, before workers are started
@@ -171,8 +183,8 @@ async fn version_id(executable: &Path) -> Option<u32> {
 /// shared cache. A process killed in the middle leaves them there, and every
 /// other process on that cache may follow them. The server kills a worker at
 /// `request_timeout`, so this matters wherever workers share a cache: forked
-/// from one parent, or any PHP processes of one user on Windows. A spawned
-/// worker on Linux has a cache of its own, which ends with it.
+/// from one parent, or on Windows when a `php.ini` turns OPcache on. Any other
+/// worker has a cache of its own, which ends with it.
 fn fix_for(version_id: u32) -> Option<&'static str> {
     let (fixed, name) = match version_id / 100 {
         802 => (80_237, "8.2.37"),

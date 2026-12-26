@@ -1999,6 +1999,16 @@ fn php_command(config: &PhpWorkerConfig) -> Command {
         command.arg("-d").arg(format!("memory_limit={limit}"));
     }
     command.args(config.opcache.arguments());
+    #[cfg(windows)]
+    if config.opcache.is_ours() {
+        // A cache for this process alone: see `PoolOpcache::is_ours`.
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+        command.arg("-d").arg(format!(
+            "opcache.cache_id=hamster-{}-{}",
+            std::process::id(),
+            STARTED.fetch_add(1, Ordering::Relaxed)
+        ));
+    }
     command.envs(&config.env);
     command
 }
@@ -2575,9 +2585,10 @@ impl PhpWorkerPool {
     }
 
     /// Whether the workers keep PHP's OPcache in one place: forked from one
-    /// parent, or on Windows, where all of a user's PHP processes share it.
+    /// parent, or on Windows, where all of a user's PHP processes share it
+    /// unless Hamster turned it on.
     pub fn shares_opcache(&self) -> bool {
-        self.prefork() || cfg!(windows)
+        self.prefork() || (cfg!(windows) && !self.shared.config.worker.opcache.is_ours())
     }
 
     /// Before PHP is started for this pool; see [`PoolOpcache::check_jit`].
@@ -2695,12 +2706,13 @@ impl PhpWorkerPool {
             )));
         }
 
-        // On Windows the PHP processes of one user share OPcache's memory, and
-        // PHP lets a second process use it before the first has finished
-        // setting it up (`accel_post_startup` in php-src). That process dies
-        // with 0xc0000005 or runs half-made JIT code. So the first worker
-        // starts alone there, and the others find the memory ready.
-        let first_alone = cfg!(windows) && self.shared.config.worker.opcache.may_run();
+        // On Windows the PHP processes of one user share OPcache's memory when
+        // a `php.ini` turns it on, and PHP lets a second process use it before
+        // the first has finished setting it up (`accel_post_startup` in
+        // php-src). That process ends with 0xc0000005. So the first worker
+        // starts alone there, and the others find the memory ready. With
+        // Hamster's own setting each worker has its own; see `php_command`.
+        let first_alone = cfg!(windows) && self.shared.config.worker.opcache.is_left_to_php();
         let mut startup = JoinSet::new();
         let mut started = Vec::with_capacity(self.shared.config.workers);
         for (index, config) in self.shared.worker_configs.iter().cloned().enumerate() {

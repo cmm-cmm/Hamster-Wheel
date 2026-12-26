@@ -170,8 +170,9 @@ opcache = "on"                # hoặc "jit": thêm JIT, "off": tắt hẳn và 
 
    - **Bản 1.1.1 trở về trước:** thêm `opcache.enable_cli=1` vào `C:\php\8.5\php.ini` (chưa có thì chép từ `php.ini-production`).
    - **Kiểm tra:** từ bản 1.2.0, máy chủ ghi trạng thái OPcache và JIT vào log lúc khởi động và trong `--validate` (`php_opcache=`), và đề xuất bật khi OPcache tắt mà bạn chưa chọn gì; máy chủ vẫn chạy bình thường.
-   - **JIT:** trên Windows mọi tiến trình PHP của cùng một tài khoản dùng chung một bộ đệm, nên JIT chỉ an toàn từ PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 (CVE-2026-150691). Với PHP cũ hơn, `opcache = "jit"` chỉ bật OPcache và log ghi lý do. Mức tăng tốc trên Windows chưa được đo.
-   - **Giữ `opcache.validate_timestamps=1`** (mặc định). Nếu đặt `0`, `--control reload-workers` vẫn chạy code cũ, vì worker mới dùng chung bộ đệm với worker cũ; khi đó phải khởi động lại máy chủ.
+   - **JIT:** `opcache = "jit"` bật thêm JIT; mức tăng tốc trên Windows chưa được đo. Nên dùng thiết lập này thay cho `php.ini`: nó cho mỗi worker một bộ đệm riêng. Nếu bật OPcache trong `php.ini`, mọi tiến trình PHP của cùng một tài khoản dùng chung một bộ đệm, đôi khi làm worker dừng lúc khởi động (`0xc0000005`), và JIT khi đó chỉ an toàn từ PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 hoặc 8.6.1 (CVE-2026-150691).
+   - **Bộ nhớ:** Windows dành sẵn cho mỗi worker 128 MB, thêm 64 MB nếu có JIT. Phần này hiện ở cột *Commit size*, bộ nhớ dùng thật ít hơn nhiều.
+   - **Khi bật OPcache trong `php.ini`, giữ `opcache.validate_timestamps=1`** (mặc định). Nếu đặt `0`, `--control reload-workers` vẫn chạy code cũ, vì worker mới dùng chung bộ đệm với worker cũ; khi đó phải khởi động lại máy chủ.
    - Chi tiết: [`PHP_SIZING.md`](PHP_SIZING.md), mục *OPcache and JIT*.
 
 - **Các adapter có sẵn trong `C:\hamster\php-worker\`:**

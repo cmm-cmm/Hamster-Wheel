@@ -206,8 +206,8 @@ runs, requests per second against the same PHP without OPcache:
 | 4 separate workers | 146 MiB | 176 MiB | 228 MiB |
 | 4 workers with `prefork = true` | 81 MiB | 85 MiB | 100 MiB |
 
-- On Linux every worker has a cache of its own, which `memory_limit` does not
-  count. **`prefork = true` shares one** and wins the memory back at the same
+- Every worker has a cache of its own, which `memory_limit` does not count.
+  **`prefork = true` shares one** (Linux) and wins the memory back at the same
   speed.
 - A worker takes longer to start, since it now also optimizes the code it
   loads: 155 ms without, 305 ms with OPcache, 355 ms with the tracing JIT.
@@ -237,9 +237,9 @@ and the other processes on that cache can crash or run into corrupted memory.
 Hamster kills a worker that passes `request_timeout`, so this matters where
 workers share a cache:
 
-- with `prefork = true`, and on Windows, where all PHP processes of one user
-  share one;
-- not for separate workers on Linux, whose cache ends with them.
+- with `prefork = true`, and on Windows when a `php.ini` turns OPcache on;
+- not for separate workers on Linux, or on Windows with `opcache` or
+  `HAMSTER_PHP_OPCACHE`: their cache ends with them.
 
 There, on an older PHP, `opcache = "jit"` runs OPcache without the JIT and the
 log says why. A JIT that your own `php.ini` turns on stays on, with a warning. A
@@ -251,6 +251,25 @@ since the server can only compare versions.
 in `php.ini`. The JIT has had crash bugs of its own, so try that first when
 workers die with `SIGSEGV`.
 
+### On Windows
+
+PHP on Windows puts OPcache in memory that all PHP processes of one user share,
+and is not safe at it: a process that joins while another still sets the memory
+up ends with `0xc0000005`. When several workers start at once that happens. Of
+320 starts of a server with four workers on PHP 8.5.14, 23 failed that way, with
+the JIT and without (2026-12-26, GitHub's Windows runner).
+
+So with `opcache = "on"` or `"jit"`, or `HAMSTER_PHP_OPCACHE`, Hamster gives
+each worker a cache of its own there, as workers have on Linux. Windows sets the
+size of the cache aside for each: 128 MB (`opcache.memory_consumption`), and 64
+MB more with the JIT. It shows in Task Manager's *Commit size*; the memory in use
+is what the application fills. With many workers and a small page file, lower
+`opcache.memory_consumption` in `php.ini`.
+
+When a `php.ini` turns OPcache on instead, the workers share it as before, and
+the first one starts alone so that the others find it ready. That avoids most of
+those crashes and not all; the setting is the better way.
+
 ### What it changes for new code
 
 - **A file that PHP loads again on every request**, such as a template or a file
@@ -259,11 +278,12 @@ workers die with `SIGSEGV`.
   again only when a request starts, and to PHP a worker is one long request.
   Replace the workers after a change, as for all other code. On a development
   machine set `opcache.revalidate_freq=0`, which makes PHP look every time.
-- **`opcache.validate_timestamps=0` on Windows:** new workers join the cache of
-  the running ones and get the old code, so `reload-workers` is not enough;
-  restart the server. With the default, 1, they get the new code, from two
-  seconds after PHP last looked at the file. Linux is not affected: a new worker
-  or prefork parent starts with an empty cache.
+- **`opcache.validate_timestamps=0` on Windows, with OPcache turned on in
+  `php.ini`:** new workers join the cache of the running ones and get the old
+  code, so `reload-workers` is not enough; restart the server. With the default,
+  1, they get the new code, from two seconds after PHP last looked at the file.
+  With `opcache` or `HAMSTER_PHP_OPCACHE`, and on Linux, a new worker or prefork
+  parent starts with an empty cache.
 - **`opcache.file_cache`** keeps compiled code on disk between starts. With
   `opcache.validate_timestamps=0` it returns old code even after a restart:
   empty that directory when you deploy.
