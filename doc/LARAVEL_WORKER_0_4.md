@@ -70,7 +70,12 @@ dispatcher and the container:
 - after the response, a middleware class without a `terminate()` method is not
   built a second time to find that out. Laravel 13.49 does the same;
 - the route's middleware list, which the router has just worked out, is not
-  worked out again while its names, groups and priorities are the same.
+  worked out again while its names, groups and priorities are the same;
+- once a request is answered and cleaned up, the worker makes the next one's
+  sandbox and does the resets above at once instead of when that request
+  arrives. What looks at the request, the application's own listeners among
+  it, still runs then. With nothing to wait for the same work is done in the
+  same order, so a busy worker loses nothing.
 
 Nothing is reset less. This takes 150 to 200 µs off every request, 20 to 30% of
 the worker's time for a small page (doc/BENCHMARKS.md, 2026-12-26).
@@ -95,8 +100,9 @@ does it. A kernel with its own `terminate()` keeps it.
 of an application differs from the reviewed code. To add a release, read the
 change, follow it in `laravel_cycle.php` if it matters there, and add the digest
 the script prints to `laravel_cycle_reviewed.php`.
-`laravel_cycle_test.php` runs 14 scenarios both ways, each request dirtying
-everything Octane promises to clean, and compares the two records line by line.
+`laravel_cycle_test.php` runs 14 scenarios with Octane's own code, with the
+cycle and with the next request prepared ahead, each request dirtying
+everything Octane promises to clean, and compares the records line by line.
 
 ## Request lifecycle
 

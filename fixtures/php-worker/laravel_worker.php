@@ -127,6 +127,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
         if (strlen($frame) !== 1) {
             throw new RuntimeException('shutdown frame has trailing bytes');
         }
+        $cycle?->forgetNext();
         $stray = hamster_guard_output(static fn () => $worker->terminate());
         if ($stray !== '') {
             fwrite(STDERR, 'laravel worker: discarded output during worker termination\n');
@@ -187,8 +188,11 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     if ($client->shouldStop()) {
         hamster_fail('Octane retired the worker after a lifecycle error');
     }
+    // The answer is on its way: use the wait for the next request.
+    $cycle?->prepareNext();
 }
 
+$cycle?->forgetNext();
 $stray = hamster_guard_output(static fn () => $worker->terminate());
 if ($stray !== '') {
     fwrite(STDERR, 'laravel worker: discarded output during worker termination\n');

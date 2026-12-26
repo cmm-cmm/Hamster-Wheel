@@ -23,6 +23,9 @@ declare(strict_types=1);
  * What an application may change at run time (listeners, wildcard listeners, a
  * faked dispatcher, container hooks) is checked on every request.
  *
+ * Between requests, prepareNext() already does the part no request has a say
+ * in, so that a worker spends its wait on it and not the next client.
+ *
  * HAMSTER_LARAVEL_FAST_CYCLE=0 always uses Octane's own Worker::handle(); with
  * =1 a worker that has to use it says why on standard error.
  */
@@ -132,6 +135,10 @@ final class HamsterOctaneCycle
     private bool $mayHaveRoutes;
     /** Carbon's service provider, which FlushLocaleState points at each sandbox. */
     private ?object $carbon = null;
+    /** Stands in for the request in prepareNext(). */
+    private ?Request $noRequest = null;
+    /** @var array{0: Application, 1: RequestReceived, 2: object}|null the next request's sandbox, from prepareNext() */
+    private ?array $next = null;
 
     private Closure $container;
     private Closure $bindings;
@@ -295,12 +302,16 @@ final class HamsterOctaneCycle
     public function handle(Request $request, RequestContext $context): void
     {
         $app = $this->app;
-        CurrentApplication::set($sandbox = clone $app);
+        [$sandbox, $received, $config] = $this->next ?? [null, null, null];
+        $this->next = null;
+        if ($sandbox === null) {
+            CurrentApplication::set($sandbox = clone $app);
+        }
         try {
             $responded = false;
             ob_start();
 
-            $response = $this->respondTo($sandbox, $request);
+            $response = $this->respondTo($sandbox, $request, $received, $config);
 
             $output = ob_get_contents();
             if (ob_get_level()) {
@@ -331,19 +342,65 @@ final class HamsterOctaneCycle
                 }
             }
 
-            unset($sandbox, $context, $request, $response, $output, $error);
+            unset($sandbox, $received, $config, $context, $request, $response, $output, $error);
             CurrentApplication::set($app);
         }
     }
 
-    /** ApplicationGateway::handle(). */
-    private function respondTo(Application $sandbox, Request $request): Symfony\Component\HttpFoundation\Response
+    /**
+     * Does what no request has a part in of the next one's preparation: its
+     * sandbox and every reset. Called once a request is answered and cleaned
+     * up, so that this work overlaps the wait for the next one. Nothing of
+     * the application runs before that request arrives. When this fails, or
+     * the application has to see the event itself, handle() does it all.
+     */
+    public function prepareNext(): void
     {
+        $this->forgetNext();
+        try {
+            CurrentApplication::set($sandbox = clone $this->app);
+            [$services, $resolved, $aliases, $unhooked] = ($this->container)($sandbox);
+            if ($unhooked && $this->isQuiet($services, RequestReceived::class)) {
+                // Octane's listeners for these steps do not look at the
+                // request, which is only here to make the event.
+                $received = new RequestReceived($this->app, $sandbox, $this->noRequest ??= new Request());
+                $this->next = [$sandbox, $received, $this->prepare($received, $services, $resolved, $aliases)];
+            }
+        } catch (Throwable) {
+            // The same step runs again with the request, and fails there.
+        }
+        if ($this->next === null) {
+            CurrentApplication::set($this->app);
+        }
+    }
+
+    /** Drops what prepareNext() made. Call before anything but handle() uses the application. */
+    public function forgetNext(): void
+    {
+        if ($this->next !== null) {
+            $this->next = null;
+            CurrentApplication::set($this->app);
+        }
+    }
+
+    /** ApplicationGateway::handle(). */
+    private function respondTo(
+        Application $sandbox,
+        Request $request,
+        ?RequestReceived $received,
+        ?object $config
+    ): Symfony\Component\HttpFoundation\Response {
         $request->enableHttpMethodParameterOverride();
 
         [$services, $resolved, $aliases, $unhooked] = ($this->container)($sandbox);
         if ($unhooked && $this->isQuiet($services, RequestReceived::class)) {
-            $this->prepare($sandbox, $request, $services, $resolved, $aliases);
+            if ($received === null) {
+                $received = new RequestReceived($this->app, $sandbox, $request);
+                $config = $this->prepare($received, $services, $resolved, $aliases);
+            } else {
+                $received->request = $request;
+            }
+            $this->receive($received, $config);
         } else {
             $this->dispatch($sandbox, new RequestReceived($this->app, $sandbox, $request));
         }
@@ -522,16 +579,17 @@ final class HamsterOctaneCycle
     }
 
     /**
-     * What Octane's default RequestReceived listeners do, in their order.
+     * What Octane's default RequestReceived listeners do, in their order, up
+     * to the first that looks at the request. Returns the sandbox's config.
      *
      * $services holds the container's instances. A service without one that
      * was resolved before, or that is an alias, goes to Octane's listener,
      * which asks the container for it; Octane's listeners skip any other.
      */
-    private function prepare(Application $sandbox, Request $request, array $services, array $resolved, array $aliases): void
+    private function prepare(RequestReceived $event, array $services, array $resolved, array $aliases): object
     {
         $app = $this->app;
-        $event = new RequestReceived($app, $sandbox, $request);
+        $sandbox = $event->sandbox;
         // CreateConfigurationSandbox, CreateUrlGeneratorSandbox
         $sandbox->instance('config', $config = clone ($services['config'] ?? $sandbox['config']));
         $sandbox->instance('url', clone ($services['url'] ?? $sandbox['url']));
@@ -728,15 +786,21 @@ final class HamsterOctaneCycle
             $this->listeners[Listeners\FlushAuthenticationState::class]->handle($event);
         }
 
+        return $config;
+    }
+
+    /** The rest of what prepare() does, with the request. */
+    private function receive(RequestReceived $event, object $config): void
+    {
         if ($config->get('octane.https')) {
             $this->listeners[Listeners\EnforceRequestScheme::class]->handle($event);
         }
         $this->listeners[Listeners\EnsureRequestServerPortMatchesScheme::class]->handle($event);
 
         // GiveNewRequestInstanceToApplication, GiveNewRequestInstanceToPaginator
-        $app->instance('request', $request);
-        $sandbox->instance('request', $request);
-        Illuminate\Pagination\PaginationState::resolveUsing($sandbox);
+        $this->app->instance('request', $event->request);
+        $event->sandbox->instance('request', $event->request);
+        Illuminate\Pagination\PaginationState::resolveUsing($event->sandbox);
 
         if ($this->extraListeners !== []) {
             $this->runExtraListeners($event);

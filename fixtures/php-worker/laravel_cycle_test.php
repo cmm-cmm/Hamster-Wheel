@@ -7,12 +7,13 @@ declare(strict_types=1);
  * stands in for.
  *
  * Set HAMSTER_LARAVEL_TEST_PATH to an application with laravel/octane. For
- * each scenario the script runs itself twice, once each way, in a process of
- * its own, sends the same requests and records everything a request can see:
+ * each scenario the script runs itself three times, once with Octane's own
+ * handle(), once with the cycle's and once with prepareNext() before it, each
+ * in a process of its own, sends the same requests and records everything a request can see:
  * what is left of the state the request before it dirtied on purpose, which
  * application and request each service holds, the order of events, middleware
  * and callbacks, responses, and what the worker holds between requests. The
- * two records must be the same.
+ * three records must be the same.
  */
 
 use Illuminate\Contracts\Http\Kernel as KernelContract;
@@ -38,7 +39,7 @@ if ($scenario === null) {
     $failures = 0;
     foreach (HAMSTER_CYCLE_SCENARIOS as $name) {
         $records = [];
-        foreach (['octane', 'cycle'] as $way) {
+        foreach (['octane', 'cycle', 'ahead'] as $way) {
             $command = [PHP_BINARY, __FILE__, $name, $way];
             // A file, not a second pipe: a full pipe nobody reads would stop
             // the run half way.
@@ -54,23 +55,25 @@ if ($scenario === null) {
             }
             $records[$way] = explode("\n", (string) $output);
         }
-        foreach ($records['octane'] as $index => $line) {
-            if ($line !== ($records['cycle'][$index] ?? null)) {
-                $failures++;
-                fwrite(STDERR, "FAIL {$name}, line {$index}\n  octane: {$line}\n  cycle:  "
-                    . ($records['cycle'][$index] ?? 'nothing') . "\n");
+        foreach (['cycle', 'ahead'] as $way) {
+            foreach ($records['octane'] as $index => $line) {
+                if ($line !== ($records[$way][$index] ?? null)) {
+                    $failures++;
+                    fwrite(STDERR, "FAIL {$name}, line {$index}\n  octane: {$line}\n  {$way}:  "
+                        . ($records[$way][$index] ?? 'nothing') . "\n");
+                }
             }
-        }
-        if (count($records['octane']) !== count($records['cycle'])) {
-            $failures++;
-            fwrite(STDERR, "FAIL {$name}: the records differ in length\n");
+            if (count($records['octane']) !== count($records[$way])) {
+                $failures++;
+                fwrite(STDERR, "FAIL {$name}: the records differ in length\n");
+            }
         }
         fwrite(STDOUT, "{$name}: " . count($records['octane']) . " lines compared\n");
     }
     if ($failures !== 0) {
         exit(1);
     }
-    fwrite(STDOUT, count(HAMSTER_CYCLE_SCENARIOS) . " scenarios are the same both ways\n");
+    fwrite(STDOUT, count(HAMSTER_CYCLE_SCENARIOS) . " scenarios are the same all three ways\n");
     exit(0);
 }
 
@@ -452,7 +455,7 @@ if ($scenario === 'container-hooks') {
 }
 
 $cycle = null;
-if ($mode === 'cycle') {
+if ($mode !== 'octane') {
     $cycle = HamsterOctaneCycle::create($worker, $client, $reason);
     if ($cycle === null) {
         throw new RuntimeException("HamsterOctaneCycle cannot serve this application: {$reason}");
@@ -501,6 +504,13 @@ foreach ($requests as $index => [$method, $uri]) {
     $fields = $method === 'POST' ? ['_method' => 'PUT'] : [];
     $request = Request::create($uri, $method, $fields, [], [], $server, $method === 'PUT' ? ' body' : null);
     $level = ob_get_level();
+    if ($mode === 'ahead') {
+        // As the worker does while it waits for this request.
+        $cycle->prepareNext();
+        if ($scenario === 'plain' && hamster_peek($cycle, 'next') === null) {
+            throw new RuntimeException('nothing was prepared');
+        }
+    }
     ob_start();
     $handler->handle($request, new RequestContext(['request' => $request]));
     $lifecycle->completeRequest();

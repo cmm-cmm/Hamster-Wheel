@@ -733,7 +733,7 @@ async fn laravel_cycle_leaves_the_same_state_as_octanes_own() {
         (
             "laravel_cycle_test.php",
             None,
-            "scenarios are the same both ways",
+            "scenarios are the same all three ways",
         ),
     ] {
         let output = tokio::process::Command::new(root.join(PHP_RELATIVE_PATH))
