@@ -130,10 +130,10 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     $decoded = hamster_decode_request($frame);
     try {
         $request = hamster_httpfoundation_request($decoded, Request::class, UploadedFile::class);
-    } catch (HamsterBadRequest $error) {
-        hamster_discard_uploads();
-        fwrite(STDERR, 'symfony worker: rejected malformed request: ' . $error->getMessage() . "\n");
-        hamster_write_frame($stdout, hamster_plain_response_frame($decoded['id'], 400, 'Bad Request'));
+    } catch (Throwable $error) {
+        [$status, $text] = hamster_refuse_request($error, 'symfony worker');
+        hamster_write_frame($stdout, hamster_plain_response_frame($decoded['id'], $status, $text));
+        unset($error, $decoded);
         continue;
     }
 

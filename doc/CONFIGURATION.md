@@ -758,6 +758,13 @@ the number of PHP workers does not change it, and a reload that changes
 listeners and including TLS handshakes in progress, and defaults to 1024 (valid
 range 1-65536). At the bound, Hamster stops accepting until a connection task exits;
 it does not create an application queue or reject an already accepted request.
+Each connection is an open file, and so are the files, upstreams and workers
+behind it. On Linux Hamster raises its own open-file limit as far as the hard
+limit allows (PHP workers keep the one Hamster was started with). When even that
+is too low for `max_connections`, it says so at start, serves as many
+connections as fit and lets the others wait; raise it with `LimitNOFILE=` in a
+systemd unit, `docker run --ulimit nofile=65536:65536` or `ulimit -Hn`. The
+packaged unit sets 65536.
 `header_read_timeout` is the maximum number of seconds to receive each complete
 HTTP/1 request head, including the wait for a next keep-alive request. It
 defaults to 30 and must be 1-3600. `http1_max_buffer_size` caps Hyper's adaptive

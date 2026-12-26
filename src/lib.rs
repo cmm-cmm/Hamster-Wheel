@@ -27,6 +27,7 @@ mod http3;
 mod lingering_close;
 mod listen_fds;
 pub mod metrics;
+mod open_files;
 pub mod oplog;
 pub mod php_opcache;
 #[cfg(target_os = "linux")]

@@ -119,19 +119,27 @@ pub async fn serve(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut connections = JoinSet::new();
+    let mut failures = crate::open_files::AcceptFailures::default();
+    let mut resume_at: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
-            accepted = listener.accept(), if connections.len() < MAX_ADMIN_CONNECTIONS => {
+            accepted = listener.accept(), if resume_at.is_none() && connections.len() < MAX_ADMIN_CONNECTIONS => {
                 match accepted {
                     Ok((stream, _peer)) => {
                         let state = Arc::clone(&state);
                         connections.spawn(serve_connection(stream, state));
                     }
+                    // Health and metrics must outlast a shortage: that is
+                    // when they are needed.
                     Err(error) => {
-                        log_error!("admin listener accept failed: {error}");
-                        return;
+                        resume_at = failures
+                            .rest_after("admin listener", &error)
+                            .map(|rest| tokio::time::Instant::now() + rest);
                     }
                 }
+            }
+            () = tokio::time::sleep_until(resume_at.unwrap_or_else(tokio::time::Instant::now)), if resume_at.is_some() => {
+                resume_at = None;
             }
             joined = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = joined {

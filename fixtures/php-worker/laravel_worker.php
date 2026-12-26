@@ -139,14 +139,11 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     $decoded = hamster_decode_request($frame);
     try {
         $request = hamster_build_request($decoded);
-    } catch (HamsterBadRequest $error) {
-        hamster_discard_uploads();
-        fwrite(STDERR, 'laravel worker: rejected malformed request: ' . $error->getMessage() . "\n");
-        hamster_write_frame($stdout, hamster_worker_response($decoded['id'], 400, 'Bad Request'));
-        continue;
     } catch (Throwable $error) {
-        hamster_discard_uploads();
-        throw $error;
+        [$status, $text] = hamster_refuse_request($error, 'laravel worker');
+        hamster_write_frame($stdout, hamster_worker_response($decoded['id'], $status, $text));
+        unset($error, $decoded);
+        continue;
     }
 
     $stray = '';
