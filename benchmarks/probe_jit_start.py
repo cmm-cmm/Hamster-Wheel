@@ -30,10 +30,16 @@ def direct(name, settings, mode, rounds):
         outs = [finish(p) for p in procs]
         bad += any(code for code, _ in outs)
         for code, err in outs: counts[(hex(code & 0xffffffff), err)] += 1
-        if time.time() - t > 150: break
+        if time.time() - t > 200: break
     print(json.dumps(dict(test="php", name=name, mode=mode, rounds=r + 1, bad_rounds=bad, exits=[[*k, v] for k, v in counts.items()], s=round(time.time() - t))), flush=True)
 def port():
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+INI2 = tempfile.mkdtemp()
+pathlib.Path(INI2, "php.ini").write_text(pathlib.Path(INI, "php.ini").read_text() + "\nopcache.enable_cli=1\nopcache.jit=tracing\nopcache.jit_buffer_size=64M\n")
+def memory(pid):
+    out = subprocess.run(["pwsh", "-c", f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid} and Name=\"php.exe\"' | ForEach-Object {{ $p = Get-Process -Id $_.ProcessId; '{{0}} {{1}} {{2}}' -f [int]($p.WorkingSet64/1MB), [int]($p.PrivateMemorySize64/1MB), [int]($p.VirtualMemorySize64/1MB) }}"], capture_output=True, text=True).stdout.split("\n")
+    c = subprocess.run(["pwsh", "-c", "(Get-Counter '\\Memory\\Committed Bytes').CounterSamples.CookedValue/1MB"], capture_output=True, text=True).stdout.strip()
+    return [x.strip() for x in out if x.strip()], c
 def hamster(name, opcache, laravel, rounds):
     script_ = "laravel_worker.php" if laravel else "worker.php"; fails = collections.Counter(); t = time.time()
     for r in range(rounds):
@@ -51,28 +57,28 @@ handler = "php_worker"
 executable = "{PHP.replace(chr(92), "/")}"
 script = "{str(REPO).replace(chr(92), "/")}/fixtures/php-worker/{script_}"
 workers = 4
-opcache = "{opcache}"
+{"" if opcache == "ini" else f"opcache = {chr(34)}{opcache}{chr(34)}"}
 [hosts.locations.php.env]
 HAMSTER_LARAVEL_PATH = "{INI.replace(chr(92), "/")}"
 HAMSTER_PMS_PROBE = "1"
-PHPRC = "{INI.replace(chr(92), "/")}"
+PHPRC = "{(INI2 if opcache == "ini" else INI).replace(chr(92), "/")}"
 ''')
         log = open(d + "/log", "w+"); s = subprocess.Popen([str(REPO / "target/release/hamster-wheel.exe"), "--config", str(f)], stdout=log, stderr=log)
         up = False
         while s.poll() is None:
             try: socket.create_connection(("127.0.0.1", p), 0.5).close(); up = True; break
             except OSError: time.sleep(0.05)
+        if up and r == 0: time.sleep(1); print(json.dumps(dict(memory=name, opcache=opcache, ws_private_virtual_mb_and_commit=memory(s.pid))), flush=True)
         if up: subprocess.run([str(REPO / "target/release/hamster-wheel.exe"), "--config", str(f), "--control", "stop"], capture_output=True); s.wait()
         else: log.seek(0); fails[log.read().strip().splitlines()[-1][-230:]] += 1
-        if time.time() - t > 240: break
+        if time.time() - t > 200: break
     print(json.dumps(dict(test="hamster", name=name, opcache=opcache, rounds=r + 1, failed=sum(fails.values()), why=fails, s=round(time.time() - t))), flush=True)
-direct("off", ["opcache.enable_cli=0"], "together", 60)
-direct("on", BASE + ["opcache.jit=disable"], "together", 200)
-direct("jit", BASE + JIT, "together", 300)
-direct("jit", BASE + JIT, "unique", 300)
-direct("jit", BASE + JIT, "first", 300)
+hamster("simple", "jit", False, 250)
+hamster("simple", "on", False, 250)
+hamster("simple", "ini", False, 250)
 hamster("laravel", "jit", True, 60)
-hamster("laravel", "on", True, 60)
-hamster("simple", "jit", False, 100)
-hamster("simple", "on", False, 100)
+hamster("laravel", "ini", True, 60)
+direct("jit", BASE + JIT, "unique", 900)
+direct("jit", BASE + JIT, "first", 900)
+direct("on", BASE + ["opcache.jit=disable"], "first", 900)
 subprocess.run(["pwsh", "-c", "Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }"])
