@@ -6,7 +6,9 @@ name: Soak
 # benchmarks/support/soak_minutes.txt, if present, overrides the defaults
 # below. The runners are shared 4-vCPU VMs: the request rates are not
 # benchmarks; what counts is errors, statuses and the memory, descriptor,
-# handle and thread series over time.
+# handle and thread series over time. A branch named soak/laravel-<anything>
+# runs only the Laravel jobs (benchmarks/soak_laravel.py), whose minutes are the
+# third number in that file.
 
 on:
   push:
@@ -23,6 +25,7 @@ env:
 jobs:
   linux:
     name: Linux soak (full, stream, proxy)
+    if: ${{ !startsWith(github.ref, 'refs/heads/soak/laravel') }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -62,6 +65,7 @@ jobs:
 
   windows:
     name: Windows soak (full stack, proxy)
+    if: ${{ !startsWith(github.ref, 'refs/heads/soak/laravel') }}
     runs-on: windows-latest
     timeout-minutes: 355
     steps:
@@ -108,3 +112,93 @@ jobs:
         with:
           name: soak-windows
           path: soak-out/
+
+  laravel-linux:
+    name: Laravel soak, Linux (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: steady jit, options: --opcache jit --early }
+          - { name: events prefork, options: --opcache on --early --prefork --events }
+          - { name: events default, options: --events }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP, Laravel's extensions and oha
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli php-sqlite3 php-mbstring php-xml php-curl unzip
+          command -v composer || sudo apt-get install -y --no-install-recommends composer
+          mkdir -p php/8.5 bin
+          ln -sf "$(command -v php)" php/8.5/php
+          php -v
+          curl -fsSL -o bin/oha "https://github.com/hatoo/oha/releases/download/${OHA_VERSION}/oha-linux-amd64"
+          chmod +x bin/oha
+
+      - name: Build the scratch Laravel application
+        run: fixtures/php-worker/pms/prepare_scratch_app.sh
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Soak
+        run: |
+          minutes=60
+          if [ -f benchmarks/support/soak_minutes.txt ]; then minutes=$(cut -d' ' -f3 benchmarks/support/soak_minutes.txt); fi
+          python3 benchmarks/soak_laravel.py --minutes "${minutes:-60}" --oha bin/oha ${{ matrix.options }}
+
+  laravel-windows:
+    name: Laravel soak, Windows (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: steady jit, options: --opcache jit --early }
+          - { name: events default, options: --events }
+          - { name: events jit, options: --opcache jit --early --events --max-requests 5000 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PHP 8.5 NTS and oha
+        shell: pwsh
+        run: |
+          # As in the Windows soak above.
+          $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
+          $build = $releases.'8.5'.'nts-vs17-x64'
+          if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
+          New-Item -ItemType Directory -Force php/8.5, bin | Out-Null
+          Expand-Archive $zip -DestinationPath php/8.5 -Force
+          php/8.5/php.exe -v
+          Invoke-WebRequest "https://github.com/hatoo/oha/releases/download/$env:OHA_VERSION/oha-windows-amd64.exe" -OutFile bin/oha.exe
+
+      - name: Build the scratch Laravel application
+        shell: pwsh
+        run: ./fixtures/php-worker/pms/prepare_scratch_app.ps1
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Soak
+        shell: pwsh
+        run: |
+          $minutes = 60
+          if (Test-Path benchmarks/support/soak_minutes.txt) { $minutes = [int]((Get-Content benchmarks/support/soak_minutes.txt -Raw).Trim() -split ' ')[2] }
+          python benchmarks/soak_laravel.py --minutes $minutes --oha bin/oha.exe ${{ matrix.options }}
+          exit $LASTEXITCODE
