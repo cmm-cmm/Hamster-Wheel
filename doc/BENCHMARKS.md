@@ -6150,3 +6150,26 @@ passes each request to a PHP process and takes the answer back.
 - The compressed page (30-80x Apache, 8-15x RoadRunner) is a kept result against
   compressing again for each request: Hamster stores the compressed form, the
   others do not in this setup. Hamster and RoadRunner send zstd, Apache gzip.
+
+## A small static file answered from kept header fields (Linux, 2026-12-26)
+
+A location that keeps small files in memory now keeps the header fields of a
+plain `GET` with them, made by the code that answers every other request. A hit
+used to build the entity tag, two dates and the media type each time.
+
+Same host as above, 22-byte file, release build, three arms alternated, six runs
+of 3 s (C32) and 2 s (C1), client and server sharing the four vCPUs.
+
+| | 1.2.0 | dev before | kept fields |
+|---|---:|---:|---:|
+| user instructions per request (callgrind, 20,000 requests) | not measured | 23,250 | 18,940 |
+| CPU per request, C32 | 12.7 µs | 12.8 µs | 12.1 µs |
+| RPS, C32 | 154,261 | 151,479 | 154,908 |
+| RPS, C1 | 22,894 | 22,367 | 23,022 |
+
+- FACT: 18% fewer instructions in user space and about 5% less CPU per request;
+  the rest is in the kernel. RPS stays within the runs' spread.
+- FACT: against RoadRunner 3.5.1 in `benchmarks/servers_linux.py` (seven runs), the
+  C32 cell stays at 1.43x with shared CPUs: 139,414 to 97,335.
+- INFERENCE: the client is what bounds that cell. Hamster spends 12 µs a request to
+  RoadRunner's 26, and the client's own CPU is the same for both.

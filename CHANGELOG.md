@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Stability and security fixes; no setting changes and none is needed.
 
+### Added
+- **Small static files cost less CPU**: a file kept in memory is answered with its header fields kept as well, 18% fewer instructions per request (doc/BENCHMARKS.md).
+
 ### Security
 - **PHP's input limits hold in every worker adapter**: fields past `max_input_vars` or nested deeper than `max_input_nesting_level` are dropped and the request goes on, in query strings, forms and multipart bodies alike, as under PHP-FPM. The server log names the limit once per worker.
 - **A request an adapter cannot build is answered `400` or `500`** and the worker goes on.
