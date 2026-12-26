@@ -65,7 +65,7 @@ Các header này được đặt cho mọi phản hồi của location đó và 
 
 | Thiết lập trong `[server]` | Mặc định | Ý nghĩa |
 | --- | --- | --- |
-| `max_connections` | 1024 | Số kết nối mở cùng lúc |
+| `max_connections` | 1024 | Số kết nối mở cùng lúc. Mỗi kết nối là một file đang mở; khi hệ thống cho phép ít hơn, log báo lúc khởi động, và `--ulimit nofile=65536:65536` (Docker) hoặc `LimitNOFILE=` (systemd) nâng giới hạn |
 | `header_read_timeout` | 30 giây | Thời gian để nhận phần đầu của request |
 | `body_read_timeout` | 30 giây | Khoảng im lặng dài nhất khi đang tải lên |
 | `write_progress_timeout` | 30 giây | Thời gian tối đa client không nhận thêm dữ liệu |

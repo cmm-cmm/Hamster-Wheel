@@ -32,6 +32,12 @@
   and the image answers a Laravel application with `HAMSTER_PHP_OPCACHE` unset, `on` and
   `jit`. The Windows ZIP was not run by hand; the same code ran for three hours on GitHub's
   Windows runners.
+- FACT: 1.2.1, a stability and security release, was published on 2026-12-26 from `main` at
+  `2c9ee51` (#134): 1.2.0 plus #132 and #133. Linux and Windows CI passed on that commit; the
+  published tarball, `.deb` (also as an upgrade from 1.2.0 with a changed configuration) and
+  both registries' images print `1.2.1 (v1.2.1)` and match `SHA256SUMS`. The fixes of #132
+  were checked on the published tarball and image with a Laravel application, with
+  `HAMSTER_PHP_OPCACHE` unset, `on` and `jit`. The Windows ZIP was not run by hand.
 - Releases (since 1.1.0): merging a version without a tag into `main` publishes it; the
   workflow makes the tag. Set `RELEASE` in `website/build.py` only afterwards, so that no
   download link on the site points at files that do not exist yet. Steps and rules:

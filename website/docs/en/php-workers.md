@@ -186,7 +186,7 @@ sudo systemctl restart hamster-wheel
 
 On Windows, write `opcache.enable_cli=1` and `opcache.jit=tracing` in the `php.ini` next to `php.exe`, and restart the server. For OPcache alone, leave out the `opcache.jit` settings. Do not use `opcache.jit=function`: Laravel became slower with it.
 
-With version 1.2.0 on Windows, use [the setting](#opcache) instead of `php.ini`: it gives each worker a cache of its own. With `php.ini` the workers share one, and PHP sometimes ends a worker with `0xc0000005` while it starts. The server then starts it again and says so in the log.
+With version 1.2.0 or later on Windows, use [the setting](#opcache) instead of `php.ini`: it gives each worker a cache of its own. With `php.ini` the workers share one, and PHP sometimes ends a worker with `0xc0000005` while it starts. The server then starts it again and says so in the log.
 
 ## Check what is running {#check}
 

@@ -91,7 +91,7 @@
     <a class="brand" href="/" aria-label="Hamster Wheel home">
       <img src="/assets/mascot-96.png" width="34" height="34" alt="">
       <span>Hamster <b>Wheel</b></span>
-      <span class="ver">v1.2.0</span>
+      <span class="ver">v1.2.1</span>
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a class="keep" href="/docs/" aria-current="true">Docs</a>
@@ -202,12 +202,12 @@
 <span class="k">Cache-Control</span> = <span class="v">"public, max-age=3600"</span></pre></div>
 <p>They are set on every response from that location and replace the application's own value of the same header. Add <code>Strict-Transport-Security</code> only when HTTPS works for good: browsers remember it.</p>
 <h2 id="limits">Limits worth knowing<a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a></h2>
-<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting in <code>[server]</code></th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td><code>max_connections</code></td><td>1024</td><td>Connections open at the same time</td></tr><tr><td><code>header_read_timeout</code></td><td>30 seconds</td><td>Time to receive the start of a request</td></tr><tr><td><code>body_read_timeout</code></td><td>30 seconds</td><td>Longest silence during an upload</td></tr><tr><td><code>write_progress_timeout</code></td><td>30 seconds</td><td>Longest time a client may accept no data</td></tr><tr><td><code>max_body_memory</code></td><td>64 MiB</td><td>Memory for request bodies on their way to PHP workers</td></tr></tbody></table></div>
+<div class="table" tabindex="0"><table><thead><tr><th scope="col">Setting in <code>[server]</code></th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td><code>max_connections</code></td><td>1024</td><td>Connections open at the same time. Each one is an open file; when the system allows fewer, the log says so at start, and <code>--ulimit nofile=65536:65536</code> (Docker) or <code>LimitNOFILE=</code> (systemd) raises it</td></tr><tr><td><code>header_read_timeout</code></td><td>30 seconds</td><td>Time to receive the start of a request</td></tr><tr><td><code>body_read_timeout</code></td><td>30 seconds</td><td>Longest silence during an upload</td></tr><tr><td><code>write_progress_timeout</code></td><td>30 seconds</td><td>Longest time a client may accept no data</td></tr><tr><td><code>max_body_memory</code></td><td>64 MiB</td><td>Memory for request bodies on their way to PHP workers</td></tr></tbody></table></div>
 <h2 id="validate">Check and apply<a class="anchor" href="#validate" aria-hidden="true" tabindex="-1">#</a></h2>
 <div class="cmd"><pre tabindex="0">hamster-wheel --config hamster.toml --validate</pre></div>
 <p>This checks paths, certificates and every setting, and starts nothing. It cannot check that a port is free, that PHP starts, or that other services answer. Then <a href="/docs/operations/#reload">reload or restart</a> the server.</p>
 <div class="pager"><a class="prev" href="/docs/docker/"><small>Previous</small>Docker</a><a class="next" href="/docs/static-files/"><small>Next</small>Static files</a></div>
-<p class="doc-meta">For Hamster Wheel 1.2.0 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/configuration.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
+<p class="doc-meta">For Hamster Wheel 1.2.1 · <a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/website/docs/en/configuration.md" target="_blank" rel="noopener">Suggest a change to this page</a></p>
 </main>
 <aside class="toc"><nav aria-label="On this page"><p>On this page</p><ul><li><a href="#structure">The three parts</a></li><li><a href="#hosts">Which host answers</a></li><li><a href="#locations">Which location answers</a></li><li><a href="#several-sites">Several sites on one server</a></li><li><a href="#redirects">Redirect an old address</a></li><li><a href="#deny">Keep private files private</a></li><li><a href="#headers">Add response headers</a></li><li><a href="#limits">Limits worth knowing</a></li><li><a href="#validate">Check and apply</a></li></ul></nav></aside>
 </div>
@@ -220,7 +220,7 @@
       </div>
       <div><h2>Docs</h2><ul><li><a href="/docs/quick-start/">Quick start</a></li><li><a href="/docs/windows/">Windows</a></li><li><a href="/docs/linux/">Linux</a></li><li><a href="/docs/docker/">Docker</a></li><li><a href="/docs/laravel-symfony/">Laravel and Symfony</a></li><li><a href="/docs/php-workers/">PHP workers and memory</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul></div>
       <div><h2>Releases</h2><ul>
-        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.0" target="_blank" rel="noopener">Release notes v1.2.0</a></li>
+        <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/releases/tag/v1.2.1" target="_blank" rel="noopener">Release notes v1.2.1</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
         <li><a href="https://hub.docker.com/r/cmmcmm/hamster-wheel" target="_blank" rel="noopener">Docker Hub</a></li>
         <li><a href="https://github.com/cmm-cmm/Hamster-Wheel/pkgs/container/hamster-wheel" target="_blank" rel="noopener">GitHub Container Registry</a></li>
