@@ -5973,12 +5973,65 @@ bytes):
   16 pieces at once instead of each (0.83-1.01x).
 - INFERENCE: what stands between this cell and 1.5x is the second copy of the
   megabyte that a separate PHP process needs. FrankenPHP runs PHP inside the
-  server and writes the piece straight to the socket. Four PHP processes that own
-  the client's socket reached 7,254 RPS (1.62x) in a mock-up; handing a client's
-  connection to application code would weaken the wall between the two, so it was
-  not pursued.
+  server and writes the piece straight to the socket. PHP writing to the client's
+  socket itself was tried next, and is slower (next section).
 
 Also dropped: a native extension for the adapter (its own code is about 30 of
 705 µs, so 2-4% at best), `opcache.preload` (1-5%), 1 or 2 runtime threads and
 CPU pinning (2% or less), 3 or 5 workers at C16 (no gain). `route:cache` made
 requests slower in both ways of handling them.
+
+## PHP writing a stream straight to the client: prototype (Linux, 2026-12-26, not kept)
+
+Asked for: try it for the 1 MiB stream, the one cell under 1.5x FrankenPHP.
+Same host and versions as the section above. A real worker in Hamster, not a
+mock-up: the server writes the head, waits until all it holds is on the wire and
+sends the worker a duplicate of the client's socket (`SCM_RIGHTS`) for the body of
+that one response; the worker writes whole HTTP chunks and closes its copy; the
+server writes the end and keeps the connection.
+
+1 MiB in 64 KiB pieces, C16, five alternated runs, 1.5 s each:
+
+| | RPS (median, range) | / FrankenPHP | CPU µs server / PHP |
+|---|---:|---:|---:|
+| FrankenPHP | 4,807 [4,660-4,983] | 1.00x | 505 |
+| `dev`, PHP 8.5 without FFI | 5,769 [5,658-6,081] | 1.20x | 273 / 171 |
+| `dev`, PHP 8.3 with FFI | 6,262 [5,459-6,424] | 1.30x | 270 / 136 |
+| PHP writes to the client (needs FFI) | 3,046 [2,929-3,061] | **0.63x** | 124 / 655 |
+| four PHP processes with sockets of their own, no server | 5,373 [5,258-5,575] | 1.12x | 410 |
+
+- FACT: holding the pieces back until 256 KiB or the whole megabyte are together,
+  which a stream must not do, still ends at 0.83-0.85x (three runs).
+- FACT: with one 1 MiB piece it is 0.66x against `dev`'s 1.29x, with four of 256 KiB
+  0.88x against 1.32x.
+- FACT: `/hello` (0.99x) and SSE (1.06x) were not affected.
+- INFERENCE: every write to a socket wakes its reader. A PHP process writes
+  each piece as it comes, 16 writes and wake-ups per response. With the ring,
+  pieces pile up while the server is busy and go out about 350 KiB at a time.
+  The second process costs a copy and saves more than that.
+- Correction: a first run of the four bare PHP processes, not alternated with the
+  others, had given 7,254 RPS, and that was read as 1.62x. Alternated it is 1.12x.
+
+Also found, for a decision that no longer has to be made: a worker that writes to
+its client waits for it. A client that read nothing kept the worker until
+`request_timeout`, after which the server killed it; with the ring, `dev` cuts off
+that client and keeps the worker. The application runs in the same process as the
+borrowed socket and could read or write it until the response ends. PHP needs FFI
+for it, which the official Docker image lacks, and TLS, HTTP/2, compressed
+responses and Windows cannot use it.
+
+**The server writing next to the worker** gives nothing away and was tried first,
+since a C mock-up with each worker and its server thread on one CPU reached
+8,000-8,500 RPS:
+
+| | / FrankenPHP |
+|---|---:|
+| the runtime thread moves to the worker's CPU for each write | 0.78x |
+| a server thread that waits on the worker's pipe and writes the chunks | 0.87x (0.91x with FFI) |
+| four one-worker Hamsters, each pinned to a CPU, four clients | 1.47x (1.55x with FFI) |
+| one Hamster as it is, the same four clients | 1.43x (1.52x with FFI) |
+
+- FACT: with four client processes instead of one, `dev` as it is reaches 1.43x
+  without FFI and 1.52x with it (three runs).
+- INFERENCE: at full load the server's threads never sleep; every design that hands
+  a response to one more thread pays more for waking it than it saves in copying.
