@@ -96,6 +96,7 @@ impl From<PhpPoolsError> for ServerError {
 }
 
 pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
+    let open_files = crate::open_files::raise();
     // Before anything that can start a child process: an inherited descriptor
     // is inheritable until it is taken.
     let mut inherited = crate::listen_fds::Inherited::take();
@@ -131,6 +132,9 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
         log_info!("Request identifiers: {}", settings.description());
     }
     warn_request_id(&config);
+    if let Some(limit) = open_files {
+        report_open_files(limit, config.http_limits().max_connections());
+    }
     #[cfg(unix)]
     warn_unsafe_runtime_permissions(&config);
 
@@ -768,7 +772,11 @@ where
 
     // Admission is the accept loop's own bound, read once: changing it is a
     // restart-only setting, so it cannot drift under a reload.
-    let max_connections = serving.max_connections();
+    let max_connections = crate::open_files::admissible(serving.max_connections());
+    let mut failures = crate::open_files::AcceptFailures::default();
+    // Set while the listeners rest after a failed accept. Everything else in
+    // the loop goes on, and a connection that ends is what usually helps.
+    let mut resume_at: Option<Instant> = None;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut next_listener = 0;
@@ -782,8 +790,18 @@ where
 
     loop {
         tokio::select! {
-            accept_result = accept_any(&listeners, &mut next_listener), if connections.len() < max_connections => {
-                let (index, stream, peer_addr) = accept_result?;
+            accept_result = accept_any(&listeners, &mut next_listener), if resume_at.is_none() && connections.len() < max_connections => {
+                let (index, stream, peer_addr) = match accept_result {
+                    Ok(accepted) => accepted,
+                    // Either about that one connection or something that
+                    // passes, so serving goes on.
+                    Err(error) => {
+                        resume_at = failures
+                            .rest_after("HTTP listener", &error)
+                            .map(|rest| Instant::now() + rest);
+                        continue;
+                    }
+                };
                 let accepted_at = Instant::now();
                 // A response head and a streamed body (a file, for one) are
                 // separate writes. Nagle would hold the body until the client
@@ -831,6 +849,9 @@ where
                 connections.spawn(async move {
                     serve_quic(incoming, tls, accepted_at, context, shutdown_rx).await;
                 });
+            }
+            () = tokio::time::sleep_until(resume_at.unwrap_or_else(Instant::now)), if resume_at.is_some() => {
+                resume_at = None;
             }
             join_result = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = join_result {
@@ -1369,10 +1390,10 @@ pub(crate) fn should_report_connection_error(error: &hyper::Error) -> bool {
         // undecryptable record. Both are peer-controlled.
         || error_chain_has_io_kind(error, io::ErrorKind::UnexpectedEof)
         || error_chain_has_io_kind(error, io::ErrorKind::InvalidData)
-        // Ending a connection whose peer is already gone. Over TLS, Hyper's
-        // shutdown writes close_notify, so a client that resets an idle
-        // keep-alive connection surfaces here; cleartext has no such write.
-        || (error.is_shutdown() && peer_is_gone(error))
+        // A client that reset the connection or left before its answer was
+        // written: reading, writing and, over TLS, ending the connection
+        // (close_notify) all find out this way.
+        || peer_is_gone(error)
         // HTTP/2: the peer broke the protocol (h2 detected it and sent
         // GOAWAY) or sent its own GOAWAY or reset with an error.
         || h2_error_is_the_peers(error))
@@ -1520,6 +1541,24 @@ fn shutdown_signal() -> io::Result<impl Future<Output = &'static str>> {
             _ = terminate.recv() => "sigterm",
         }
     })
+}
+
+/// Says so when the process may not open enough files for the connections it
+/// is configured to serve.
+fn report_open_files(limit: crate::open_files::Limit, max_connections: usize) {
+    let admitted = crate::open_files::admissible(max_connections);
+    if admitted < max_connections {
+        log_warn!(
+            "this process may open {} files, so it serves at most {admitted} connections at once, not server.max_connections = {max_connections}; others wait. Raise the limit with LimitNOFILE= (systemd), --ulimit nofile= (docker run) or ulimit -Hn",
+            limit.now
+        );
+    } else if limit.now > limit.started_with {
+        log_debug!(
+            "open file limit raised from {} to {}",
+            limit.started_with,
+            limit.now
+        );
+    }
 }
 
 /// Says how many workers each PHP pool runs, how much memory each may use,
@@ -3016,6 +3055,81 @@ mod http2_error_tests {
             .await
             .expect_err("a GOAWAY with PROTOCOL_ERROR fails the connection");
         assert!(!should_report_connection_error(&error), "{error:?}");
+    }
+
+    /// A client that resets its connection, before, during or after a
+    /// request, is not worth a line each time either.
+    #[tokio::test]
+    async fn a_client_that_resets_its_connection_is_not_logged() {
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::ConnectionAborted,
+        ] {
+            let reset = failing_stream(kind);
+            let service = hyper::service::service_fn(|_request| async {
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Empty::<
+                    bytes::Bytes,
+                >::new()))
+            });
+            let error = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(reset), service)
+                .await
+                .expect_err("the reset ends the connection with an error");
+            assert!(
+                !should_report_connection_error(&error),
+                "{kind:?}: {error:?}"
+            );
+        }
+    }
+
+    /// A stream with the start of a request, then `kind`.
+    fn failing_stream(
+        kind: std::io::ErrorKind,
+    ) -> impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {
+        struct Failing {
+            head: &'static [u8],
+            kind: std::io::ErrorKind,
+        }
+        impl tokio::io::AsyncRead for Failing {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buffer: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                if self.head.is_empty() {
+                    return std::task::Poll::Ready(Err(self.kind.into()));
+                }
+                buffer.put_slice(self.head);
+                self.head = &[];
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        impl tokio::io::AsyncWrite for Failing {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _bytes: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::task::Poll::Ready(Err(self.kind.into()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        Failing {
+            head: b"GET / HTTP/1.1\r\nHost: a\r\n",
+            kind,
+        }
     }
 
     #[test]

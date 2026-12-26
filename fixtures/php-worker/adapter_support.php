@@ -153,13 +153,13 @@ function hamster_request_parts(array $decoded, callable $makeFile): array
     }
     $server['SERVER_NAME'] = hamster_authority_hostname($server['HTTP_HOST']);
 
-    parse_str($decoded['query'], $query);
+    $query = hamster_parse_str($decoded['query']);
 
     $parameters = [];
     $files = [];
     $contentType = strtolower($server['CONTENT_TYPE'] ?? '');
     if (str_starts_with($contentType, 'application/x-www-form-urlencoded')) {
-        parse_str($decoded['body'], $parameters);
+        $parameters = hamster_parse_str($decoded['body']);
     } elseif (str_starts_with($contentType, 'multipart/form-data')) {
         [$parameters, $files] = hamster_parse_multipart_with(
             $decoded['body'],
@@ -210,7 +210,72 @@ function hamster_authority_hostname(string $authority): string
     return $hostname;
 }
 
-/** @return array<string, string> */
+/**
+ * parse_str() as the SAPI runs it: input past max_input_vars or
+ * max_input_nesting_level is dropped and the request goes on.
+ *
+ * PHP reports the drop as a warning, which a SAPI raises before any
+ * application code exists. Here the application's error handler is already
+ * installed, and one that turns warnings into exceptions, as frameworks do,
+ * would throw outside the request. So the warning is taken here and written
+ * to the server log, once per worker: the client chooses how often it occurs.
+ *
+ * @return array<array-key, mixed>
+ */
+function hamster_parse_str(string $encoded): array
+{
+    static $reported = false;
+    if ($encoded === '') {
+        return [];
+    }
+    $warning = null;
+    set_error_handler(static function (int $level, string $message) use (&$warning): bool {
+        $warning = $message;
+
+        return true;
+    });
+    try {
+        parse_str($encoded, $fields);
+    } finally {
+        restore_error_handler();
+    }
+    if ($warning !== null && ! $reported) {
+        $reported = true;
+        fwrite(STDERR, "php worker: a request's input was cut as PHP cuts it: {$warning}"
+            . " (reported once per worker)\n");
+    }
+
+    return $fields;
+}
+
+/**
+ * What to answer when a request could not be built, after removing its
+ * uploads. Nothing of it reached the application, so the worker is as good as
+ * before and takes the next request.
+ *
+ * @return array{0: int, 1: string} status and body
+ */
+function hamster_refuse_request(Throwable $error, string $label): array
+{
+    hamster_discard_uploads();
+    // Message factories report a field they cannot represent this way.
+    if ($error instanceof HamsterBadRequest || $error instanceof InvalidArgumentException) {
+        fwrite(STDERR, "{$label}: rejected malformed request: " . $error->getMessage() . "\n");
+
+        return [400, 'Bad Request'];
+    }
+    fwrite(STDERR, "{$label}: cannot build request: " . get_class($error) . ': ' . $error->getMessage() . "\n");
+
+    return [500, 'Internal Server Error'];
+}
+
+/**
+ * Names are taken as sent and values decoded, as PHP does it. A name sent
+ * twice keeps its first value, the one with the more specific path, and `+` in
+ * a value stays a plus sign.
+ *
+ * @return array<string, string>
+ */
 function hamster_parse_cookies(string $header): array
 {
     $cookies = [];
@@ -221,10 +286,10 @@ function hamster_parse_cookies(string $header): array
         }
         $split = strpos($pair, '=');
         if ($split === false) {
-            $cookies[urldecode($pair)] = '';
+            $cookies[$pair] ??= '';
             continue;
         }
-        $cookies[urldecode(substr($pair, 0, $split))] = urldecode(substr($pair, $split + 1));
+        $cookies[substr($pair, 0, $split)] ??= rawurldecode(substr($pair, $split + 1));
     }
 
     return $cookies;
@@ -248,8 +313,10 @@ function hamster_parse_multipart_with(string $body, string $contentType, callabl
         throw new HamsterBadRequest('multipart/form-data without a boundary');
     }
 
-    $parameters = [];
+    $fields = [];
+    $fieldNames = [];
     $files = [];
+    $fileNames = [];
     // A boundary prefix inside file content is not a delimiter unless the
     // remainder of its line is valid too. Splitting on the prefix alone would
     // silently truncate an upload containing, for example,
@@ -315,34 +382,33 @@ function hamster_parse_multipart_with(string $body, string $contentType, callabl
         }
 
         if (! array_key_exists('filename', $disposition)) {
-            hamster_assign_nested($parameters, $name, $content);
+            $fieldNames[] = $name;
+            $fields[] = $content;
             continue;
         }
-        hamster_assign_nested(
-            $files,
-            $name,
-            $makeFile($disposition['filename'], $content, $headers['content-type'] ?? null)
-        );
+        $fileNames[] = $name;
+        $files[] = $makeFile($disposition['filename'], $content, $headers['content-type'] ?? null);
     }
 
-    return [$parameters, $files];
+    return [hamster_nest_fields($fieldNames, $fields), hamster_nest_fields($fileNames, $files)];
 }
 
 /**
  * Writes one upload's content to a temporary file owned by this request.
  *
- * @throws HamsterBadRequest
+ * @throws RuntimeException when the server cannot store it
  */
 function hamster_store_upload(string $content): string
 {
-    $path = tempnam(sys_get_temp_dir(), 'hamster-upload-');
+    // Neither failure may reach the application's error handler as a warning.
+    $path = @tempnam(sys_get_temp_dir(), 'hamster-upload-');
     if ($path === false) {
-        throw new HamsterBadRequest('cannot create a temporary file for an upload');
+        throw new RuntimeException('cannot create a temporary file for an upload');
     }
     $paths = &hamster_upload_temporaries();
     $paths[] = $path;
-    if (file_put_contents($path, $content) === false) {
-        throw new HamsterBadRequest('cannot write an upload to its temporary file');
+    if (@file_put_contents($path, $content) !== strlen($content)) {
+        throw new RuntimeException('cannot write an upload to its temporary file');
     }
 
     return $path;
@@ -397,60 +463,29 @@ function hamster_content_disposition(string $header): array
 }
 
 /**
- * Stores a value under a PHP-style field name such as `a`, `a[b]` or `a[]`.
+ * Arranges values under their PHP-style field names such as `a`, `a[b]` or
+ * `a[]`; `$names[$n]` is the name of `$values[$n]`.
  *
- * `parse_str` does this for urlencoded bodies; multipart field names obey the
- * same convention and frameworks' nested input and array validation depend on
- * it.
+ * parse_str() does the arranging, on each value's position in place of the
+ * value, so multipart fields follow the rules urlencoded ones do: how a name
+ * is normalized, and the limits on how many there are and how deep they nest.
+ *
+ * @param  list<string>  $names
+ * @param  list<mixed>  $values
+ * @return array<array-key, mixed>
  */
-function hamster_assign_nested(array &$target, string $name, mixed $value): void
+function hamster_nest_fields(array $names, array $values): array
 {
-    $open = strpos($name, '[');
-    if ($open === false) {
-        // PHP normalizes dots and spaces in the top-level variable name. Keys
-        // inside brackets are deliberately left alone.
-        $target[strtr($name, ['.' => '_', ' ' => '_'])] = $value;
-
-        return;
+    $positions = '';
+    foreach ($names as $position => $name) {
+        $positions .= rawurlencode($name) . '=' . $position . '&';
     }
+    $fields = hamster_parse_str($positions);
+    array_walk_recursive($fields, static function (mixed &$leaf) use ($values): void {
+        $leaf = $values[(int) $leaf];
+    });
 
-    $keys = [strtr(substr($name, 0, $open), ['.' => '_', ' ' => '_'])];
-    $rest = substr($name, $open);
-    while ($rest !== '' && $rest[0] === '[') {
-        $close = strpos($rest, ']');
-        if ($close === false) {
-            // `parse_str` treats an unmatched opening bracket as part of the
-            // top-level name and normalizes it to an underscore.
-            $target[strtr($name, ['.' => '_', ' ' => '_', '[' => '_'])] = $value;
-
-            return;
-        }
-        $keys[] = substr($rest, 1, $close - 1);
-        $rest = substr($rest, $close + 1);
-    }
-
-    $cursor = &$target;
-    foreach ($keys as $index => $key) {
-        $last = $index === array_key_last($keys);
-        if ($key === '') {
-            if ($last) {
-                $cursor[] = $value;
-
-                return;
-            }
-            $cursor[] = [];
-            $key = array_key_last($cursor);
-        }
-        if ($last) {
-            $cursor[$key] = $value;
-
-            return;
-        }
-        if (! isset($cursor[$key]) || ! is_array($cursor[$key])) {
-            $cursor[$key] = [];
-        }
-        $cursor = &$cursor[$key];
-    }
+    return $fields;
 }
 
 /** Run code behind an output guard and return bytes it attempted to print. */

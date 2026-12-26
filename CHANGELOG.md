@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Stability and security fixes; no setting changes and none is needed.
+
+### Security
+- **PHP's input limits hold in every worker adapter**: fields past `max_input_vars` or nested deeper than `max_input_nesting_level` are dropped and the request goes on, in query strings, forms and multipart bodies alike, as under PHP-FPM. The server log names the limit once per worker.
+- **A request an adapter cannot build is answered `400` or `500`** and the worker goes on.
+- **A request method longer than 255 bytes gets `501`** from a PHP worker location.
+- **Cookies are read as PHP reads them**: names are not decoded, the first of two cookies with one name counts, and `+` in a value stays a plus sign.
+- **Release builds run with read-only access**: only the job that publishes may write to the repository and the registries.
+
+### Fixed
+- **The server uses the open files it is allowed**: it raises its own limit to the hard one on Linux, serves no more connections than fit, says at start when `max_connections` does not, and its listeners, the administrative one included, carry on when a connection cannot be accepted (doc/CONFIGURATION.md).
+- **A worker that ends during a request is back within half a second, however often it happens**: only a worker that cannot start goes through the long waits. A request that finds no worker meanwhile waits for the new one instead of getting a `503` (doc/PHP_WORKER.md).
+- **No log line for each client that resets its connection**: over cleartext HTTP/1.1 each one wrote a warning.
+
 ## [1.2.0] - 2026-12-26
 
 Faster Laravel, OPcache and JIT with one optional setting, slow requests in the log, restarts under systemd that refuse no connection, and security fixes. **Upgrade if Hamster runs as a reverse proxy**: see Security. The default stays one PHP worker, and a 1.1.1 configuration keeps working unchanged. Two answers differ, for requests or applications that break HTTP's rules: a FastCGI application that answers with a status outside 200 to 599 now gets the client a `502`, and a request to a PHP worker with a `Transfer-Encoding` other than `chunked` a `400`.

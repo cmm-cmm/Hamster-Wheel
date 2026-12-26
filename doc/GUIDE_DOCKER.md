@@ -84,6 +84,8 @@ docker stop -t 30 hamster && docker rm hamster
 
 > **Lưu ý quan trọng về địa chỉ listen:** Bên trong container, `hamster.toml` phải đặt `listen = "0.0.0.0:8080"` (và `0.0.0.0:8443` nếu dùng TLS). Nếu đặt `127.0.0.1:8080`, port mapping `-p` của Docker sẽ không thể truy cập từ bên ngoài container.
 
+> **Nhiều kết nối đồng thời:** mỗi kết nối là một file mở. Hamster tự nâng giới hạn lên mức cứng của container; nếu vẫn thấp hơn `max_connections`, log lúc khởi động có một dòng cảnh báo và các kết nối vượt mức phải chờ. Khi đó thêm `--ulimit nofile=65536:65536` vào `docker run` (Compose: `ulimits: { nofile: 65536 }`).
+
 ---
 
 ## 4. Triển khai Production với Volume & TLS/HTTP/2

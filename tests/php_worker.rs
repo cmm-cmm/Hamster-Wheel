@@ -2301,13 +2301,15 @@ async fn zero_workers_recover_without_idle_channel_deadlock() {
     })
     .await;
     assert_eq!(recovering.workers[0].generation, initial_generation + 1);
+    // The next generation is already on its way, so a request that arrives
+    // now waits for it instead of being refused.
     let new_request = tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(3),
         server.request(&close_request("/hello")),
     )
     .await
-    .expect("new request must fail fast");
-    assert!(new_request.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"));
+    .expect("a request during the replacement must be answered");
+    assert!(new_request.starts_with(b"HTTP/1.1 200 OK\r\n"));
     let pending = tokio::time::timeout(Duration::from_secs(3), pending)
         .await
         .expect("accepted request must resolve after replacement READY")
@@ -2693,6 +2695,27 @@ async fn shutdown_during_backoff() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+/// Kills slot 0's worker before it took any request, which is what moves a
+/// slot towards the cooldown, and waits until the pool has seen it. Returns
+/// false, after a short wait, when the slot has no worker right now.
+async fn kill_ready_worker(pool: &hamster_wheel::php_worker::PhpWorkerPool) -> bool {
+    let Some(pid) = pool.snapshot().workers[0].pid else {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        return false;
+    };
+    kill_process(pid).await;
+    let observed = Instant::now() + Duration::from_secs(20);
+    while pool.snapshot().workers[0].pid == Some(pid) {
+        assert!(
+            Instant::now() < observed,
+            "the exit was never observed; last snapshot: {:#?}",
+            pool.snapshot()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    true
+}
+
 #[tokio::test]
 #[ignore = "requires repository php/8.5/php.exe; drives the backoff ladder to exhaustion"]
 async fn shutdown_during_prolonged_failure_cooldown() {
@@ -2712,11 +2735,7 @@ async fn shutdown_during_prolonged_failure_cooldown() {
             "slot never reached the cooldown band; last snapshot: {:#?}",
             pool.snapshot()
         );
-        if pool.snapshot().ready_workers == 1 {
-            let _ = server.request(&close_request("/crash")).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        kill_ready_worker(pool).await;
     }
 
     let snapshot = wait_for_pool(pool, |snapshot| {
@@ -2761,24 +2780,7 @@ async fn one_bad_slot_does_not_disturb_healthy_slots() {
             pool.snapshot()
         );
         // Target slot 0 specifically, by PID taken from its own snapshot.
-        if let Some(pid) = pool.snapshot().workers[0].pid {
-            kill_process(pid).await;
-            kills += 1;
-            // A dead idle worker is only discovered when a job is assigned to
-            // it, so drive traffic until the supervisor has observed the exit.
-            // Requests that land on healthy slots simply succeed.
-            let observed = Instant::now() + Duration::from_secs(20);
-            while pool.snapshot().workers[0].pid == Some(pid) {
-                assert!(
-                    Instant::now() < observed,
-                    "slot 0 exit was never observed; last snapshot: {:#?}",
-                    pool.snapshot()
-                );
-                let _ = server.request(&close_request("/")).await;
-            }
-        } else {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        kills += usize::from(kill_ready_worker(pool).await);
     }
     assert!(
         kills >= 10,
@@ -2841,12 +2843,7 @@ async fn prolonged_failure_never_retires_a_slot_permanently() {
             "slot never reached the cooldown band; last snapshot: {:#?}",
             pool.snapshot()
         );
-        if pool.snapshot().ready_workers == 1 {
-            generations_seen += 1;
-            let _ = server.request(&close_request("/crash")).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        generations_seen += usize::from(kill_ready_worker(pool).await);
     }
 
     let snapshot = pool.snapshot();
@@ -4301,6 +4298,35 @@ async fn execution_timeouts_never_enter_the_infrastructure_backoff_ladder() {
         "ordinary traffic must be unaffected by execution timeouts"
     );
     assert_eq!(pool.snapshot().workers[0].consecutive_failures, 0);
+    server.stop().await;
+}
+
+/// A worker that ended during a request is replaced within the fourth step of
+/// the ladder, and a request that finds no worker meanwhile waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires php/8.5/php.exe"]
+async fn a_worker_that_ended_during_a_request_is_back_at_once() {
+    let server = TestServer::start_with(1, 8).await;
+    let pool = server.runtime.php_worker().unwrap();
+    for round in 0..15 {
+        let crashed = server.request(&close_request("/crash")).await;
+        assert!(crashed.starts_with(b"HTTP/1.1 502 "), "round {round}");
+        let asked = Instant::now();
+        let response = server.request(&close_request("/hello")).await;
+        assert!(
+            response.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "round {round}: {}",
+            String::from_utf8_lossy(&response[..response.len().min(60)])
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(4),
+            "round {round}: waited {:?}",
+            asked.elapsed()
+        );
+    }
+    let snapshot = pool.snapshot();
+    assert_eq!(snapshot.total_respawns, 15);
+    assert!(snapshot.workers[0].consecutive_failures <= 4);
     server.stop().await;
 }
 
