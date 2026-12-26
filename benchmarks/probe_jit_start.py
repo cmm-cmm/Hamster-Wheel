@@ -41,7 +41,7 @@ def memory(pid):
     c = subprocess.run(["pwsh", "-c", "(Get-Counter '\\Memory\\Committed Bytes').CounterSamples.CookedValue/1MB"], capture_output=True, text=True).stdout.strip()
     return [x.strip() for x in out if x.strip()], c
 def hamster(name, opcache, laravel, rounds):
-    script_ = "laravel_worker.php" if laravel else "worker.php"; fails = collections.Counter(); t = time.time()
+    script_ = "laravel_worker.php" if laravel else "worker.php"; fails = collections.Counter(); t = time.time(); again = 0
     for r in range(rounds):
         p = port(); d = tempfile.mkdtemp(); f = pathlib.Path(d, "c.toml")
         f.write_text(f'''[server]
@@ -70,15 +70,10 @@ PHPRC = "{(INI2 if opcache == "ini" else INI).replace(chr(92), "/")}"
             except OSError: time.sleep(0.05)
         if up and r == 0: time.sleep(1); print(json.dumps(dict(memory=name, opcache=opcache, ws_private_virtual_mb_and_commit=memory(s.pid))), flush=True)
         if up: subprocess.run([str(REPO / "target/release/hamster-wheel.exe"), "--config", str(f), "--control", "stop"], capture_output=True); s.wait()
-        else: log.seek(0); fails[log.read().strip().splitlines()[-1][-230:]] += 1
+        log.seek(0); again += log.read().count('is started again')
+        if not up: log.seek(0); fails[log.read().strip().splitlines()[-1][-230:]] += 1
         if time.time() - t > 200: break
-    print(json.dumps(dict(test="hamster", name=name, opcache=opcache, rounds=r + 1, failed=sum(fails.values()), why=fails, s=round(time.time() - t))), flush=True)
-hamster("simple", "jit", False, 250)
-hamster("simple", "on", False, 250)
-hamster("simple", "ini", False, 250)
-hamster("laravel", "jit", True, 60)
-hamster("laravel", "ini", True, 60)
-direct("jit", BASE + JIT, "unique", 900)
-direct("jit", BASE + JIT, "first", 900)
-direct("on", BASE + ["opcache.jit=disable"], "first", 900)
+    print(json.dumps(dict(test="hamster", name=name, opcache=opcache, rounds=r + 1, failed=sum(fails.values()), started_again=again, why=fails, s=round(time.time() - t))), flush=True)
+hamster("simple", "ini", False, 300)
+hamster("laravel", "ini", True, 120)
 subprocess.run(["pwsh", "-c", "Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }"])
