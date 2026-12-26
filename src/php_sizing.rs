@@ -474,7 +474,15 @@ pub async fn ask_php(config: &RuntimeConfig) -> BTreeMap<String, PhpSettings> {
         probes.spawn(async move {
             // The workers may not be started yet, or never, as in `--validate`.
             pool.check_jit().await;
-            (pool.label().to_owned(), probe(pool.php_command()).await)
+            let mut answer = probe(pool.php_command()).await;
+            for _ in 0..crate::php_worker::ACCESS_VIOLATION_RESTARTS {
+                if !matches!(answer, Err(ProbeError::SharedMemory)) {
+                    break;
+                }
+                tokio::time::sleep(crate::php_worker::ACCESS_VIOLATION_PAUSE).await;
+                answer = probe(pool.php_command()).await;
+            }
+            (pool.label().to_owned(), answer.ok())
         });
     }
     let mut settings = BTreeMap::new();
@@ -486,7 +494,14 @@ pub async fn ask_php(config: &RuntimeConfig) -> BTreeMap<String, PhpSettings> {
     settings
 }
 
-async fn probe(mut command: tokio::process::Command) -> Option<PhpSettings> {
+enum ProbeError {
+    /// Windows only: PHP ended on the OPcache memory it shares with this
+    /// user's other PHP processes, as a worker can (`PhpWorkerPool::start`).
+    SharedMemory,
+    NoAnswer,
+}
+
+async fn probe(mut command: tokio::process::Command) -> Result<PhpSettings, ProbeError> {
     command
         // The application's preload script is not run a second time for this.
         .args(["-d", "opcache.preload=", "-r"])
@@ -499,9 +514,12 @@ async fn probe(mut command: tokio::process::Command) -> Option<PhpSettings> {
     command.creation_flags(crate::php_worker::CREATE_NO_WINDOW);
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
         .await
-        .ok()?
-        .ok()?;
-    parse_probe(&String::from_utf8_lossy(&output.stdout))
+        .map_err(|_| ProbeError::NoAnswer)?
+        .map_err(|_| ProbeError::NoAnswer)?;
+    if cfg!(windows) && output.status.code() == Some(0xc000_0005_u32.cast_signed()) {
+        return Err(ProbeError::SharedMemory);
+    }
+    parse_probe(&String::from_utf8_lossy(&output.stdout)).ok_or(ProbeError::NoAnswer)
 }
 
 fn parse_probe(answer: &str) -> Option<PhpSettings> {

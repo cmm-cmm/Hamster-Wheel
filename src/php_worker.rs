@@ -171,9 +171,9 @@ const MAX_NOT_STARTED_REDISPATCHES: u8 = 1;
 /// How Windows reports a process that touched memory it may not, as
 /// [`ExitReport`] prints it; see [`PhpWorkerPool::start`].
 const ACCESS_VIOLATION: &str = "0xc0000005";
-const ACCESS_VIOLATION_RESTARTS: u8 = 3;
+pub(crate) const ACCESS_VIOLATION_RESTARTS: u8 = 3;
 /// Lets PHP processes that are ending give the memory back.
-const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
+pub(crate) const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct PhpWorkerConfig {
