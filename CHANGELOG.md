@@ -29,6 +29,7 @@ With the JIT on both sides, Laravel 12 now answers 1.46 to 1.75 times as many re
 - **Protocol hardening on PHP worker and FastCGI**: PHP workers now reject unsupported `Transfer-Encoding` codings (such as `gzip, chunked` or repeated `Transfer-Encoding`) with `400 Bad Request` and `Connection: close`; a FastCGI `Status:` header may only name a final status from 200 to 599, and an application that sends any other, such as `600` or `2000`, gets the client a `502`; and both FastCGI and PHP workers reject/strip `Proxy-Connection` as a hop-by-hop response header.
 
 ### Fixed
+- **A server on Windows that sometimes did not start with OPcache on**: PHP processes share OPcache's memory there, and PHP lets one use it before another has finished setting it up. A worker that hit that moment ended with `0xc0000005`, and the server with it. The first worker of a pool now starts alone and the others after it, unless `opcache = "off"`.
 - **A `Proxy-Connection` response header from an application no longer ends in `502`**: the server refuses it from a worker, as it does `Connection`, and the PHP adapters now drop it first, as they do `Connection`.
 - **`opcache.validate_timestamps=0` and `reload-workers` on Windows**: the guide said nothing extra is needed. On Windows new workers share the running ones' cache and keep the old code; the server has to be restarted there. Linux is as described.
 

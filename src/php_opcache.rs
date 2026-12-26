@@ -124,6 +124,11 @@ impl PoolOpcache {
         }
     }
 
+    /// Whether the workers may run OPcache: without a setting, only PHP knows.
+    pub(crate) fn may_run(&self) -> bool {
+        self.setting != Some(OpcacheSetting::Off)
+    }
+
     /// Decides whether `"jit"` may run the JIT, before workers are started
     /// with it: not where they share a cache on a PHP without the fix for
     /// CVE-2026-150691 (see [`fix_for`]). Only for Hamster's own setting. A JIT

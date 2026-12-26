@@ -2695,7 +2695,14 @@ impl PhpWorkerPool {
             )));
         }
 
+        // On Windows the PHP processes of one user share OPcache's memory, and
+        // PHP lets a second process use it before the first has finished
+        // setting it up (`accel_post_startup` in php-src). That process dies
+        // with 0xc0000005 or runs half-made JIT code. So the first worker
+        // starts alone there, and the others find the memory ready.
+        let first_alone = cfg!(windows) && self.shared.config.worker.opcache.may_run();
         let mut startup = JoinSet::new();
+        let mut started = Vec::with_capacity(self.shared.config.workers);
         for (index, config) in self.shared.worker_configs.iter().cloned().enumerate() {
             let shared = Arc::clone(&self.shared);
             startup.spawn(async move {
@@ -2710,12 +2717,23 @@ impl PhpWorkerPool {
                 let result = worker.start_guarded(&shared.spawn_gate, None).await;
                 (index, worker, result)
             });
+            if index == 0 && first_alone {
+                let first = startup.join_next().await.expect("one worker is starting");
+                let failed = !matches!(first, Ok((_, _, Ok(_))));
+                started.push(first);
+                if failed {
+                    break;
+                }
+            }
+        }
+        while let Some(joined) = startup.join_next().await {
+            started.push(joined);
         }
 
         let mut workers = Vec::with_capacity(self.shared.config.workers);
         workers.resize_with(self.shared.config.workers, || None);
         let mut first_error = None;
-        while let Some(joined) = startup.join_next().await {
+        for joined in started {
             match joined {
                 Ok((index, worker, Ok(report))) => workers[index] = Some((worker, report)),
                 Ok((index, _worker, Err(error))) => {
