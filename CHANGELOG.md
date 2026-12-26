@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Stability and security fixes; no setting changes and none is needed.
+## [1.2.1] - 2026-12-26
+
+Stability and security fixes. **Upgrade if Hamster runs PHP workers or takes many connections at once.** A 1.2.0 configuration keeps working unchanged, no setting is new, and none is needed.
 
 ### Added
 - **Small static files cost less CPU**: a file kept in memory is answered with its header fields kept as well, 18% fewer instructions per request (doc/BENCHMARKS.md).
@@ -198,6 +200,7 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.2.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.1...v1.1.0

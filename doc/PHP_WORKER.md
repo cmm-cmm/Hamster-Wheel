@@ -30,7 +30,7 @@ minutes later).
 A generation that ends after it took a request, because the application
 crashed, exited or ran out of memory, never climbs past the fourth step: its
 replacement starts after 0, 100, 200 and then 400 ms however often it happens
-(after 1.2.0). The ladder and the cooldown are for a slot that cannot start,
+(since 1.2.1). The ladder and the cooldown are for a slot that cannot start,
 and this one did. A request that arrives while no worker is live but such a
 replacement is on its way waits for it in the queue, as it does during a
 planned recycle, instead of getting a `503`.

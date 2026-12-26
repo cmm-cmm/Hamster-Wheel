@@ -17,13 +17,13 @@
 
 | Tag | Architecture | Base image | User |
 | --- | --- | --- | --- |
-| `1.2.0`, `latest` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
+| `1.2.1`, `latest` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.1.0` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.0.1` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `1.0.0` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 | `0.9.1` | `linux/amd64` | `debian:bookworm-slim` | `hamster-wheel` (uid and gid `10001`) |
 
-The same images are on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.2.0`
+The same images are on GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.2.1`
 
 **1.0.0 was the first stable release.** The configuration file, command line, control commands, admin endpoints, metric names and log records stay compatible throughout 1.x.
 
@@ -47,7 +47,7 @@ docker run -d --init \
   --name hamster-wheel \
   -p 8080:8080 \
   -p 127.0.0.1:9090:9090 \
-  cmmcmm/hamster-wheel:1.2.0
+  cmmcmm/hamster-wheel:1.2.1
 
 curl -i http://127.0.0.1:8080/
 curl -i http://127.0.0.1:9090/ready
@@ -58,8 +58,8 @@ Port `8080` serves the site and port `9090` the admin endpoints. The admin endpo
 Print the version, or check the built-in configuration without starting the server:
 
 ```sh
-docker run --rm cmmcmm/hamster-wheel:1.2.0 --version
-docker run --rm cmmcmm/hamster-wheel:1.2.0 --config /etc/hamster-wheel/hamster.toml --validate
+docker run --rm cmmcmm/hamster-wheel:1.2.1 --version
+docker run --rm cmmcmm/hamster-wheel:1.2.1 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 Always pass `--init` (or `init: true` in Compose) so signals are forwarded and child processes are reaped.
@@ -93,7 +93,7 @@ docker run -d --init \
   -v "$(pwd)/hamster.toml:/etc/hamster-wheel/hamster.toml:ro" \
   -v "$(pwd)/public:/srv/www/public:ro" \
   -v "$(pwd)/certs:/etc/hamster-wheel/certs:ro" \
-  cmmcmm/hamster-wheel:1.2.0
+  cmmcmm/hamster-wheel:1.2.1
 ```
 
 `hamster.toml`:
@@ -135,7 +135,7 @@ Use the same port number inside and outside the container for the TLS listener. 
 ```yaml
 services:
   hamster:
-    image: cmmcmm/hamster-wheel:1.2.0
+    image: cmmcmm/hamster-wheel:1.2.1
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -197,7 +197,7 @@ The application needs Laravel Octane 2 (`composer require laravel/octane:^2`). U
 `Dockerfile`:
 
 ```dockerfile
-FROM cmmcmm/hamster-wheel:1.2.0 AS hamster
+FROM cmmcmm/hamster-wheel:1.2.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 COPY --from=hamster /usr/bin/hamster-wheel /usr/bin/hamster-wheel
