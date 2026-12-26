@@ -373,15 +373,15 @@ Some changes, such as listener addresses and PHP worker settings, need a restart
 
 ## Performance
 
-Throughput relative to FrankenPHP 1.14.1, both servers on one 4 vCPU Linux host, medians of three runs (2026-12-21):
+Throughput relative to FrankenPHP 1.14.1, both servers on one 4 vCPU Linux host, medians (2026-12-21; the last two rows 2026-12-26):
 
 | Workload | Hamster Wheel / FrankenPHP |
 | --- | ---: |
 | Static file, 22 B, 32 connections | 1.95x |
 | PHP worker, 4 workers, 32 connections | 1.89x |
 | Server-Sent Events, 4 workers, 16 connections | 1.92x |
-| Streamed 1 MiB response, 4 workers, 16 connections | 1.33x |
-| Laravel 12 `/login`, 4 workers, 16 connections | 1.19x |
+| Streamed 1 MiB response, 4 workers, 16 connections | 1.27x |
+| Laravel 12 `/login`, OPcache and JIT on both, 4 workers, 16 connections | 1.73x |
 
 These measure the servers without Docker, and your application will differ. Methods, PHP versions and raw data: [BENCHMARKS.md](https://github.com/cmm-cmm/Hamster-Wheel/blob/main/doc/BENCHMARKS.md).
 
