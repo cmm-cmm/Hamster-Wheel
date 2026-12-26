@@ -67,6 +67,7 @@ if (! class_exists(Worker::class)) {
 }
 require __DIR__ . '/laravel_lifecycle.php';
 require __DIR__ . '/laravel_octane_client.php';
+require __DIR__ . '/laravel_cycle.php';
 
 $client = new HamsterOctaneClient($stdout, hamster_respond_before_cleanup());
 $worker = new Worker(new ApplicationFactory($appPath), $client);
@@ -98,6 +99,7 @@ try {
     hamster_resolve_octane_listeners($app);
     $lifecycle = new HamsterLaravelLifecycle($app);
     Once::flush();
+    $cycle = hamster_octane_cycle($worker, $client);
 } catch (Throwable $error) {
     hamster_fail('invalid Laravel lifecycle: ' . $error->getMessage());
 }
@@ -150,7 +152,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     $guardLevel = ob_get_level();
     ob_start();
     try {
-        $worker->handle($request, new RequestContext([
+        ($cycle ?? $worker)->handle($request, new RequestContext([
             'id' => $decoded['id'],
             'request' => $request,
         ]));

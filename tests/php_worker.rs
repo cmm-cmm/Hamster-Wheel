@@ -705,6 +705,55 @@ async fn one_worker_enforces_laravel_octane_ownership_contract() {
     );
 }
 
+/// `laravel_cycle.php` replaces Octane's own request cycle, so every scenario
+/// must leave the same record both ways. This also fails when the
+/// application's Laravel or Octane has changed a method the adapter was not
+/// compared with; `laravel_cycle_check.php` then says which.
+#[tokio::test]
+#[ignore = "requires HAMSTER_LARAVEL_TEST_PATH pointing to an Octane-enabled Laravel app"]
+async fn laravel_cycle_leaves_the_same_state_as_octanes_own() {
+    let _app_guard = LARAVEL_APP_TEST_LOCK.lock().await;
+    if std::env::var("HAMSTER_LARAVEL_RESOLVE_LISTENERS").as_deref() == Ok("0") {
+        return; // The cycle is not used without resolved listeners.
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let app = PathBuf::from(
+        std::env::var_os("HAMSTER_LARAVEL_TEST_PATH")
+            .expect("HAMSTER_LARAVEL_TEST_PATH must identify the Octane-enabled test app"),
+    );
+    let php_ini = std::env::var_os("HAMSTER_LARAVEL_TEST_PHP_INI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.join("php.ini"));
+    for (script, argument, expected) in [
+        (
+            "laravel_cycle_check.php",
+            Some(&app),
+            "served by HamsterOctaneCycle",
+        ),
+        (
+            "laravel_cycle_test.php",
+            None,
+            "scenarios are the same both ways",
+        ),
+    ] {
+        let output = tokio::process::Command::new(root.join(PHP_RELATIVE_PATH))
+            .arg(root.join("fixtures/php-worker").join(script))
+            .args(argument)
+            .env("HAMSTER_LARAVEL_TEST_PATH", &app)
+            .env("HAMSTER_PMS_PROBE", "1")
+            .env("PHPRC", &php_ini)
+            .output()
+            .await
+            .expect("php must be runnable");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && printed.contains(expected),
+            "{script} failed:\n{printed}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires HAMSTER_LARAVEL_TEST_PATH pointing to an Octane-enabled Laravel app with /up"]
 async fn laravel_worker_serves_repeated_requests_through_the_protocol() {
