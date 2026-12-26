@@ -1799,18 +1799,6 @@ fn rejects_unusable_server_log_and_request_id_values() {
             "[server.request_id]\nheader = \"Content-Length\"",
             "a header the server itself manages",
         ),
-        (
-            "[server.request_id]\nheader = \"X-Forwarded-For\"",
-            "a header the server itself manages",
-        ),
-        (
-            "[server.request_id]\nheader = \"Proxy\"",
-            "a header the server itself manages",
-        ),
-        (
-            "[server.request_id]\nheader = \"X_Request_Id\"",
-            "may only use ASCII letters, digits and '-'",
-        ),
         ("[server.request_id]\necho = true", "unknown field `echo`"),
     ] {
         let error = match config::compile_str(&with_server_section(section), Path::new(".")) {
@@ -1818,6 +1806,38 @@ fn rejects_unusable_server_log_and_request_id_values() {
             Err(error) => error.to_string(),
         };
         assert!(error.contains(expected), "{section}: {error}");
+    }
+}
+
+/// Every name 1.1.1 started with still starts (the configuration is stable in
+/// 1.x); the ones that cost something say so.
+#[test]
+fn request_id_headers_accepted_by_1_1_1_warn_instead_of_failing() {
+    for (header, expected) in [
+        ("X-Request-Id", None),
+        ("X-Correlation-Id", None),
+        ("X_Request_Id", Some("use x-request-id")),
+        ("X.Trace~Id", Some("use x-trace-id")),
+        ("X-Forwarded-For", Some("sets or removes itself")),
+        ("X_Forwarded_For", Some("sets or removes itself")),
+        ("X-Real-IP", Some("sets or removes itself")),
+        ("Forwarded", Some("sets or removes itself")),
+        ("Proxy", Some("sets or removes itself")),
+        ("Keep-Alive", Some("sets or removes itself")),
+    ] {
+        let section = format!("[server.request_id]\nheader = \"{header}\"");
+        let runtime = config::compile_str(&with_server_section(&section), Path::new("."))
+            .unwrap_or_else(|error| panic!("{header}: {error}"));
+        let warning = runtime.request_id().unwrap().warning();
+        match expected {
+            None => assert_eq!(warning, None, "{header}"),
+            Some(text) => assert!(
+                warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains(text)),
+                "{header}: {warning:?}"
+            ),
+        }
     }
 }
 

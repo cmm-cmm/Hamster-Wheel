@@ -130,6 +130,7 @@ pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     if let Some(settings) = config.request_id() {
         log_info!("Request identifiers: {}", settings.description());
     }
+    warn_request_id(&config);
     #[cfg(unix)]
     warn_unsafe_runtime_permissions(&config);
 
@@ -650,6 +651,7 @@ impl Generations {
             .current
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&published);
+        warn_request_id(&published);
         Ok(published)
     }
 }
@@ -1094,12 +1096,9 @@ impl RequestService {
         // Made before routing, so every backend sees it as a header.
         let assigned = self.request_id.as_ref().map(|settings| {
             let value = settings.assign(request.headers_mut());
-            request
-                .extensions_mut()
-                .insert(crate::request_id::Assigned {
-                    header: settings.header().clone(),
-                    value: value.clone(),
-                });
+            if let Some(assigned) = settings.assigned(&value) {
+                request.extensions_mut().insert(assigned);
+            }
             value
         });
         // After the identifier is set, so another spelling of it goes too.
@@ -3033,6 +3032,13 @@ mod http2_error_tests {
 #[cfg(any(unix, test))]
 const fn is_world_readable_mode(mode: u32) -> bool {
     mode & 0o004 != 0
+}
+
+/// Says at start and on reload what a costly `[server.request_id]` name costs.
+fn warn_request_id(config: &RuntimeConfig) {
+    if let Some(warning) = config.request_id().and_then(|settings| settings.warning()) {
+        log_warn!("Request identifiers: {warning}");
+    }
 }
 
 /// Advisory startup checks for operator mistakes on Unix: running as root, or

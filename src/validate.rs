@@ -121,6 +121,9 @@ pub fn report(config: &RuntimeConfig, php: &BTreeMap<String, PhpSettings>) -> St
             request_id.trust_incoming(),
             request_id.response_header()
         );
+        if let Some(warning) = request_id.warning() {
+            let _ = writeln!(out, "warning=request_id {warning}");
+        }
     }
 
     for pool in config.php_workers() {
@@ -306,6 +309,22 @@ mod tests {
             report.contains("request_id=x-request-id trust_incoming=true response_header=true\n"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn a_costly_request_id_header_is_a_warning() {
+        let report = |header: &str| {
+            report_without_php(&compiled(&format!(
+                "[server]\nlisten = \"127.0.0.1:8080\"\n\n[server.request_id]\nheader = \"{header}\"{HOSTS}"
+            )))
+        };
+        let warned = report("X_Request_Id");
+        assert!(warned.contains("request_id=x_request_id "), "{warned}");
+        assert!(
+            warned.contains("\nwarning=request_id header x_request_id "),
+            "{warned}"
+        );
+        assert!(!report("X-Request-Id").contains("warning="));
     }
 
     #[test]
