@@ -27,6 +27,14 @@ was never forgiven, so a rare crash climbed into the cooldown band (a
 ten-minute soak with four workers ended with none live and the next due two
 minutes later).
 
+A generation that ends after it took a request, because the application
+crashed, exited or ran out of memory, never climbs past the fourth step: its
+replacement starts after 0, 100, 200 and then 400 ms however often it happens
+(since 1.2.1). The ladder and the cooldown are for a slot that cannot start,
+and this one did. A request that arrives while no worker is live but such a
+replacement is on its way waits for it in the queue, as it does during a
+planned recycle, instead of getting a `503`.
+
 An application execution timeout is deliberately outside that ladder. It also
 kills and reaps the worker, and its request is also never retried, but it does
 not increment the slot's failure history and its replacement is immediate no
@@ -60,7 +68,8 @@ transient while a replacement is possible. Because a slot always has a pending
 replacement, `idle_rx` no longer closes through exhausted retries; admission
 still refuses immediately rather than blocking, because `execute` checks
 `live_workers` before queueing. New requests receive controlled 503 while no
-process is live, and service resumes after replacement READY.
+process is live and none is due within moments (see above), and service resumes
+after replacement READY.
 
 Optional `max_requests` and `max_worker_age` policies default OFF. Recycling is
 stop-then-spawn, happens only at a transaction boundary, and is serialized to

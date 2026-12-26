@@ -6035,3 +6035,141 @@ since a C mock-up with each worker and its server thread on one CPU reached
   without FFI and 1.52x with it (three runs).
 - INFERENCE: at full load the server's threads never sleep; every design that hands
   a response to one more thread pays more for waking it than it saves in copying.
+
+## Hamster 1.2.0 against RoadRunner and Apache, each one set up well (Linux, 2026-12-26)
+
+Asked for: 1.2.0 compared with two servers besides FrankenPHP. Unlike the entry of
+2026-12-20, which took Apache as a basic XAMPP install leaves it, every server here
+runs the same PHP with OPcache and tracing JIT, and Apache also has a tuned form.
+Script: `benchmarks/servers_linux.py`. Raw rows:
+`benchmarks/results/servers_20261226.jsonl`.
+
+- Host: 4-vCPU VM, 15 GiB, oha 1.17.0 on the same host. Five runs of 3 s per arm
+  after a warm-up, a fresh server each run, the order turned round every run.
+  Medians; brackets hold Hamster's ratio to each server, bold where Hamster loses.
+- PHP 8.5.14 NTS from the official images for every arm, one `php.ini`: OPcache,
+  `opcache.jit = tracing`, 64 MiB of JIT buffer, the trace limits of
+  `opcache = "jit"`. No server writes an access log.
+- Hamster: the v1.2.0 release archive. RoadRunner 3.5.1 with `ext-protobuf` 5.37.1
+  and `spiral/roadrunner-http` 4.2.3. Four PHP workers each (one in the W1 cells).
+- Apache 2.4.72, as in `php:8.5.14-apache`: *Debian's values* is prefork with
+  mod_php, 5 to 10 spare processes, 100 requests per connection and `.htaccess` for
+  Laravel; *tuned* starts 64 processes ahead, reads no `.htaccess` and has no
+  limit per connection; *event* hands PHP to four static PHP-FPM workers.
+- Laravel 12.78 with Octane 2.28. RoadRunner runs Octane's own RoadRunner worker;
+  Apache's copy of the application had `artisan optimize`.
+- Apache keeps no application in memory: its worker and stream cells run the same
+  routes as one short script per request. Hamster's classic cells use the same
+  PHP-FPM pool as Apache event. RoadRunner runs no classic scripts.
+
+**Every process on all four vCPUs:**
+
+| Cell | Hamster RPS (runs) | RoadRunner | Apache, Debian's values | Apache, tuned | Apache event + PHP-FPM | CPU µs H / R / tuned |
+|---|---:|---:|---:|---:|---:|---:|
+| static 22 B C1 | 22,671 (22,344-23,607) | 13,398 (1.69x) | 15,747 (1.44x) | 16,183 (1.40x) | 9,609 (2.36x) | 23 / 85 / 45 |
+| static 22 B C32 | 130,001 (118,250-158,304) | 90,956 (1.43x) | 57,055 (2.28x) | 92,962 (1.40x) | 37,371 (3.48x) | 13 / 27 / 28 |
+| worker hello W1 C1 | 13,734 (13,634-13,762) | 6,781 (2.03x) | 12,216 (1.12x) | 12,955 (1.06x) | 3,231 (4.25x) | 53 / 180 / 56 |
+| worker json W1 C1 | 13,593 (12,847-13,664) | 6,823 (1.99x) | 12,719 (1.07x) | 13,106 (1.04x) | 4,731 (2.87x) | 54 / 179 / 56 |
+| worker echo 12 B W1 C1 | 11,509 (11,399-11,615) | 6,349 (1.81x) | 11,775 (**0.98x**) | 12,215 (**0.94x**) | 4,503 (2.56x) | 83 / 189 / 60 |
+| worker hello W4 C4 | 37,303 (37,144-37,444) | 19,491 (1.91x) | 73,896 (**0.50x**) | 99,576 (**0.37x**) | 13,418 (2.78x) | 49 / 119 / 30 |
+| worker hello W4 C32 | 55,318 (54,373-56,783) | 28,524 (1.94x) | 45,861 (1.21x) | 65,407 (**0.85x**) | 18,052 (3.06x) | 43 / 91 / 44 |
+| stream sse 20 events W4 C16 | 26,077 (25,642-26,234) | 6,058 (4.30x) | 18,729 (1.39x) | 21,983 (1.19x) | 9,753 (2.67x) | 95 / 390 / 106 |
+| stream sse 20 events W4 C64 | 26,128 (26,105-26,719) | 6,183 (4.23x) | 19,311 (1.35x) | 18,144 (1.44x) | 8,984 (2.91x) | 95 / 349 / 121 |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 6,676 (6,395-6,931) | 1,280 (5.22x) | 5,957 (1.12x) | 6,282 (1.06x) | 2,595 (2.57x) | 380 / 1,999 / 362 |
+| classic hello 4 C1 | 10,969 (10,707-11,242) | — | 15,086 (**0.73x**) | 15,306 (**0.72x**) | 5,692 (1.93x) | 76 / — / 45 |
+| classic json 4 C16 | 38,251 (37,094-38,987) | — | 54,184 (**0.71x**) | 89,431 (**0.43x**) | 22,951 (1.67x) | 66 / — / 31 |
+| compress html 32 KiB C1 | 21,227 (20,815-21,508) | 2,550 (8.32x) | 683 (31.1x) | 692 (30.7x) | 597 (35.6x) | 25 / 456 / 1,351 |
+| compress html 32 KiB C32 | 121,943 (118,799-123,756) | 13,233 (9.22x) | 2,882 (42.3x) | 2,831 (43.1x) | 2,699 (45.2x) | 16 / 265 / 1,341 |
+| laravel /login W4 C1 | 1,441 (1,355-1,533) | 790 (1.82x) | 326 (4.42x) | 332 (4.34x) | 325 (4.43x) | 713 / 1,434 / 2,926 |
+| laravel /login W4 C16 | 4,765 (4,754-4,803) | 2,837 (1.68x) | 1,276 (3.73x) | 1,299 (3.67x) | 1,217 (3.92x) | 735 / 1,265 / 2,956 |
+| laravel welcome W4 C1 | 983 (889-1,022) | 513 (1.92x) | 286 (3.44x) | 298 (3.30x) | 274 (3.59x) | 989 / 2,149 / 3,270 |
+| laravel welcome W4 C16 | 3,546 (3,384-3,672) | 1,984 (1.79x) | 1,138 (3.12x) | 1,140 (3.11x) | 1,074 (3.30x) | 985 / 1,714 / 3,329 |
+
+**Servers on vCPUs 0-1, oha on 2-3 (`--pin`):**
+
+| Cell | Hamster RPS (runs) | RoadRunner | Apache, Debian's values | Apache, tuned | Apache event + PHP-FPM | CPU µs H / R / tuned |
+|---|---:|---:|---:|---:|---:|---:|
+| static 22 B C1 | 22,835 (22,512-23,473) | 14,723 (1.55x) | 16,212 (1.41x) | 16,292 (1.40x) | 13,041 (1.75x) | 22 / 69 / 44 |
+| static 22 B C32 | 158,924 (150,774-160,435) | 57,676 (2.76x) | 43,844 (3.62x) | 42,362 (3.75x) | 35,214 (4.51x) | 12 / 31 / 45 |
+| worker hello W1 C1 | 13,522 (13,186-13,559) | 7,038 (1.92x) | 12,633 (1.07x) | 12,822 (1.05x) | 5,792 (2.33x) | 54 / 161 / 57 |
+| worker json W1 C1 | 13,543 (13,124-13,592) | 7,036 (1.92x) | 12,654 (1.07x) | 12,835 (1.06x) | 5,919 (2.29x) | 54 / 161 / 57 |
+| worker echo 12 B W1 C1 | 11,178 (11,044-11,518) | 6,031 (1.85x) | 11,603 (**0.96x**) | 11,955 (**0.94x**) | 5,707 (1.96x) | 76 / 185 / 62 |
+| worker hello W4 C4 | 35,729 (33,116-36,028) | 17,813 (2.01x) | 28,720 (1.24x) | 29,122 (1.23x) | 10,476 (3.41x) | 50 / 100 / 67 |
+| worker hello W4 C32 | 42,820 (38,733-44,996) | 20,032 (2.14x) | 26,845 (1.60x) | 27,241 (1.57x) | 12,232 (3.50x) | 45 / 89 / 69 |
+| stream sse 20 events W4 C16 | 19,321 (18,670-19,820) | 4,153 (4.65x) | 13,031 (1.48x) | 13,250 (1.46x) | 4,603 (4.20x) | 101 / 423 / 146 |
+| stream sse 20 events W4 C64 | 19,286 (18,598-19,669) | 4,230 (4.56x) | 13,578 (1.42x) | 11,926 (1.62x) | 4,598 (4.19x) | 103 / 424 / 152 |
+| stream 1 MiB in 64 KiB pieces W4 C16 | 4,882 (4,746-5,007) | 859 (5.68x) | 3,985 (1.23x) | 3,773 (1.29x) | 1,708 (2.86x) | 405 / 1,997 / 514 |
+| classic hello 4 C1 | 10,041 (9,893-10,092) | — | 13,364 (**0.75x**) | 14,228 (**0.71x**) | 6,653 (1.51x) | 82 / — / 48 |
+| classic json 4 C16 | 28,183 (27,372-30,901) | — | 38,208 (**0.74x**) | 36,276 (**0.78x**) | 16,129 (1.75x) | 68 / — / 53 |
+| compress html 32 KiB C1 | 20,097 (18,961-20,359) | 2,477 (8.11x) | 665 (30.2x) | 675 (29.8x) | 602 (33.4x) | 27 / 412 / 1,373 |
+| compress html 32 KiB C32 | 112,047 (98,567-118,724) | 7,347 (15.3x) | 1,445 (77.5x) | 1,423 (78.7x) | 1,381 (81.1x) | 18 / 269 / 1,338 |
+| laravel /login W4 C1 | 1,207 (1,191-1,303) | 717 (1.68x) | 308 (3.92x) | 331 (3.65x) | 293 (4.12x) | 793 / 1,515 / 2,941 |
+| laravel /login W4 C16 | 2,486 (2,448-2,719) | 1,479 (1.68x) | 611 (4.07x) | 607 (4.10x) | 622 (4.00x) | 801 / 1,349 / 3,188 |
+| laravel welcome W4 C1 | 939 (921-974) | 565 (1.66x) | 289 (3.25x) | 301 (3.12x) | 273 (3.44x) | 1,024 / 1,915 / 3,237 |
+| laravel welcome W4 C16 | 2,040 (2,001-2,057) | 1,170 (1.74x) | 539 (3.78x) | 556 (3.67x) | 558 (3.66x) | 978 / 1,654 / 3,499 |
+
+No arm answered an unexpected status. Apache event closed connections early at
+high concurrency (9,486 in the five shared SSE C64 runs, 753 pinned, a few
+elsewhere); every other arm had no error.
+
+**RoadRunner.** Hamster is ahead in every cell.
+- FACT: Laravel 1.66-1.92x, worker cells 1.81-2.14x, streams 4.2-5.7x.
+- FACT: one cell is under 1.5x: static 22 B C32 with shared CPUs, 1.43x (1.32x on
+  2026-12-22). Hamster spends 13 µs of CPU a request there and RoadRunner 27; with
+  the client on its own CPUs the cell is 2.76x.
+
+**Apache.** Hamster is ahead of event + PHP-FPM everywhere (1.5x or more), and of
+every form of Apache on Laravel (3.1-4.4x) and static files (1.40x or more). It
+loses to mod_php where the whole PHP program is a few lines:
+- classic hello C1 0.71-0.75x and classic json C16 0.43-0.78x, in both CPU modes;
+- worker hello W4 C4 with shared CPUs: 0.50x, and 0.37x against the tuned form;
+- worker hello W4 C32 with shared CPUs against the tuned form only: 0.85x;
+- worker echo W1 C1: 0.94-0.98x. The hello, json and 1 MiB cells next to it are
+  1.04-1.29x, SSE 1.19-1.62x.
+- FACT: with the servers on two vCPUs of their own, hello W4 C4 is 1.23x and W4
+  C32 1.57x for Hamster.
+
+**Why.** mod_php runs PHP inside the process that owns the connection. Hamster
+passes each request to a PHP process and takes the answer back.
+
+| hello, W4, shared CPUs, four runs | Hamster | Apache tuned | Apache tuned, script loads Laravel's `vendor/autoload.php` |
+|---|---:|---:|---:|
+| C1, RPS | 12,734 | 12,366 | 5,740 |
+| C4, RPS | 35,986 | 96,540 | 30,799 |
+| C16, RPS | 54,963 | 81,600 | 25,034 |
+| context switches per request, C1 / C4 / C16 | 8.0 / 4.4 / 2.8 | 4.0 / 2.0 / 2.0 | 4.0 / 2.0 / 2.0 |
+
+- FACT: the host switches between processes about twice as often per request with
+  Hamster at C1 and C4.
+- FACT: loading Composer's autoloader on each request, before any application code,
+  is enough to put Apache behind. A Hamster worker loads it once, when it starts;
+  its column is the plain hello worker.
+- INFERENCE: the lost cells measure the hand-over itself. That is about 20 µs of
+  CPU at C4, against the 3 ms or more that Apache spends on a Laravel page. An
+  application that boots anything per request is on Hamster's side of the line.
+- The compressed page (30-80x Apache, 8-15x RoadRunner) is a kept result against
+  compressing again for each request: Hamster stores the compressed form, the
+  others do not in this setup. Hamster and RoadRunner send zstd, Apache gzip.
+
+## A small static file answered from kept header fields (Linux, 2026-12-26)
+
+A location that keeps small files in memory now keeps the header fields of a
+plain `GET` with them, made by the code that answers every other request. A hit
+used to build the entity tag, two dates and the media type each time.
+
+Same host as above, 22-byte file, release build, three arms alternated, six runs
+of 3 s (C32) and 2 s (C1), client and server sharing the four vCPUs.
+
+| | 1.2.0 | dev before | kept fields |
+|---|---:|---:|---:|
+| user instructions per request (callgrind, 20,000 requests) | not measured | 23,250 | 18,940 |
+| CPU per request, C32 | 12.7 µs | 12.8 µs | 12.1 µs |
+| RPS, C32 | 154,261 | 151,479 | 154,908 |
+| RPS, C1 | 22,894 | 22,367 | 23,022 |
+
+- FACT: 18% fewer instructions in user space and about 5% less CPU per request;
+  the rest is in the kernel. RPS stays within the runs' spread.
+- FACT: against RoadRunner 3.5.1 in `benchmarks/servers_linux.py` (seven runs), the
+  C32 cell stays at 1.43x with shared CPUs: 139,414 to 97,335.
+- INFERENCE: the client is what bounds that cell. Hamster spends 12 µs a request to
+  RoadRunner's 26, and the client's own CPU is the same for both.

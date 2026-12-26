@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-26
+
+Stability and security fixes. **Upgrade if Hamster runs PHP workers or takes many connections at once.** A 1.2.0 configuration keeps working unchanged, no setting is new, and none is needed.
+
+### Added
+- **Small static files cost less CPU**: a file kept in memory is answered with its header fields kept as well, 18% fewer instructions per request (doc/BENCHMARKS.md).
+
+### Security
+- **PHP's input limits hold in every worker adapter**: fields past `max_input_vars` or nested deeper than `max_input_nesting_level` are dropped and the request goes on, in query strings, forms and multipart bodies alike, as under PHP-FPM. The server log names the limit once per worker.
+- **A request an adapter cannot build is answered `400` or `500`** and the worker goes on.
+- **A request method longer than 255 bytes gets `501`** from a PHP worker location.
+- **Cookies are read as PHP reads them**: names are not decoded, the first of two cookies with one name counts, and `+` in a value stays a plus sign.
+- **Release builds run with read-only access**: only the job that publishes may write to the repository and the registries.
+
+### Fixed
+- **The server uses the open files it is allowed**: it raises its own limit to the hard one on Linux, serves no more connections than fit, says at start when `max_connections` does not, and its listeners, the administrative one included, carry on when a connection cannot be accepted (doc/CONFIGURATION.md).
+- **A worker that ends during a request is back within half a second, however often it happens**: only a worker that cannot start goes through the long waits. A request that finds no worker meanwhile waits for the new one instead of getting a `503` (doc/PHP_WORKER.md).
+- **The OPcache report on Windows asks PHP again** when PHP ended on the OPcache memory that processes share there, as a worker does since 1.2.0; the report was left out (doc/PHP_SIZING.md).
+- **No log line for each client that resets its connection**: over cleartext HTTP/1.1 each one wrote a warning.
+
 ## [1.2.0] - 2026-12-26
 
 Faster Laravel, OPcache and JIT with one optional setting, slow requests in the log, restarts under systemd that refuse no connection, and security fixes. **Upgrade if Hamster runs as a reverse proxy**: see Security. The default stays one PHP worker, and a 1.1.1 configuration keeps working unchanged. Two answers differ, for requests or applications that break HTTP's rules: a FastCGI application that answers with a status outside 200 to 599 now gets the client a `502`, and a request to a PHP worker with a `Transfer-Encoding` other than `chunked` a `400`.
@@ -180,6 +200,7 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.2.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.0.1...v1.1.0

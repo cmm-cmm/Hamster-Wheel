@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-Hamster Wheel is one Rust package (`hamster-wheel`, edition 2024, currently 1.2.0). Architecture and
+Hamster Wheel is one Rust package (`hamster-wheel`, edition 2024, currently 1.2.1). Architecture and
 milestones live in `doc/HAMSTER_WHEEL_SERVER_PLAN.md`; each shipped milestone also has a behavior
 document in `doc/` (`ROUTING.md`, `CONFIGURATION.md`, `PHP_WORKER.md`, `BENCHMARKS.md`,
 `WINDOWS_STATIC_PROFILING.md`, `ACCESS_LOG_0_8.md`, `OBSERVABILITY_0_8.md`, `CONFIG_RELOAD_0_8.md`,
@@ -74,6 +74,9 @@ PHP 8.4 or newer). The FastCGI tests look for `php/8.5/php-cgi`, a symlink to th
   compress cells; `composer install` in `benchmarks/roadrunner` first, and `--roadrunner-protobuf` names a
   built `protobuf.so` for its workers), on the same host, interleaved;
   results are in `doc/FRANKENPHP_LINUX_COMPARISON.md` and `doc/BENCHMARKS.md`.
+- `benchmarks/servers_linux.py CONFIG.json [--pin]` compares an unpacked release with RoadRunner and three
+  forms of Apache (prefork as Debian ships it, prefork tuned, event with PHP-FPM), Laravel included, all on
+  one PHP build with OPcache and JIT; its docstring lists what CONFIG.json names.
 - `benchmarks/linux_io.py [--php PATH] [large|cold|payload|tls]` covers what the 22-byte cells miss:
   files past the 64 KiB inline read, files evicted from the page cache (alone and beside cached
   traffic) 1 MiB PHP worker bodies in each direction, the same 1 MiB file named by `X-Sendfile`,

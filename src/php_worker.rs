@@ -47,6 +47,9 @@ use crate::{
 /// Default `php.max_request_body`: the largest HTTP request body handed to a
 /// worker. A larger one is answered `413` before the worker sees it.
 pub const MAX_REQUEST_BODY: usize = 1024 * 1024;
+/// Longest request method handed to PHP. The longest registered one has 17
+/// letters.
+const MAX_METHOD: usize = 255;
 /// Largest configurable `php.max_request_body`. The whole request travels in
 /// one 8 MiB protocol frame, and its head can take up to the 1 MiB of
 /// `server.http1_max_buffer_size`; 6 MiB leaves that room with margin.
@@ -124,6 +127,16 @@ const STABILITY_RESET_PERIOD: Duration = Duration::from_secs(15);
 /// Failure count after which replacement leaves the fast backoff ladder and
 /// enters the bounded cooldown band. Slots are never permanently retired.
 const MAX_CONSECUTIVE_FAILURES: usize = 10;
+/// Highest failure count a failure during a request leaves its slot with: the
+/// fourth step of the ladder, 400 ms.
+///
+/// The ladder and the cooldown protect the host from a slot that cannot
+/// start. A generation that reached READY and took a request started fine, so
+/// what ended it is the application or that one request, and holding the slot
+/// back longer would let a few such requests turn into minutes without a
+/// worker. Replacements stay bounded: each one costs a request, a bootstrap
+/// and this wait.
+const REQUEST_FAILURE_STEP: usize = 4;
 /// First cooldown delay once the backoff ladder is exhausted.
 const COOLDOWN_BASE: Duration = Duration::from_secs(30);
 /// Ceiling for the cooldown band. A slot that can never start is retried at
@@ -158,9 +171,9 @@ const MAX_NOT_STARTED_REDISPATCHES: u8 = 1;
 /// How Windows reports a process that touched memory it may not, as
 /// [`ExitReport`] prints it; see [`PhpWorkerPool::start`].
 const ACCESS_VIOLATION: &str = "0xc0000005";
-const ACCESS_VIOLATION_RESTARTS: u8 = 3;
+pub(crate) const ACCESS_VIOLATION_RESTARTS: u8 = 3;
 /// Lets PHP processes that are ending give the memory back.
-const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
+pub(crate) const ACCESS_VIOLATION_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct PhpWorkerConfig {
@@ -2069,10 +2082,13 @@ pub(crate) fn worker_command(config: &PhpWorkerConfig) -> Command {
     {
         let parent = std::process::id();
         // SAFETY: the closure runs in the forked child before exec and
-        // calls only `prctl` and `getppid`, which are async-signal-safe,
-        // and builds its error without allocating.
+        // calls only `setrlimit`, `prctl` and `getppid`, which are
+        // async-signal-safe, and builds its error without allocating.
         unsafe {
-            command.pre_exec(move || parent_death::arm(parent));
+            command.pre_exec(move || {
+                crate::open_files::restore_in_child()?;
+                parent_death::arm(parent)
+            });
         }
     }
     command
@@ -2210,6 +2226,9 @@ struct PoolShared {
     total_respawns: AtomicU64,
     total_execution_timeouts: AtomicU64,
     recycle_owner: AtomicUsize,
+    /// Slots whose generation ended after taking a request and whose replacement is
+    /// about to start: requests wait for it as they do for a recycle.
+    prompt: Vec<AtomicBool>,
     /// Milliseconds since `started` at which this pool last dropped to zero
     /// live workers, or 0 when it has at least one.
     ///
@@ -2415,7 +2434,14 @@ struct IdleStash {
 }
 
 enum GenerationOutcome {
+    /// The generation ended without a request in hand: it exited while idle,
+    /// or was already gone when a request came. Only one that never answered
+    /// a request counts as a slot that cannot run.
     Failed(String),
+    /// The generation ended while it handled a request: the application
+    /// crashed or exited, or broke the protocol. It did start, so its
+    /// replacement waits [`REQUEST_FAILURE_STEP`] at most.
+    RequestFailed(String),
     /// The generation was killed because the application exceeded its
     /// execution timeout. Replacement is immediate and the slot's
     /// infrastructure failure history is untouched: a slot whose replacement
@@ -2510,6 +2536,7 @@ impl PhpWorkerPool {
                 total_respawns: AtomicU64::new(0),
                 total_execution_timeouts: AtomicU64::new(0),
                 recycle_owner: AtomicUsize::new(0),
+                prompt: prompt_flags(workers),
                 outage_since_ms: AtomicU64::new(0),
                 queue_refusals: AtomicU64::new(0),
                 queue_notice_ms: AtomicU64::new(0),
@@ -2561,6 +2588,7 @@ impl PhpWorkerPool {
                 total_respawns: AtomicU64::new(0),
                 total_execution_timeouts: AtomicU64::new(0),
                 recycle_owner: AtomicUsize::new(0),
+                prompt: prompt_flags(workers),
                 outage_since_ms: AtomicU64::new(0),
                 queue_refusals: AtomicU64::new(0),
                 queue_notice_ms: AtomicU64::new(0),
@@ -3133,11 +3161,17 @@ impl PhpWorkerPool {
         if !self.shared.accepting.load(Ordering::Acquire) {
             return Err(PoolExecuteError::Unavailable);
         }
-        // A planned replacement of the only live worker is not an outage: it
-        // boots at once, so the request waits for it in the queue. If that
-        // boot fails the permit is released and requests are refused again.
+        // A planned replacement of the only live worker is not an outage, and
+        // neither is replacing one that ended in a request: the next one boots
+        // at once or within REQUEST_FAILURE_STEP, so the request waits for it
+        // in the queue. If that boot fails requests are refused again.
         if self.shared.live_workers.load(Ordering::Acquire) == 0
             && self.shared.recycle_owner.load(Ordering::Acquire) == 0
+            && !self
+                .shared
+                .prompt
+                .iter()
+                .any(|prompt| prompt.load(Ordering::Acquire))
         {
             return Err(PoolExecuteError::Unavailable);
         }
@@ -3178,6 +3212,10 @@ impl PhpWorkerPool {
             Err(_) => Err(PoolExecuteError::Unavailable),
         }
     }
+}
+
+fn prompt_flags(workers: usize) -> Vec<AtomicBool> {
+    (0..workers).map(|_| AtomicBool::new(false)).collect()
 }
 
 fn initial_worker_snapshot(slot: usize) -> WorkerSnapshot {
@@ -3346,6 +3384,7 @@ impl PoolShared {
             snapshot.failure_free_since.get_or_insert(spawned_at);
         });
         let previous_live = self.live_workers.fetch_add(1, Ordering::AcqRel);
+        self.prompt[slot].store(false, Ordering::Release);
         self.ready_workers.fetch_add(1, Ordering::AcqRel);
         self.note_worker_live(previous_live);
     }
@@ -3549,6 +3588,22 @@ impl PoolShared {
         failures
     }
 
+    /// Counts a failure that ended a generation which had taken a request. It
+    /// never moves the slot past [`REQUEST_FAILURE_STEP`], and brings one that was
+    /// further along back to it: this generation did start.
+    fn increment_request_failure(&self, slot: usize) -> usize {
+        let mut failures = 0;
+        self.update_slot(slot, |snapshot| {
+            snapshot.consecutive_failures = snapshot
+                .consecutive_failures
+                .saturating_add(1)
+                .min(REQUEST_FAILURE_STEP);
+            snapshot.failure_free_since = None;
+            failures = snapshot.consecutive_failures;
+        });
+        failures
+    }
+
     fn stop_slot(self: &Arc<Self>, slot: usize, generation: u64) {
         let mut previous_live = 0;
         self.update_slot(slot, |snapshot| {
@@ -3690,7 +3745,9 @@ async fn run_worker_generation(
                 // stash could otherwise wait unnoticed indefinitely.
                 error = worker.exited_while_idle() => {
                     requeue_unsent(&mut worker_rx, &shared);
-                    return cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                    let mut exit = cleanup_failed(slot, generation, idle_tx, &shared, &error);
+                    exit.outcome = GenerationOutcome::Failed(error.to_string());
+                    return exit;
                 }
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
@@ -4291,16 +4348,21 @@ fn cleanup_failed(
 
 /// Maps a failed transaction onto the recovery policy its slot receives.
 ///
-/// An execution timeout is the application's fault; every other failure is
-/// evidence about the slot itself. Only the latter may move a slot along the
-/// backoff ladder, because that ladder exists to stop a slot that cannot start
-/// from spawning in a tight loop.
+/// An execution timeout is the application's fault, and so is, as far as
+/// anyone can tell, a worker that ends in the middle of a request. A worker
+/// that was gone before it was given anything is evidence about the slot
+/// itself, and only that may move a slot along the whole backoff ladder,
+/// because that ladder exists to stop a slot that cannot start from spawning
+/// in a tight loop.
 fn classify_generation_exit(error: &PhpWorkerError) -> GenerationOutcome {
     match error {
         PhpWorkerError::ExecutionTimeout(message) => {
             GenerationOutcome::ExecutionTimeout(message.clone())
         }
-        other => GenerationOutcome::Failed(other.to_string()),
+        PhpWorkerError::NotStarted(_) | PhpWorkerError::Unavailable(_) => {
+            GenerationOutcome::Failed(error.to_string())
+        }
+        other => GenerationOutcome::RequestFailed(other.to_string()),
     }
 }
 
@@ -4573,15 +4635,30 @@ fn handle_serving_exit(
     worker_shutdown_rx: &watch::Receiver<bool>,
     shared: &Arc<PoolShared>,
 ) {
-    let (prior_reason, was_recycling) = {
+    let (prior_reason, was_recycling, served) = {
         let snapshot = shared.slots[exit.slot]
             .read()
             .unwrap_or_else(|error| error.into_inner());
         (
             snapshot.spawn_reason,
             snapshot.state == WorkerLifecycleState::Recycling,
+            snapshot.generation == exit.generation && snapshot.request_count > 0,
         )
     };
+    // A generation that answered a request and died while idle (what it does
+    // after an answer included) has shown as much as one that died in a
+    // request: the slot can start.
+    let worked = match &exit.outcome {
+        GenerationOutcome::RequestFailed(_) => true,
+        GenerationOutcome::Failed(_) => served,
+        _ => false,
+    };
+    // Before record_exit takes the worker off the live count, so that no
+    // request finds neither a live worker nor one on its way.
+    shared.prompt[exit.slot].store(
+        worked || matches!(exit.outcome, GenerationOutcome::ExecutionTimeout(_)),
+        Ordering::Release,
+    );
     match &exit.outcome {
         GenerationOutcome::ExecutionTimeout(reason) => {
             shared.record_exit(&exit, reason.clone());
@@ -4609,12 +4686,18 @@ fn handle_serving_exit(
                 shared,
             );
         }
-        GenerationOutcome::Failed(reason) | GenerationOutcome::BootstrapFailed(reason) => {
+        GenerationOutcome::Failed(reason)
+        | GenerationOutcome::BootstrapFailed(reason)
+        | GenerationOutcome::RequestFailed(reason) => {
             shared.record_exit(&exit, reason.clone());
             if was_recycling || prior_reason.is_planned() {
                 shared.release_recycle(exit.slot);
             }
-            let failures = shared.increment_failure(exit.slot);
+            let failures = if worked {
+                shared.increment_request_failure(exit.slot)
+            } else {
+                shared.increment_failure(exit.slot)
+            };
             let delay = replacement_delay(failures);
             log_info!(
                 "PHP worker pool {} slot {} scheduling generation {} after {} ms (failure {failures}{})",
@@ -4691,6 +4774,7 @@ fn handle_shutdown_exit(
     let reason = match &exit.outcome {
         GenerationOutcome::Failed(reason)
         | GenerationOutcome::BootstrapFailed(reason)
+        | GenerationOutcome::RequestFailed(reason)
         | GenerationOutcome::ExecutionTimeout(reason) => reason.clone(),
         GenerationOutcome::Recycle(reason) => format!("planned recycle: {reason:?}"),
         GenerationOutcome::Stopped(Ok(())) => "generation stopped during shutdown".to_owned(),
@@ -5064,6 +5148,7 @@ enum HttpRequestError {
     UnsupportedTransferEncoding,
     TooLarge,
     TooManyHeaders,
+    MethodTooLong,
     Timeout,
     Body,
     BudgetExhausted,
@@ -5079,6 +5164,7 @@ fn body_admission_response(error: HttpRequestError) -> HandlerResponse {
     let body_unread = matches!(
         error,
         HttpRequestError::UnsupportedTransferEncoding
+            | HttpRequestError::MethodTooLong
             | HttpRequestError::TooLarge
             | HttpRequestError::Timeout
             | HttpRequestError::Body
@@ -5109,6 +5195,9 @@ fn body_refusal(error: HttpRequestError) -> HandlerResponse {
             StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             "Too Many Headers",
         ),
+        HttpRequestError::MethodTooLong => {
+            simple_response(StatusCode::NOT_IMPLEMENTED, "Not Implemented")
+        }
         HttpRequestError::Timeout => {
             simple_response(StatusCode::REQUEST_TIMEOUT, "Request Body Timeout")
         }
@@ -5157,6 +5246,11 @@ async fn http_request(
     };
     if parts.headers.len() > MAX_HEADERS {
         return Err(HttpRequestError::TooManyHeaders);
+    }
+    // Everything the protocol cannot carry is refused here, before a worker
+    // is involved.
+    if parts.method.as_str().len() > MAX_METHOD {
+        return Err(HttpRequestError::MethodTooLong);
     }
     if unsupported_transfer_coding(&parts.headers) {
         return Err(HttpRequestError::UnsupportedTransferEncoding);
@@ -6105,6 +6199,25 @@ mod tests {
         // rather than overflowing or wrapping back to a tight loop.
         assert_eq!(replacement_delay(usize::MAX), COOLDOWN_MAX);
         assert_eq!(replacement_delay(10_000), COOLDOWN_MAX);
+    }
+
+    #[test]
+    fn a_failure_during_a_request_never_reaches_the_cooldown() {
+        let pool = PhpWorkerPool::with_worker_configs(vec![worker_config("worker.php")], 8);
+        let shared = &pool.shared;
+        let delays: Vec<_> = (0..20)
+            .map(|_| replacement_delay(shared.increment_request_failure(0)).as_millis())
+            .collect();
+        assert_eq!(delays[..5], [0, 100, 200, 400, 400]);
+        assert!(delays[5..].iter().all(|&delay| delay == 400));
+
+        // A slot that was in the cooldown and then started and took a request
+        // is out of it, while one that keeps failing to start climbs on.
+        for _ in 0..20 {
+            shared.increment_failure(0);
+        }
+        assert_eq!(shared.increment_request_failure(0), REQUEST_FAILURE_STEP);
+        assert_eq!(shared.increment_failure(0), REQUEST_FAILURE_STEP + 1);
     }
 
     #[test]

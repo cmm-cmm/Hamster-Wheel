@@ -19,12 +19,11 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Read only by default: the building jobs run code from every dependency, so
+# only the job that publishes, which compiles nothing outside the image build,
+# may write. The two packaging jobs add what an attestation needs.
 permissions:
-  actions: read
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -54,6 +53,10 @@ jobs:
     name: Package Windows (x86_64)
     needs: plan
     if: needs.plan.outputs.build == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -93,6 +96,10 @@ jobs:
     name: Package Linux tarball & .deb (Debian 12 / x86_64)
     needs: plan
     if: needs.plan.outputs.build == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -190,6 +197,10 @@ jobs:
     name: Tag and publish (GitHub Release, GHCR, Docker Hub)
     if: needs.plan.outputs.publish == 'true'
     needs: [plan, windows-zip, linux-packages, docker-image]
+    permissions:
+      actions: read
+      contents: write
+      packages: write
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.plan.outputs.tag }}

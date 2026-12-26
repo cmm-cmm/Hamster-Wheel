@@ -6,7 +6,7 @@ Security updates are provided for the latest release line:
 
 | Version | Supported |
 | --- | --- |
-| `1.2.x` | Yes |
+| `1.2.x` | Yes, in the latest release of the line, now `1.2.1` |
 | `< 1.2.0` | No, upgrade to the latest `1.2.x` |
 
 An existing 1.0 or 1.1 configuration keeps working on 1.2; see

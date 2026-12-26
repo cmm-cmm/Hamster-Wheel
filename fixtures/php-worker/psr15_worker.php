@@ -111,10 +111,10 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
             $application['stream_factory'],
             $application['uploaded_file_factory']
         );
-    } catch (HamsterBadRequest $error) {
-        hamster_discard_uploads();
-        fwrite(STDERR, 'psr-15 worker: rejected malformed request: ' . $error->getMessage() . "\n");
-        hamster_write_frame($stdout, hamster_plain_response_frame($decoded['id'], 400, 'Bad Request'));
+    } catch (Throwable $error) {
+        [$status, $text] = hamster_refuse_request($error, 'psr-15 worker');
+        hamster_write_frame($stdout, hamster_plain_response_frame($decoded['id'], $status, $text));
+        unset($error, $decoded);
         continue;
     }
 

@@ -86,6 +86,12 @@ constants. It is never a function of HTTP throughput, concurrency, queue
 depth, failed-request count, or client behaviour, which is what bounds the
 respawn rate independently of load.
 
+Since 1.2.1 only a generation that ended before it took a request goes the
+whole way. One that ended afterwards leaves its slot at most at the fourth
+failure, 400 ms: it has shown that the slot can start, and what ended it is the
+application or one request. Its respawn rate is bounded by that wait, a
+bootstrap and the request each one takes.
+
 Failure history resets only after a generation has remained READY/alive for at
 least `STABILITY_RESET_PERIOD` (15 s, three times `REQUEST_TIMEOUT`) and has
 successfully served at least one request. The threshold is measured from the

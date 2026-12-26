@@ -318,9 +318,9 @@ async fn respond(
     // thread ([`SmallFileCache::for_location`]).
     let cache = cache.filter(|_| read_small && candidates.is_empty());
     if let Some(cache) = cache
-        && let Some(file) = cache.get(uri_path, versioned)
+        && let Some(response) = cache.get(uri_path, versioned)
     {
-        return opened_response(method, headers, file, vary);
+        return response;
     }
     let resolved = resolve_file(
         document_root,
@@ -335,7 +335,7 @@ async fn respond(
         && let Ok((file, None, Some(stamp))) = &resolved
         && !denied(&file.path)
     {
-        cache.insert(document_root, uri_path, file, *stamp);
+        cache.insert(document_root, uri_path, file, *stamp, vary);
     }
     match resolved {
         Ok((file, _, _)) if denied(&file.path) => error_response(FileError::NotFound),
@@ -1432,6 +1432,56 @@ mod small_file_cache {
         )
     }
 
+    /// A hit answers with the fields a miss does, for a location with and
+    /// without precompressed sidecars, and with the version when asked.
+    #[tokio::test]
+    async fn a_hit_has_the_header_fields_of_a_miss() {
+        let root = std::env::temp_dir().join(format!(
+            "hamster-wheel-small-file-head-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        fs::write(root.join("page.html"), b"<p>one</p>").unwrap();
+        settle();
+        let access = AccessPolicy::compile(Vec::new(), Vec::new()).unwrap();
+        let none = HeaderMap::new();
+        for sidecars in [false, true] {
+            let precompressed = if sidecars {
+                Precompressed::new(&[Encoding::Gzip]).unwrap()
+            } else {
+                Precompressed::default()
+            };
+            let cache = SmallFileCache::for_location(StaticIo::Inline, true, &root).unwrap();
+            let mut answers = Vec::new();
+            for _ in 0..2 {
+                let response = respond(
+                    &Method::GET,
+                    &none,
+                    &root,
+                    "/page.html",
+                    &access,
+                    true,
+                    precompressed,
+                    true,
+                    Some(&cache),
+                )
+                .await;
+                assert_eq!(entries(&cache), 1);
+                assert_eq!(response.headers().contains_key(VARY), sidecars);
+                answers.push((
+                    response.status(),
+                    response.headers().clone(),
+                    response.extensions().get::<FileVersion>().copied(),
+                ));
+            }
+            assert!(answers[0].1.len() >= 6, "{:?}", answers[0].1);
+            assert_eq!(answers[0], answers[1]);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     fn entries(cache: &SmallFileCache) -> usize {
         cache.entries.read().unwrap().len()
     }
@@ -2029,9 +2079,10 @@ struct CachedFile {
     stamp: Stamp,
     /// The version for the compression cache, where the platform has one.
     version: Option<FileVersion>,
-    path: PathBuf,
     bytes: Bytes,
-    modified: Option<SystemTime>,
+    /// The header fields of a plain GET for this version, which depend on
+    /// nothing else: building them was a tenth of the work of such a request.
+    head: HeaderMap,
 }
 
 impl SmallFileCache {
@@ -2051,9 +2102,9 @@ impl SmallFileCache {
         })
     }
 
-    /// The file for `uri_path`, while its path still names the version that
-    /// was read.
-    fn get(&self, uri_path: &str, versioned: bool) -> Option<ResolvedFile> {
+    /// The response to a plain GET (no precondition, no range) for `uri_path`,
+    /// while its path still names the version that was read.
+    fn get(&self, uri_path: &str, versioned: bool) -> Option<Response<ResponseBody>> {
         let entries = self
             .entries
             .read()
@@ -2065,21 +2116,26 @@ impl SmallFileCache {
             self.remove(uri_path);
             return None;
         }
-        Some(ResolvedFile {
-            path: entry.path.clone(),
-            content: FileContent::Read(entry.bytes.clone()),
-            length: entry.bytes.len() as u64,
-            modified: entry.modified,
-            encoding: None,
-            inline: true,
-            version: entry.version.filter(|_| versioned),
-        })
+        let mut response = Response::new(ResponseBody::buffered(entry.bytes.clone()));
+        *response.headers_mut() = entry.head.clone();
+        if versioned && let Some(version) = entry.version {
+            response.extensions_mut().insert(version);
+        }
+        Some(response)
     }
 
     /// Keeps a file just read whole for `uri_path`, if it is the version that
     /// its request path names now and there is room. `stamp` is the stamp of
-    /// the handle the bytes were read through.
-    fn insert(&self, document_root: &Path, uri_path: &str, file: &ResolvedFile, stamp: Stamp) {
+    /// the handle the bytes were read through, `vary` what
+    /// [`opened_response`] is given for this location.
+    fn insert(
+        &self,
+        document_root: &Path,
+        uri_path: &str,
+        file: &ResolvedFile,
+        stamp: Stamp,
+        vary: bool,
+    ) {
         let FileContent::Read(bytes) = &file.content else {
             return;
         };
@@ -2107,6 +2163,21 @@ impl SmallFileCache {
         if current != stamp || stamp_is_recent(&stamp) {
             return;
         }
+        // Made by the code that answers every other request, so a hit cannot
+        // say anything else than a miss does.
+        let plain = ResolvedFile {
+            path: file.path.clone(),
+            content: FileContent::Read(Bytes::new()),
+            length,
+            modified: file.modified,
+            encoding: None,
+            inline: true,
+            version: None,
+        };
+        let head = opened_response(&Method::GET, &HeaderMap::new(), plain, vary)
+            .into_parts()
+            .0
+            .headers;
         use std::sync::atomic::Ordering;
         let mut entries = self
             .entries
@@ -2123,9 +2194,8 @@ impl SmallFileCache {
                 stat_path,
                 stamp,
                 version: file.version,
-                path: file.path.clone(),
                 bytes: bytes.clone(),
-                modified: file.modified,
+                head,
             },
         );
         self.bytes.fetch_add(length, Ordering::Relaxed);

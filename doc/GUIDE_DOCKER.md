@@ -1,6 +1,6 @@
 # Hướng dẫn chi tiết triển khai Hamster Wheel bằng Docker
 
-Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.2.0 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
+Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Docker Compose, cấu hình TLS/HTTP/2, reload không gián đoạn và ghép Hamster Wheel v1.2.1 (sản phẩm của [KonexForge](https://konexforge.com)) với PHP 8.5 / Laravel / PHP-FPM trong container.
 
 ---
 
@@ -26,18 +26,18 @@ Tài liệu hướng dẫn nạp/build image, chạy standalone, chạy với Do
 ### Cách A: Kéo trực tiếp từ Docker Hub (Khuyến nghị)
 
 ```sh
-docker pull cmmcmm/hamster-wheel:1.2.0
+docker pull cmmcmm/hamster-wheel:1.2.1
 # Hoặc bản ổn định mới nhất:
 docker pull cmmcmm/hamster-wheel:latest
 ```
 
-(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.2.0`.)
+(Mirror trên GitHub Container Registry: `ghcr.io/cmm-cmm/hamster-wheel:1.2.1`.)
 
 ### Cách B: Nạp từ gói đóng gói offline
 
 ```sh
-sha256sum -c hamster-wheel-1.2.0-docker-linux-amd64.tar.gz.sha256
-docker load -i hamster-wheel-1.2.0-docker-linux-amd64.tar.gz
+sha256sum -c hamster-wheel-1.2.1-docker-linux-amd64.tar.gz.sha256
+docker load -i hamster-wheel-1.2.1-docker-linux-amd64.tar.gz
 docker images hamster-wheel
 ```
 
@@ -46,7 +46,7 @@ docker images hamster-wheel
 **Linux / macOS:**
 ```sh
 docker build -f packaging/docker/Dockerfile \
-  -t hamster-wheel:1.2.0 \
+  -t hamster-wheel:1.2.1 \
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" \
   .
 ```
@@ -54,15 +54,15 @@ docker build -f packaging/docker/Dockerfile \
 **Windows (PowerShell):**
 ```powershell
 docker build -f packaging/docker/Dockerfile `
-  -t hamster-wheel:1.2.0 `
+  -t hamster-wheel:1.2.1 `
   --build-arg HAMSTER_BUILD_STAMP="$(git describe --tags --always --dirty --abbrev=12)" `
   .
 ```
 
 Kiểm tra nhãn OCI và cấu hình mặc định:
 ```sh
-docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.2.0
-docker run --rm hamster-wheel:1.2.0 --config /etc/hamster-wheel/hamster.toml --validate
+docker inspect --format '{{json .Config.Labels}}' hamster-wheel:1.2.1
+docker run --rm hamster-wheel:1.2.1 --config /etc/hamster-wheel/hamster.toml --validate
 ```
 
 ---
@@ -74,7 +74,7 @@ docker run --rm hamster-wheel:1.2.0 --config /etc/hamster-wheel/hamster.toml --v
 docker run -d --init \
   --name hamster \
   -p 8080:8080 \
-  hamster-wheel:1.2.0
+  hamster-wheel:1.2.1
 
 curl -i http://127.0.0.1:8080/
 
@@ -83,6 +83,8 @@ docker stop -t 30 hamster && docker rm hamster
 ```
 
 > **Lưu ý quan trọng về địa chỉ listen:** Bên trong container, `hamster.toml` phải đặt `listen = "0.0.0.0:8080"` (và `0.0.0.0:8443` nếu dùng TLS). Nếu đặt `127.0.0.1:8080`, port mapping `-p` của Docker sẽ không thể truy cập từ bên ngoài container.
+
+> **Nhiều kết nối đồng thời:** mỗi kết nối là một file mở. Hamster tự nâng giới hạn lên mức cứng của container; nếu vẫn thấp hơn `max_connections`, log lúc khởi động có một dòng cảnh báo và các kết nối vượt mức phải chờ. Khi đó thêm `--ulimit nofile=65536:65536` vào `docker run` (Compose: `ulimits: { nofile: 65536 }`).
 
 ---
 
@@ -144,7 +146,7 @@ X-Content-Type-Options = "nosniff"
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.2.0
+    image: hamster-wheel:1.2.1
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -179,7 +181,7 @@ Có 2 mô hình triển khai PHP chuẩn với Hamster Wheel trong Docker:
 Ưu điểm: không cần build PHP ZTS tùy biến, cập nhật bản vá PHP trực tiếp từ image chính thức `php:8.5-cli-bookworm`, dùng được `prefork = true` trên Linux.
 
 ```dockerfile
-FROM hamster-wheel:1.2.0 AS hamster
+FROM hamster-wheel:1.2.1 AS hamster
 
 FROM php:8.5-cli-bookworm
 
@@ -399,7 +401,7 @@ Hai container chia sẻ chung volume chứa mã nguồn `/var/www/site` và (tù
 ```yaml
 services:
   hamster:
-    image: hamster-wheel:1.2.0
+    image: hamster-wheel:1.2.1
     init: true
     ports:
       - "8080:8080"

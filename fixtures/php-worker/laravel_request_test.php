@@ -80,6 +80,14 @@ namespace {
         ['token' => 'abc=def==']
     );
 
+    check(
+        'cookie names are not decoded',
+        hamster_parse_cookies('__Host-id=real; %5F%5FHost-id=other'),
+        ['__Host-id' => 'real', '%5F%5FHost-id' => 'other']
+    );
+    check('the first of two cookies with one name counts', hamster_parse_cookies('a=1; a=2; b; b=3'), ['a' => '1', 'b' => '']);
+    check('a plus sign in a cookie value is kept', hamster_parse_cookies('t=a+b%2Bc%20d'), ['t' => 'a+b+c d']);
+
     $built = hamster_build_request([
         'http_version' => 'HTTP/1.0',
         'scheme' => 'http',
@@ -166,14 +174,10 @@ namespace {
     check('an IPv6 effective authority yields an unbracketed SERVER_NAME', hamster_authority_hostname('[2001:db8::1]:8080'), '2001:db8::1');
 
     // --- field names -----------------------------------------------------
-    $target = [];
-    hamster_assign_nested($target, 'plain', 'v');
-    hamster_assign_nested($target, 'a[b]', 'v2');
-    hamster_assign_nested($target, 'a[c][d]', 'v3');
-    hamster_assign_nested($target, 'list[]', 'first');
-    hamster_assign_nested($target, 'list[]', 'second');
-    hamster_assign_nested($target, 'rows[][name]', 'r0');
-    hamster_assign_nested($target, 'rows[][name]', 'r1');
+    $target = hamster_nest_fields(
+        ['plain', 'a[b]', 'a[c][d]', 'list[]', 'list[]', 'rows[][name]', 'rows[][name]'],
+        ['v', 'v2', 'v3', 'first', 'second', 'r0', 'r1']
+    );
     check('nested field names match parse_str', $target, [
         'plain' => 'v',
         'a' => ['b' => 'v2', 'c' => ['d' => 'v3']],
@@ -181,16 +185,52 @@ namespace {
         'rows' => [['name' => 'r0'], ['name' => 'r1']],
     ]);
 
-    $malformed = [];
-    hamster_assign_nested($malformed, 'broken[', 'v');
+    $malformed = hamster_nest_fields(['broken['], ['v']);
     check('an unterminated bracket follows parse_str normalization', $malformed, ['broken_' => 'v']);
 
     foreach (['a.b', 'space name', 'n.d[e.f]', 'a[b]ignored'] as $phpName) {
-        $actual = [];
-        hamster_assign_nested($actual, $phpName, 'v');
+        $actual = hamster_nest_fields([$phpName], ['v']);
         parse_str(rawurlencode($phpName) . '=v', $expected);
         check("field name {$phpName} matches parse_str", $actual, $expected);
     }
+
+    $object = new stdClass();
+    check('a value keeps its type and identity', hamster_nest_fields(['o[x]'], [$object]), ['o' => ['x' => $object]]);
+    check('a later scalar or array takes over a name', hamster_nest_fields(['a', 'a[]', 'b[c]', 'b'], ['1', '2', '3', '4']), [
+        'a' => ['2'],
+        'b' => '4',
+    ]);
+    check('no fields make no array entries', hamster_nest_fields([], []), []);
+
+    // --- input limits ----------------------------------------------------
+    // Frameworks turn warnings into exceptions. Input a client sends must not
+    // raise one here, where no request handling could catch it.
+    set_error_handler(static function (int $level, string $message): never {
+        throw new ErrorException($message, 0, $level);
+    });
+    $level = (int) ini_get('max_input_nesting_level');
+    $many = (int) ini_get('max_input_vars') + 200;
+    $flat = implode('&', array_map(static fn (int $n): string => "v{$n}={$n}", range(1, $many)));
+    check('variables past max_input_vars are dropped', count(hamster_parse_str($flat)), $many - 200);
+    check('a name nested past the limit is dropped', hamster_parse_str('a' . str_repeat('[x]', $level + 1) . '=1&b=2'), ['b' => '2']);
+    check('a multipart name nested past the limit is dropped', hamster_nest_fields(
+        ['a' . str_repeat('[a]', 300000), 'b'],
+        ['1', '2']
+    ), ['b' => '2']);
+    check('a full list index drops the next append', hamster_nest_fields(['a[9223372036854775807]', 'a[]'], ['1', '2']), [
+        'a' => [9223372036854775807 => '1'],
+    ]);
+    $raised = null;
+    try {
+        trigger_error('still the application\'s');
+    } catch (ErrorException $error) {
+        $raised = $error->getMessage();
+    }
+    check('the application\'s error handler is back afterwards', $raised, 'still the application\'s');
+    restore_error_handler();
+    check('a malformed request is answered 400', hamster_refuse_request(new HamsterBadRequest('x'), 'test')[0], 400);
+    check('a field no message can hold is answered 400', hamster_refuse_request(new InvalidArgumentException('x'), 'test')[0], 400);
+    check('a request the server cannot build is answered 500', hamster_refuse_request(new RuntimeException('x'), 'test')[0], 500);
 
     // --- content disposition --------------------------------------------
     check(
