@@ -92,6 +92,9 @@ final class SoakController
 
     public function state(Request $request): array
     {
+        // First, before anything here asks the database: Octane empties the log
+        // of a connection between requests and leaves the logging on.
+        $queries = count(DB::getQueryLog());
         $seen = [
             'user' => Auth::id(),
             'marker' => session('marker'),
@@ -107,7 +110,7 @@ final class SoakController
             'root' => url('/'),
             'cookies' => count(Cookie::getQueuedCookies()),
             'transactions' => DB::transactionLevel(),
-            'queries' => count(DB::getQueryLog()),
+            'queries' => $queries,
             'clock' => Carbon::hasTestNow(),
             'timezone' => date_default_timezone_get(),
             'directory' => getcwd(),
@@ -143,7 +146,9 @@ final class SoakController
         DB::enableQueryLog();
         DB::beginTransaction();
         DB::select('select 1');
-        Carbon::setTestNow('2001-02-03 04:05:06');
+        // In the future: this request's own session is saved after it, and
+        // would have expired already with a clock in the past.
+        Carbon::setTestNow('2101-02-03 04:05:06');
         date_default_timezone_set('Pacific/Auckland');
         chdir(sys_get_temp_dir());
         Log::shareContext(['soak' => $value]);
@@ -564,6 +569,7 @@ def main():
                     cycle=cycle, event=event, new_code_after_s=took, server=server_sample(server.pid),
                     worker_kib=sorted(workers.values()), php_memory_kib=sorted(m // 1024 for m in php_memory.values()),
                     bad=bad, checked=sum(c["checked"] for c in checks),
+                    wrong=sum(c["wrong_count"] for c in checks),
                     unexpected=[c["statuses"] | c["lost"] for c in checks if c["statuses"] or c["lost"]],
                     clients=results, **metrics(admin))
                 samples.append(sample)
