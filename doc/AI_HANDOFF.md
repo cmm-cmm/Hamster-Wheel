@@ -38,6 +38,14 @@
   both registries' images print `1.2.1 (v1.2.1)` and match `SHA256SUMS`. The fixes of #132
   were checked on the published tarball and image with a Laravel application, with
   `HAMSTER_PHP_OPCACHE` unset, `on` and `jit`. The Windows ZIP was not run by hand.
+- FACT: 1.2.2, a stability and security release, was published on 2026-12-27 from `main` at
+  `3bafcb0` (#137): 1.2.1 plus #136. Linux and Windows CI passed on that commit; the
+  published tarball, `.deb` (also as an upgrade from 1.2.1 with a changed configuration) and
+  both registries' images print `1.2.2 (v1.2.2)` and match `SHA256SUMS`. The fixes of #136
+  were checked on the published tarball and image with a Laravel application, with
+  `HAMSTER_PHP_OPCACHE` unset, `on` and `jit`. Symfony Demo and Slim (`tests/php_applications.rs`,
+  which CI does not run) were run on Linux on the release commit's code. The Windows ZIP was
+  not run by hand.
 - Releases (since 1.1.0): merging a version without a tag into `main` publishes it; the
   workflow makes the tag. Set `RELEASE` in `website/build.py` only afterwards, so that no
   download link on the site points at files that do not exist yet. Steps and rules:
