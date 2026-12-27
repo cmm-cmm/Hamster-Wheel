@@ -87,7 +87,7 @@ server: HamsterWheel/{{VERSION}}
       </div>
       <div class="dl-steps">
         <div><h3>Sau đó</h3><ol><li>Giải nén hoặc cài đặt.</li><li>Khởi động và mở <code>http://localhost:8080</code>.</li><li>Trỏ <code>hamster.toml</code> tới website của bạn.</li></ol></div>
-        <p class="dl-req">Để chạy ứng dụng PHP, bạn cần cài thêm PHP. Nên dùng bản 8.5.12 trở lên.</p>
+        <p class="dl-req">Để chạy ứng dụng PHP, bạn cần cài thêm PHP. Nên dùng bản 8.5.14 trở lên.</p>
       </div>
     </div>
     <div class="tabs" role="tablist" data-tabs="install" aria-label="Tải phiên bản {{VERSION}}">
@@ -285,7 +285,7 @@ websocket = true
     <div class="faq">
       <details open><summary>Tôi có còn cần nginx hoặc Apache không?</summary><p>Không. Hamster Wheel có thể đứng trực tiếp trước internet: tự lo HTTPS, file tĩnh và chuyển hướng. Nó cũng chạy tốt phía sau load balancer.</p></details>
       <details><summary>Có chạy được WordPress không?</summary><p>WordPress là ứng dụng PHP truyền thống nên phù hợp với cách chạy qua PHP-FPM. Dự án đã kiểm thử DokuWiki và FlatPress theo cách này, nhưng chưa kiểm thử chính WordPress.</p></details>
-      <details><summary>Có kèm PHP không?</summary><p>Không. Bạn tự cài PHP, và chỉ khi cần. Hamster Wheel được kiểm thử với PHP 8.3 và 8.5. Với PHP 8.5, hãy dùng bản 8.5.12 trở lên vì có các bản vá bảo mật của PHP.</p></details>
+      <details><summary>Có kèm PHP không?</summary><p>Không. Bạn tự cài PHP, và chỉ khi cần. Hamster Wheel được kiểm thử với PHP 8.3 và 8.5. Với PHP 8.5, hãy dùng bản 8.5.14 trở lên vì có các bản vá bảo mật của PHP.</p></details>
       <details><summary>Có tự lấy chứng chỉ HTTPS không?</summary><p>Bản thân nó thì không. Hãy dùng Certbot với Let’s Encrypt, hoặc chứng chỉ bạn đã có. Trang hướng dẫn HTTPS chỉ cách thiết lập để tự gia hạn.</p></details>
       <details><summary>Có đọc file .htaccess không?</summary><p>Không. Địa chỉ đẹp vẫn hoạt động mà không cần nó, nhưng những thư mục được .htaccess giữ kín phải được liệt kê trong cấu hình. Trang PHP truyền thống có hướng dẫn.</p></details>
       <details><summary>Khác gì với FrankenPHP?</summary><p>FrankenPHP gắn PHP vào trong máy chủ. Hamster Wheel khởi động các tiến trình PHP thông thường, nên bạn dùng PHP có sẵn của hệ thống, và PHP bị crash không kéo máy chủ dừng theo.</p></details>

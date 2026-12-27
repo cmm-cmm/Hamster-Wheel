@@ -107,7 +107,7 @@
      "name": "Does it include PHP?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "No. You install PHP yourself, and only if you need it. It is tested with PHP 8.3 and 8.5. With PHP 8.5, use 8.5.12 or later because of security fixes in PHP."
+      "text": "No. You install PHP yourself, and only if you need it. It is tested with PHP 8.3 and 8.5. With PHP 8.5, use 8.5.14 or later because of security fixes in PHP."
      }
     },
     {
@@ -257,7 +257,7 @@ server: HamsterWheel/1.2.1
       </div>
       <div class="dl-steps">
         <div><h3>Then</h3><ol><li>Unpack or install it.</li><li>Start it and open <code>http://localhost:8080</code>.</li><li>Point <code>hamster.toml</code> at your own site.</li></ol></div>
-        <p class="dl-req">For PHP applications you also need PHP. Version 8.5.12 or later is recommended.</p>
+        <p class="dl-req">For PHP applications you also need PHP. Version 8.5.14 or later is recommended.</p>
       </div>
     </div>
     <div class="tabs" role="tablist" data-tabs="install" aria-label="Download version 1.2.1">
@@ -437,7 +437,7 @@ cargo build --release --locked
     <div class="faq">
       <details open><summary>Do I still need nginx or Apache?</summary><p>No. Hamster Wheel can face the internet directly: it handles HTTPS, static files and redirects itself. It also works behind a load balancer.</p></details>
       <details><summary>Can it run WordPress?</summary><p>WordPress is a classic PHP application, so it belongs on the PHP-FPM setup. The project tests DokuWiki and FlatPress this way, but has not tested WordPress itself.</p></details>
-      <details><summary>Does it include PHP?</summary><p>No. You install PHP yourself, and only if you need it. It is tested with PHP 8.3 and 8.5. With PHP 8.5, use 8.5.12 or later because of security fixes in PHP.</p></details>
+      <details><summary>Does it include PHP?</summary><p>No. You install PHP yourself, and only if you need it. It is tested with PHP 8.3 and 8.5. With PHP 8.5, use 8.5.14 or later because of security fixes in PHP.</p></details>
       <details><summary>Does it get HTTPS certificates for me?</summary><p>Not by itself. Use Certbot with Let’s Encrypt, or a certificate you already have. The HTTPS guide shows a setup that renews automatically.</p></details>
       <details><summary>Does it read .htaccess files?</summary><p>No. Pretty addresses work without them, but folders that .htaccess kept private must be listed in the configuration. The classic PHP guide shows how.</p></details>
       <details><summary>How is it different from FrankenPHP?</summary><p>FrankenPHP builds PHP into the server. Hamster Wheel starts ordinary PHP processes, so you use the PHP from your system, and a crash in PHP does not take the server down.</p></details>

@@ -167,9 +167,12 @@ pub fn report(config: &RuntimeConfig, php: &BTreeMap<String, PhpSettings>) -> St
                 |opcache| opcache.fields()
             )
         );
-        if let Some(warning) =
-            opcache.and_then(|opcache| opcache.warning(sizing.opcache, pool.shares_opcache()))
-        {
+        for warning in opcache.into_iter().flat_map(|opcache| {
+            opcache
+                .security_warning()
+                .into_iter()
+                .chain(opcache.warning(sizing.opcache, pool.shares_opcache()))
+        }) {
             let _ = writeln!(
                 out,
                 "warning={} {}",

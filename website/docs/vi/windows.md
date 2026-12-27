@@ -31,7 +31,7 @@ Trong `hamster.toml`, hãy viết đường dẫn Windows bằng dấu gạch ch
 
 Chỉ cần khi bạn chạy ứng dụng PHP.
 
-1. Tải **PHP 8.5, x64, Non Thread Safe** từ [windows.php.net](https://windows.php.net/download/), bản 8.5.12 trở lên. Đừng dùng bản Thread Safe.
+1. Tải **PHP 8.5, x64, Non Thread Safe** từ [windows.php.net](https://windows.php.net/download/), bản 8.5.14 trở lên. Đừng dùng bản Thread Safe.
 2. Giải nén, ví dụ vào `C:\php\8.5`.
 3. Sao chép `php.ini-production` thành `php.ini` và bật các extension ứng dụng cần. Nên thêm cả `opcache.enable_cli=1`, nếu không worker sẽ chạy [không có OPcache](docs:php-workers#opcache).
 4. Kiểm tra: `C:\php\8.5\php.exe -v` phải in ra phiên bản và chữ `NTS`.

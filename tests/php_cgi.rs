@@ -59,12 +59,12 @@ fn free_port() -> SocketAddr {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let _ = NEXT.compare_exchange(
         0,
-        (std::process::id() % 9_000) as u16 + 1,
+        (std::process::id() % 8_000) as u16 + 1,
         Ordering::AcqRel,
         Ordering::Acquire,
     );
     loop {
-        let port = 30_000 + NEXT.fetch_add(1, Ordering::AcqRel) % 9_000;
+        let port = 12_000 + NEXT.fetch_add(1, Ordering::AcqRel) % 8_000;
         let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         if std::net::TcpListener::bind(address).is_ok() {
             return address;

@@ -1,6 +1,7 @@
 use std::{
     io,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -13,7 +14,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::{compression::CompressBody, fastcgi::FastCgiBody, proxy::ProxyBody};
+use crate::{compression::CompressBody, fastcgi::FastCgiBody, http2::Activity, proxy::ProxyBody};
 
 /// Maximum application buffer produced for one static-file body frame.
 ///
@@ -80,7 +81,15 @@ impl ResponseBody {
             remaining: length,
             buffer: Vec::new(),
             finished: length == 0,
+            shares: None,
         })
+    }
+
+    /// Tells the body that it is one of many streams on `connection`.
+    pub(crate) fn share_connection(&mut self, connection: &Arc<Activity>) {
+        if let Self::File(body) = self {
+            body.shares = Some(Arc::clone(connection));
+        }
     }
 
     /// A file body read on the connection's own runtime thread, for a
@@ -94,6 +103,7 @@ impl ResponseBody {
             remaining: length,
             buffer: Vec::new(),
             finished: length == 0,
+            shares: None,
         })
     }
 }
@@ -159,6 +169,8 @@ pub(crate) struct FileBody {
     /// its blocking pool on Windows.
     buffer: Vec<u8>,
     finished: bool,
+    /// The connection whose streams share their read-ahead (HTTP/2, HTTP/3).
+    shares: Option<Arc<Activity>>,
 }
 
 #[derive(Debug)]
@@ -190,7 +202,13 @@ impl Body for FileBody {
             return Poll::Ready(None);
         }
 
-        let read_length = usize::try_from(self.remaining.min(STATIC_FILE_CHUNK_SIZE as u64))
+        // A read in progress keeps its length: the buffer is waiting for it.
+        let chunk = match &self.shares {
+            _ if !self.buffer.is_empty() => self.buffer.len(),
+            Some(connection) => connection.file_chunk(),
+            None => STATIC_FILE_CHUNK_SIZE,
+        };
+        let read_length = usize::try_from(self.remaining.min(chunk as u64))
             .expect("a chunk length always fits usize");
 
         if let FileSource::Inline(file) = &mut self.source {

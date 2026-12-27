@@ -176,9 +176,15 @@ async fn version_id(executable: &Path) -> Option<u32> {
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
-/// The first version with the fix for CVE-2026-150691 (GHSA-72xx-jh52-448m)
-/// that this one should move to, or `None` when it has it.
+/// When work on PHP's security release of December 17, 2026 can have reached
+/// a build: a few days earlier, as distributions prepare theirs before the
+/// announcement. 2026-12-10 00:00 UTC.
+const SECURITY_RELEASE: u64 = 1_796_860_800;
+
+/// The first version with the fixes of PHP's security release of December 17,
+/// 2026 that this one should move to, or `None` when it has them.
 ///
+/// One of them, CVE-2026-150691 (GHSA-72xx-jh52-448m), is about the JIT.
 /// Without it the JIT keeps pointers to the compiling process's memory in the
 /// shared cache. A process killed in the middle leaves them there, and every
 /// other process on that cache may follow them. The server kills a worker at
@@ -206,6 +212,11 @@ fn fix_for(version_id: u32) -> Option<&'static str> {
 pub(crate) const PROBE: &str = r#"
 $say('php', PHP_VERSION);
 $say('php_id', PHP_VERSION_ID);
+ob_start();
+@phpinfo(INFO_GENERAL);
+if (preg_match('/^Build Date => (.+)$/m', (string) ob_get_clean(), $built)) {
+    $say('built', (int) strtotime($built[1] . ' UTC'));
+}
 $loaded = extension_loaded('Zend OPcache');
 $say('opcache', (int) $loaded);
 if ($loaded) {
@@ -260,6 +271,8 @@ pub struct Opcache {
     version: String,
     /// `PHP_VERSION_ID`, such as 80514.
     version_id: u32,
+    /// When this PHP was compiled, in seconds since 1970, if it says so.
+    built: Option<u64>,
 }
 
 impl Opcache {
@@ -297,6 +310,10 @@ impl Opcache {
             state,
             version: (*answer.get("php")?).to_owned(),
             version_id: answer.get("php_id")?.parse().ok()?,
+            built: answer
+                .get("built")
+                .and_then(|built| built.parse().ok())
+                .filter(|built| *built > 0),
         })
     }
 
@@ -341,6 +358,24 @@ impl Opcache {
             State::On(Jit::On(mode)) => ("on", mode.as_str()),
         };
         format!("php={} opcache={opcache} jit={jit}", self.version)
+    }
+
+    /// What to say about a PHP that lacks the security fixes of
+    /// December 17, 2026.
+    ///
+    /// A distribution puts the fixes into its older version and leaves the
+    /// number as it was, so the number alone proves nothing. A build from
+    /// before the fixes existed cannot have them.
+    pub fn security_warning(&self) -> Option<String> {
+        let fixed = fix_for(self.version_id)?;
+        (self.built? < SECURITY_RELEASE).then(|| {
+            format!(
+                "runs PHP {}, built before PHP's security release of December 17, 2026, which \
+                 fixes 15 vulnerabilities, some of them critical. Use PHP {fixed} or later, or \
+                 your distribution's update",
+                self.version
+            )
+        })
     }
 
     /// What the operator of a pool should hear about unasked, if anything.
@@ -586,6 +621,33 @@ mod tests {
         ] {
             assert_eq!(fix_for(id), fixed, "{id}");
         }
+    }
+
+    #[test]
+    fn a_php_built_before_the_security_release_is_named() {
+        let warning =
+            |changes: &[(&'static str, &'static str)]| opcache(changes).security_warning();
+        let old = [
+            ("php", "8.3.6"),
+            ("php_id", "80306"),
+            ("built", "1795045327"),
+        ];
+        let text = warning(&old).expect("an old PHP");
+        assert!(text.starts_with("runs PHP 8.3.6, built before"), "{text}");
+        assert!(text.contains("Use PHP 8.3.38 or later"), "{text}");
+        // The same version from a distribution that has put the fixes in.
+        assert_eq!(
+            warning(&[
+                ("php", "8.3.6"),
+                ("php_id", "80306"),
+                ("built", "1797700000")
+            ]),
+            None
+        );
+        // It has the fixes, or does not say when it was built.
+        assert_eq!(warning(&[("built", "1795045327")]), None);
+        assert_eq!(warning(&[("php_id", "80306")]), None);
+        assert_eq!(warning(&[("php_id", "80306"), ("built", "0")]), None);
     }
 
     #[test]

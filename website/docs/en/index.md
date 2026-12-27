@@ -29,7 +29,7 @@ All builds are for 64-bit Intel and AMD processors (x86-64).
 
 ## Good to know before you start {#before-you-start}
 
-- **PHP is not included.** You need it only for PHP applications. Hamster Wheel is tested with PHP 8.3 and 8.5. If you use PHP 8.5, install 8.5.12 or later, which fixes security problems in PHP itself.
+- **PHP is not included.** You need it only for PHP applications. Hamster Wheel is tested with PHP 8.3 and 8.5. If you use PHP 8.5, install 8.5.14 or later, which fixes security problems in PHP itself.
 - **Certificates are not issued automatically.** Bring your own, or get free ones from Let's Encrypt with Certbot. See [HTTPS](docs:https#lets-encrypt).
 - **`.htaccess` files are not read.** Rules from Apache have to be written in `hamster.toml`. See [PHP-FPM and classic PHP](docs:php-fpm#htaccess).
 

@@ -37,6 +37,7 @@ require __DIR__ . '/protocol.php';
 hamster_report_fatal_errors();
 require __DIR__ . '/adapter_support.php';
 require __DIR__ . '/psr7.php';
+require __DIR__ . '/process_state.php';
 
 use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\StreamFactoryInterface;
@@ -93,6 +94,7 @@ hamster_disable_application_stdout();
 
 $stdin = hamster_open_worker_stdin();
 hamster_ready($stdin, $stdout, $afterFork === null ? null : static fn () => $afterFork());
+$process = new HamsterProcessState('psr-15 worker');
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {
@@ -121,15 +123,15 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     $response = null;
     $body = '';
     $failure = null;
-    $echoed = hamster_guard_output(static function () use ($application, $request, $reset, &$response, &$body, &$failure): void {
+    $echoed = hamster_guard_output(static function () use ($application, $request, $reset, $process, &$response, &$body, &$failure): void {
         try {
             $response = $application['handler']->handle($request);
             $body = (string) $response->getBody();
             if ($reset !== null) {
                 $reset();
             }
-            hamster_psr15_end_native_session();
             hamster_discard_uploads();
+            $process->restore();
         } catch (Throwable $error) {
             $failure = $error;
         }

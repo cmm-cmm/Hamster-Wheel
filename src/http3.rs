@@ -34,6 +34,7 @@ use tokio::{
 
 use crate::{
     config::HttpLimits,
+    connection_room::{LEAVE_AFTER_GOODBYE, Room, leave},
     http2::{ActiveGuard, Activity, MAX_CONCURRENT_STREAMS},
     request_body::{RequestBody, RequestBodyError},
     server::RequestService,
@@ -43,6 +44,11 @@ use crate::{
 /// QPACK streams, with room for the reserved (grease) types RFC 9114 lets a
 /// client send. Push is never enabled, so nothing else is valid.
 const MAX_UNI_STREAMS: u32 = 8;
+
+/// Response bytes one connection may have sent without an acknowledgement.
+/// quinn keeps them for retransmission; its default is 10 MB. The limit also
+/// caps a download at this much per round trip.
+const SEND_WINDOW: u64 = 4 * 1_024 * 1_024;
 
 /// The transport settings of the QUIC endpoint.
 ///
@@ -58,6 +64,7 @@ pub(crate) fn transport(limits: &HttpLimits) -> quinn::TransportConfig {
     transport
         .max_concurrent_bidi_streams(MAX_CONCURRENT_STREAMS.into())
         .max_concurrent_uni_streams(MAX_UNI_STREAMS.into())
+        .send_window(SEND_WINDOW)
         .max_idle_timeout(quinn::IdleTimeout::try_from(idle).ok())
         .keep_alive_interval(Some(idle / 2));
     transport
@@ -77,6 +84,7 @@ pub(crate) async fn serve(
     requests: RequestService,
     limits: HttpLimits,
     deadline: Instant,
+    room: Arc<Room>,
     shutdown: watch::Receiver<bool>,
 ) {
     serve_transport(
@@ -84,6 +92,7 @@ pub(crate) async fn serve(
         requests,
         limits,
         deadline,
+        room,
         shutdown,
     )
     .await;
@@ -96,6 +105,7 @@ pub(crate) async fn serve_transport<C>(
     requests: RequestService,
     limits: HttpLimits,
     deadline: Instant,
+    room: Arc<Room>,
     mut shutdown: watch::Receiver<bool>,
 ) where
     C: h3::quic::Connection<Bytes> + Send + 'static,
@@ -117,6 +127,7 @@ pub(crate) async fn serve_transport<C>(
     let activity = Arc::new(Activity::default());
     let mut streams = JoinSet::new();
     let period = limits.header_read_timeout();
+    let mut needed = pin!(room.needed_by(&activity));
     loop {
         tokio::select! {
             accepted = h3.accept() => match accepted {
@@ -137,6 +148,10 @@ pub(crate) async fn serve_transport<C>(
                 Err(_) => break,
             },
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
+            () = &mut needed => {
+                leave(h3.shutdown(0), LEAVE_AFTER_GOODBYE).await;
+                break;
+            }
             () = activity.idle(period) => {
                 let _ = timeout(period, h3.shutdown(0)).await;
                 break;
@@ -163,7 +178,7 @@ async fn serve_request<C>(
     resolver: h3::server::RequestResolver<C, Bytes>,
     requests: RequestService,
     limits: HttpLimits,
-    _active: ActiveGuard,
+    active: ActiveGuard,
 ) where
     C: h3::quic::Connection<Bytes>,
     C::BidiStream: h3::quic::BidiStream<Bytes>,
@@ -191,7 +206,8 @@ async fn serve_request<C>(
     let head_only = parts.method == Method::HEAD;
     let body: Box<RecvBody> = Box::new(RecvBody::new(recv, declared));
     let request = Request::from_parts(parts, RequestBody::Http3(body));
-    let Ok(response) = requests.call(request).await;
+    let Ok(mut response) = requests.call(request, None).await;
+    response.body_mut().share_connection(active.connection());
     let _ = send_response(&mut send, response, head_only, write_timeout).await;
 }
 

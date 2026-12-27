@@ -517,6 +517,9 @@ component of RSS, bound the connection component separately, and read
 
 ### The cost of charging a declared Content-Length
 
+(Since 1.2.2 a body is charged by what arrives; see doc/CONFIGURATION.md,
+*What a request body holds while it arrives*. This section records how it was.)
+
 Charging the declared `Content-Length` before the first body byte is read is what
 makes the aggregate bound hold: without it, sending slowly would be the cheap way
 past the ceiling. The choice has a price, and the review measured it rather than
@@ -544,8 +547,7 @@ improvement, so it is recorded as debt and left to the owner rather than changed
 here.
 
 Configuration levers, and how this differs from `413`, are in
-`doc/CONFIGURATION.md` under *What a declared Content-Length reserves, and what
-that costs*.
+`doc/CONFIGURATION.md` under *What a request body holds while it arrives*.
 
 ### What 0.5 does not bound
 

@@ -63,7 +63,7 @@ Download `hamster-wheel-<version>-windows-x86_64.zip` from Releases (no VC++ Red
 .\hamster-wheel.exe --config .\hamster.toml
 ```
 
-Detailed setup (PHP 8.5.12+ NTS worker, FastCGI, TLS, WinSW Service, named-pipe reload): **[Windows Guide (VI)](doc/GUIDE_WINDOWS.md)** · **[Windows Operations (EN)](doc/WINDOWS_OPERATIONS.md)**.
+Detailed setup (PHP 8.5.14+ NTS worker, FastCGI, TLS, WinSW Service, named-pipe reload): **[Windows Guide (VI)](doc/GUIDE_WINDOWS.md)** · **[Windows Operations (EN)](doc/WINDOWS_OPERATIONS.md)**.
 
 ### Linux (`x86_64` Debian 12+ / Ubuntu 22.04+, `libc6 >= 2.34`)
 
@@ -119,7 +119,7 @@ cargo build --release --locked
 ./target/release/hamster-wheel
 ```
 
-Without `--config`, `hamster-wheel` serves `./public` on `127.0.0.1:8080`. The checked-in [hamster.toml](hamster.toml) expects a local **PHP 8.5.12+ NTS** runtime (`8.5.12-1+` on Windows) at `php/8.5/php.exe`. See [doc/BUILDING.md](doc/BUILDING.md) for full build and packaging steps.
+Without `--config`, `hamster-wheel` serves `./public` on `127.0.0.1:8080`. The checked-in [hamster.toml](hamster.toml) expects a local **PHP 8.5.14+ NTS** runtime at `php/8.5/php.exe`. See [doc/BUILDING.md](doc/BUILDING.md) for full build and packaging steps.
 
 ---
 

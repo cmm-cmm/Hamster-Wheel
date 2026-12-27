@@ -29,7 +29,7 @@ Tất cả đều dành cho bộ xử lý Intel và AMD 64-bit (x86-64).
 
 ## Nên biết trước khi bắt đầu {#before-you-start}
 
-- **Không kèm PHP.** Bạn chỉ cần PHP khi chạy ứng dụng PHP. Hamster Wheel được kiểm thử với PHP 8.3 và 8.5. Nếu dùng PHP 8.5, hãy cài bản 8.5.12 trở lên vì các bản cũ hơn có lỗ hổng bảo mật trong chính PHP.
+- **Không kèm PHP.** Bạn chỉ cần PHP khi chạy ứng dụng PHP. Hamster Wheel được kiểm thử với PHP 8.3 và 8.5. Nếu dùng PHP 8.5, hãy cài bản 8.5.14 trở lên vì các bản cũ hơn có lỗ hổng bảo mật trong chính PHP.
 - **Không tự cấp chứng chỉ.** Bạn dùng chứng chỉ sẵn có, hoặc lấy miễn phí từ Let's Encrypt bằng Certbot. Xem [HTTPS](docs:https#lets-encrypt).
 - **Không đọc file `.htaccess`.** Các luật của Apache phải viết lại trong `hamster.toml`. Xem [PHP-FPM và PHP truyền thống](docs:php-fpm#htaccess).
 
