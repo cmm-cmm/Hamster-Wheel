@@ -18,7 +18,7 @@ Thank you for your interest in contributing to **Hamster Wheel**!
 - **Rust** stable toolchain (edition 2024 support) with `rustfmt` and `clippy`.
 - **Windows:** MSVC Build Tools + Windows SDK (`x86_64-pc-windows-msvc`).
 - **Linux:** `gcc` or `clang` plus standard build tools (`build-essential`).
-- **Optional (for PHP worker / FastCGI tests):** local PHP **8.5.12 or later** NTS (`8.5.12-1+` on Windows) placed under the git-ignored `php/8.5/` directory (`php/8.5/php.exe` on Windows, or symlinked `php/8.5/php` and `php/8.5/php-cgi` on Linux).
+- **Optional (for PHP worker / FastCGI tests):** local PHP **8.5.14 or later** NTS placed under the git-ignored `php/8.5/` directory (`php/8.5/php.exe` on Windows, or symlinked `php/8.5/php` and `php/8.5/php-cgi` on Linux).
 
 ### Core Commands
 
@@ -36,7 +36,7 @@ cargo bench --no-run --features profiling
 # Default unit and integration tests
 cargo test
 
-# Ignored PHP / OS-specific tests (requires local PHP 8.5.12+)
+# Ignored PHP / OS-specific tests (requires local PHP 8.5.14+)
 cargo test -- --ignored
 
 # Validate third-party license inventory (when Cargo.lock changes)

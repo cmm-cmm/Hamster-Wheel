@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **A warning about a PHP without the security fixes of December 17, 2026**: at start and in `--validate`, for a worker pool whose PHP was built before them. A distribution's older version with the fixes built in is not reported. The documentation now asks for PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1.
+
+### Security
+- **A Laravel or Symfony request leaves no PHP state behind**: a native session it opened is closed and forgotten, and the execution timer, `memory_limit`, `error_reporting`, locale, timezone, working directory, umask, multibyte encoding, libxml errors and the last error are put back, as at the end of a request under PHP-FPM. The PSR-15 adapter, which already closed the session, now does the rest too (doc/PHP_WORKER.md, "PHP's own state between requests").
+- **HTTP/2 and HTTP/3 connections share a fixed amount of response memory** among their streams (doc/HTTP2.md and doc/HTTP3.md, "Limits").
+- **A request body is charged to `max_body_memory` by what arrived**, not by what it announced, so clients that announce a body and do not send it no longer use the budget up (doc/CONFIGURATION.md).
+- **Third-party GitHub Actions are pinned to a commit.**
+
+### Changed
+- **A full server makes room**: when `max_connections` is reached and a new connection waits, the one that has been idle the longest is closed. Before, nobody got in until an idle connection timed out (doc/CONFIGURATION.md).
+- **Memory goes back to the system after a burst** on Linux, within about half a minute. Before, the server kept its highest use until it restarted.
+
+### Fixed
+- **PSR-15 applications answer over HTTP/2 and HTTP/3**: every request got a `400`, because the adapter was given the address with its scheme and host. HTTP/1.1 requests in that form had the same fault. Workers now get the path and query on every protocol; the host is where it always was.
+
 ## [1.2.1] - 2026-12-26
 
 Stability and security fixes. **Upgrade if Hamster runs PHP workers or takes many connections at once.** A 1.2.0 configuration keeps working unchanged, no setting is new, and none is needed.

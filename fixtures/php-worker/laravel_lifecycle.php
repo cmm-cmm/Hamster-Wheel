@@ -6,6 +6,8 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Application;
 
+require_once __DIR__ . '/process_state.php';
+
 /**
  * Process-global and external-resource cleanup which is outside Octane's
  * application sandbox.
@@ -13,7 +15,8 @@ use Illuminate\Foundation\Application;
  * Container ownership belongs to Octane. This class deliberately does not
  * inspect or restore the container's instance table. It only handles state
  * that cloning a container cannot own: open database transactions, framework
- * static switches, Carbon's process-global test clock, process cwd/timezone,
+ * static switches, Carbon's process-global test clock, PHP's own process state
+ * (process_state.php),
  * and the initial scoped instances which may have been resolved while the base
  * application booted.
  */
@@ -24,9 +27,7 @@ final class HamsterLaravelLifecycle
 
     private mixed $carbonBaseline;
 
-    private string $timezoneBaseline;
-
-    private string $workingDirectoryBaseline;
+    private HamsterProcessState $process;
 
     public function __construct(private Application $app)
     {
@@ -40,12 +41,7 @@ final class HamsterLaravelLifecycle
         $this->carbonBaseline = is_object($testNow) && ! $testNow instanceof Closure
             ? clone $testNow
             : $testNow;
-        $this->timezoneBaseline = date_default_timezone_get();
-        $workingDirectory = getcwd();
-        if ($workingDirectory === false) {
-            throw new RuntimeException('cannot record the worker working directory');
-        }
-        $this->workingDirectoryBaseline = $workingDirectory;
+        $this->process = new HamsterProcessState('laravel worker');
 
         // Octane normally forgets scoped instances when an operation ends.
         // There is no preceding operation before request one, so a scoped
@@ -73,14 +69,7 @@ final class HamsterLaravelLifecycle
         // terminating callback.
         $this->app->forgetScopedInstances();
 
-        if (getcwd() !== $this->workingDirectoryBaseline
-            && ! chdir($this->workingDirectoryBaseline)) {
-            throw new RuntimeException('cannot restore the worker working directory');
-        }
-        if (date_default_timezone_get() !== $this->timezoneBaseline
-            && ! date_default_timezone_set($this->timezoneBaseline)) {
-            throw new RuntimeException('cannot restore the worker default timezone');
-        }
+        $this->process->restore();
         Carbon::setTestNow($this->carbonBaseline);
 
         if (Model::isUnguarded() !== $this->modelBaseline['unguarded']) {

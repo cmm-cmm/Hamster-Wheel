@@ -923,9 +923,13 @@ async fn reload_certificates_swaps_the_served_leaf_and_keeps_the_old_set_on_fail
     let mut roots = RootCertStore::empty();
     roots.add(issuer.der().clone()).unwrap();
     let connector = TlsConnector::from(std::sync::Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
+        ClientConfig::builder_with_provider(std::sync::Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
     ));
     assert_eq!(served_leaf(&connector, address).await, *first.der());
 

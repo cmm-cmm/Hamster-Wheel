@@ -20,7 +20,7 @@ Probed directly with the repository PHP (`php -c php.ini probe.php`):
 | SAPI feature | Under a Hamster worker |
 |---|---|
 | `header()`, `setcookie()`, `http_response_code()` | No effect. `headers_list()` is always empty and `http_response_code()` returns `false`. |
-| `session_start()` (native sessions) | Starts, but its cookie is never sent. An open session outlives the request unless the adapter closes it. |
+| `session_start()` (native sessions) | Starts, but its cookie is never sent. The adapters close it after the request and empty `$_SESSION`, and log it once per worker. |
 | `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES` | Not populated per request. `$_SERVER` holds the worker process environment. |
 | `echo` / `print` / `php://output` | Captured by the adapter, never sent to the client unless the adapter chooses to. |
 | `STDOUT` constant | Closed, because fd 1 is the protocol pipe: `fwrite(STDOUT, ...)` throws `TypeError`. `php://stdout` opened later writes to a null sink. |

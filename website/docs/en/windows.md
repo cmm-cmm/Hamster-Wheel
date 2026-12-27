@@ -44,7 +44,7 @@ In `hamster.toml`, write Windows paths with forward slashes: `root = "C:/sites/s
 
 You need this only for PHP applications.
 
-1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.12 or later. Do not use the Thread Safe build.
+1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.14 or later. Do not use the Thread Safe build.
 2. Unpack it, for example to `C:\php\8.5`.
 3. Copy `php.ini-production` to `php.ini` and turn on the extensions your application needs. Recommended: `opcache.enable_cli=1`, since workers run [without OPcache](docs:php-workers#opcache) otherwise.
 4. Check it: `C:\php\8.5\php.exe -v` should print the version and `NTS`.

@@ -12,6 +12,7 @@ mod conditional;
 pub mod config;
 #[cfg(feature = "profiling")]
 pub mod config_profile;
+mod connection_room;
 pub mod content_coding;
 pub mod control;
 pub mod fastcgi;
@@ -26,6 +27,7 @@ mod http2;
 mod http3;
 mod lingering_close;
 mod listen_fds;
+mod memory_return;
 pub mod metrics;
 mod open_files;
 pub mod oplog;

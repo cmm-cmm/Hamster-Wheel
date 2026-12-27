@@ -66,30 +66,6 @@ function hamster_psr15_request(
     return $request;
 }
 
-/**
- * Ends a native PHP session the application left open.
- *
- * Under the CLI SAPI session_start() works but can never send its cookie, and
- * an active session outlives the request: the next request, from any client,
- * would find it already started and read the same $_SESSION. That is a data
- * leak between clients, so the session is written, closed and forgotten after
- * every request, and the first occurrence is reported once.
- */
-function hamster_psr15_end_native_session(): void
-{
-    static $reported = false;
-    if (session_status() !== PHP_SESSION_ACTIVE) {
-        return;
-    }
-    session_write_close();
-    $_SESSION = [];
-    session_id('');
-    if (! $reported) {
-        $reported = true;
-        fwrite(STDERR, "psr-15 worker: the application started a native PHP session; it cannot set its cookie in a worker and was closed after the request\n");
-    }
-}
-
 /** @return list<array{0:string,1:string}> */
 function hamster_psr15_headers(ResponseInterface $response): array
 {

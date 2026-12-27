@@ -21,7 +21,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 
-use crate::config::HttpLimits;
+use crate::{config::HttpLimits, response_body::STATIC_FILE_CHUNK_SIZE};
 
 /// Streams one client may have open at once. RFC 9113 recommends at least
 /// 100; a browser opens far fewer to one origin. Each stream is one request
@@ -29,17 +29,31 @@ use crate::config::HttpLimits;
 /// bounds one connection's share, not the server's.
 pub(crate) const MAX_CONCURRENT_STREAMS: u32 = 128;
 
+/// Response bytes h2 may queue for one stream before it asks its body for
+/// more. Every stream can hold this much for a client that grants a large
+/// window and stops reading, so it counts [`MAX_CONCURRENT_STREAMS`] times;
+/// hyper's default is 400 KiB.
+const MAX_SEND_BUFFER: usize = 32 * 1_024;
+
+/// File bytes the streams of one connection read ahead together, as far as
+/// [`MIN_FILE_CHUNK`] allows. See [`Activity::file_chunk`].
+const FILE_READ_AHEAD: usize = 1_024 * 1_024;
+
+/// The smallest file read: one full HTTP/2 DATA frame at the default size.
+const MIN_FILE_CHUNK: usize = 16 * 1_024;
+
 /// The connection settings for one negotiated HTTP/2 connection.
 ///
 /// The header list limit reuses the HTTP/1.1 buffer limit, so one request's
 /// header bytes are bounded the same way whichever protocol carried them.
 /// hyper's defaults already bound reset floods (pending accept resets and
-/// locally caused resets) and the send buffer per stream.
+/// locally caused resets).
 pub(crate) fn builder(limits: &HttpLimits) -> http2::Builder<TokioExecutor> {
     let mut builder = http2::Builder::new(TokioExecutor::new());
     builder
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
+        .max_send_buf_size(MAX_SEND_BUFFER)
         .max_header_list_size(u32::try_from(limits.http1_max_buffer_size()).unwrap_or(u32::MAX));
     builder
 }
@@ -60,7 +74,7 @@ pub(crate) fn builder(limits: &HttpLimits) -> http2::Builder<TokioExecutor> {
 /// A body that has handed hyper a frame, or has not yet been asked for one,
 /// waits on the client; one whose source is pending waits on the server side,
 /// which has its own deadlines.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Activity {
     active: AtomicUsize,
     begun: AtomicU64,
@@ -75,6 +89,25 @@ impl Activity {
         self.begun.fetch_add(1, Ordering::AcqRel);
         self.active.fetch_add(1, Ordering::AcqRel);
         ActiveGuard(Arc::clone(self))
+    }
+
+    /// How much one response may read from its file at a time.
+    ///
+    /// Each stream holds the frame it read last until the client makes room
+    /// for it, so a connection's streams share [`FILE_READ_AHEAD`]: a few
+    /// downloads read full chunks, and many at once read small ones.
+    pub(crate) fn file_chunk(&self) -> usize {
+        let streams = self.active.load(Ordering::Relaxed).max(1);
+        (FILE_READ_AHEAD / streams).clamp(MIN_FILE_CHUNK, STATIC_FILE_CHUNK_SIZE)
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire) > 0
+    }
+
+    /// Requests begun since the connection opened.
+    pub(crate) fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Acquire)
     }
 
     /// Completes once the connection has had no stream in flight and begun
@@ -113,6 +146,12 @@ impl Activity {
 }
 
 pub(crate) struct ActiveGuard(Arc<Activity>);
+
+impl ActiveGuard {
+    pub(crate) fn connection(&self) -> &Arc<Activity> {
+        &self.0
+    }
+}
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
@@ -193,6 +232,23 @@ where
 mod tests {
     use super::*;
     use tokio::time::{Instant, sleep, timeout};
+
+    #[test]
+    fn the_streams_of_one_connection_share_the_file_read_ahead() {
+        let activity = Arc::new(Activity::default());
+        assert_eq!(activity.file_chunk(), STATIC_FILE_CHUNK_SIZE);
+        let mut guards = Vec::new();
+        let mut held = 0;
+        for _ in 0..MAX_CONCURRENT_STREAMS {
+            guards.push(activity.begin());
+            held += activity.file_chunk();
+        }
+        assert_eq!(activity.file_chunk(), MIN_FILE_CHUNK);
+        // The worst order: each stream reads as soon as it opens.
+        assert!(held <= 5 * FILE_READ_AHEAD, "{held}");
+        guards.truncate(8);
+        assert_eq!(activity.file_chunk(), STATIC_FILE_CHUNK_SIZE);
+    }
 
     #[tokio::test]
     async fn idle_waits_for_streams_to_finish_and_for_a_quiet_period() {

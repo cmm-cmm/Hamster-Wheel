@@ -136,14 +136,17 @@ pub(crate) struct WorkerRequest {
     pub body: Vec<u8>,
 }
 
-/// The request target as the client sent it. An origin-form target (the
-/// usual case) is borrowed; only an absolute-form one is formatted.
+/// The path and query the client asked for, which is what `REQUEST_URI` holds
+/// under every SAPI (`src/fastcgi.rs` sends the same).
+///
+/// HTTP/2 and HTTP/3 always carry the scheme and authority as well, and an
+/// HTTP/1.1 client may. Those are the request's `scheme` and `Host`, which the
+/// router has already set from them.
 fn request_target(target: &Uri) -> Cow<'_, str> {
     match target.path_and_query() {
-        Some(path_and_query) if target.scheme().is_none() && target.authority().is_none() => {
-            Cow::Borrowed(path_and_query.as_str())
-        }
-        _ => Cow::Owned(target.to_string()),
+        Some(path_and_query) => Cow::Borrowed(path_and_query.as_str()),
+        // Authority form, which only CONNECT may use.
+        None => Cow::Owned(target.to_string()),
     }
 }
 
@@ -1196,27 +1199,21 @@ mod tests {
     }
 
     #[test]
-    fn request_target_matches_the_formatted_uri_it_replaces() {
-        // Before targets were borrowed, the frame carried `Uri::to_string()`.
-        for target in [
-            "/",
-            "/a/b?c=d",
-            "/a?",
-            "/a?b?c",
-            "/%E2%9C%93?q=%20",
-            "*",
-            "http://example.com",
-            "http://example.com/a?b",
-            "https://user@example.com:8443/x",
-            "example.com:443",
+    fn request_target_is_the_path_and_query_in_every_http_version() {
+        for (target, expected) in [
+            ("/", "/"),
+            ("/a/b?c=d", "/a/b?c=d"),
+            ("/a?", "/a?"),
+            ("/a?b?c", "/a?b?c"),
+            ("/%E2%9C%93?q=%20", "/%E2%9C%93?q=%20"),
+            ("*", "*"),
+            ("http://example.com", "/"),
+            ("http://example.com/a?b", "/a?b"),
+            ("https://example.com:8443/x", "/x"),
+            ("example.com:443", "example.com:443"),
         ] {
-            let uri: Uri = target.parse().unwrap();
-            assert_eq!(request_target(&uri), uri.to_string(), "{target}");
+            assert_eq!(request_target(&target.parse().unwrap()), expected);
         }
-        assert!(matches!(
-            request_target(&Uri::from_static("/a?b")),
-            Cow::Borrowed(_)
-        ));
     }
 
     #[test]

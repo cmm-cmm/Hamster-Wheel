@@ -756,8 +756,12 @@ the number of PHP workers does not change it, and a reload that changes
 
 `max_connections` bounds accepted connections owned by the process, across both
 listeners and including TLS handshakes in progress, and defaults to 1024 (valid
-range 1-65536). At the bound, Hamster stops accepting until a connection task exits;
-it does not create an application queue or reject an already accepted request.
+range 1-65536). At the bound a new connection waits until another ends;
+Hamster does not create an application queue or reject an already accepted
+request. While one waits, the connection that has been idle the longest (at
+least a second, with no request in flight) is closed to make room, so clients
+that only keep connections open cannot keep others out. The server log says so,
+at most once a minute, and `max_connections` should then be raised.
 Each connection is an open file, and so are the files, upstreams and workers
 behind it. On Linux Hamster raises its own open-file limit as far as the hard
 limit allows (PHP workers keep the one Hamster was started with). When even that
@@ -873,17 +877,17 @@ Every PHP worker pool compiled from one configuration shares one budget, since
 the resource being protected is this process's request-body memory rather than a
 pool's queue. It protects that one term and no other; see *Response bodies are
 not bounded* below before using it to size a machine. A
-request whose body does not fit the remaining budget is refused immediately with
-HTTP 503 and never waits for another request to finish, so the budget adds no
-queue and no new way for one client to block another. The reservation is taken
-before the memory it covers is allocated and is released when the request's
-bytes are dropped, including on timeout, client disconnect, queue-full and
-worker-failure paths. A declared `Content-Length` is charged in full before the
-first body byte is read, so sending slowly is not a cheaper way past the
-ceiling. That charge is what makes the aggregate bound hold and it has a cost,
-measured in *What a declared Content-Length reserves, and what that costs*
-below. Like the deadlines, the check happens before PHP pool admission and
-therefore cannot cancel a possibly-started application transaction.
+request whose declared `Content-Length` does not fit the remaining budget is
+refused with HTTP 503 before its body is read, and never waits for another
+request to finish, so the budget adds no queue and no new way for one client to
+block another. A body is charged as it arrives, ahead of the memory it takes:
+at first 8 KiB, then up to four times what has arrived, and never more than the
+declared length. A body that no longer fits while it arrives is refused the
+same way. The charge is released when the request's bytes are dropped,
+including on timeout, client disconnect, queue-full and worker-failure paths.
+See *What a request body holds while it arrives* below. Like the deadlines, the
+check happens before PHP pool admission and therefore cannot cancel a
+possibly-started application transaction.
 
 The budget reports itself three ways. At startup the server prints
 `Request body memory budget <n> bytes`, or
@@ -938,28 +942,23 @@ total transfer is slow. Consequently this is not an absolute response-lifetime
 bound; enforcing one would require a declared minimum rate or total deadline.
 Graceful shutdown retains its independent finite drain deadline.
 
-### What a declared Content-Length reserves, and what that costs
+### What a request body holds while it arrives
 
-A request that declares `Content-Length` is charged that many bytes of
-`max_body_memory` before its first body byte is read. That is what keeps a slow
-sender from being the cheap way past the ceiling, and it is why the aggregate
-bound holds at all. It has a price, and the price is not theoretical.
+A client can announce a megabyte and send one byte. Until 1.2.1 the announced
+length was charged at once, so 64 such clients held the default budget of
+64 MiB and every other POST got `503` until `body_read_timeout`. Now such a
+client holds 8 KiB: with 200 of them connected, other POSTs are answered as
+before.
 
-FACT: with `max_body_memory = 4194304` and `body_read_timeout = 20`, four
-clients that declared 1 MiB each and then sent a single byte held the entire
-budget. Every other POST received 503 for the duration, while GET requests
-continued to be answered 200. At the 64 MiB default the same denial costs an
-attacker 64 connections.
-
-A slow client therefore holds budget it has not used, for up to
-`body_read_timeout`. Configuration that affects this:
+Memory is still bounded, because no byte is stored that was not charged first.
+What remains is the budget's purpose: when the bodies that really are in memory
+fill it, the next one gets `503`.
 
 | Setting | Effect |
 |---|---|
-| `body_read_timeout` | The dominant lever. It is the length of the hold, so lowering it shortens every stalled reservation. |
-| `max_body_memory` | Raising it raises the number of concurrent stalled declarations needed, at the cost of a higher memory ceiling. |
-| `max_connections` | Caps how many stalled declarations can exist at once, but only when it is set below `max_body_memory` divided by the 1 MiB body limit. |
-| `max_body_memory = 0` | Removes the denial entirely, and with it the aggregate memory bound. |
+| `body_read_timeout` | How long an unfinished body may hold what it has sent. |
+| `max_body_memory` | More bodies at the same time, at the cost of a higher memory ceiling. |
+| `max_body_memory = 0` | No refusal, and no aggregate memory bound. |
 
 This 503 is not the per-request 413 and should not be read as one:
 

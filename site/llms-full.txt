@@ -86,7 +86,7 @@ All builds are for 64-bit Intel and AMD processors (x86-64).
 
 ## Good to know before you start
 
-- **PHP is not included.** You need it only for PHP applications. Hamster Wheel is tested with PHP 8.3 and 8.5. If you use PHP 8.5, install 8.5.12 or later, which fixes security problems in PHP itself.
+- **PHP is not included.** You need it only for PHP applications. Hamster Wheel is tested with PHP 8.3 and 8.5. If you use PHP 8.5, install 8.5.14 or later, which fixes security problems in PHP itself.
 - **Certificates are not issued automatically.** Bring your own, or get free ones from Let's Encrypt with Certbot. See [HTTPS](https://hamsterwheel.konexforge.com/docs/https/#lets-encrypt).
 - **`.htaccess` files are not read.** Rules from Apache have to be written in `hamster.toml`. See [PHP-FPM and classic PHP](https://hamsterwheel.konexforge.com/docs/php-fpm/#htaccess).
 
@@ -249,7 +249,7 @@ In `hamster.toml`, write Windows paths with forward slashes: `root = "C:/sites/s
 
 You need this only for PHP applications.
 
-1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.12 or later. Do not use the Thread Safe build.
+1. Download **PHP 8.5, x64, Non Thread Safe** from [windows.php.net](https://windows.php.net/download/), version 8.5.14 or later. Do not use the Thread Safe build.
 2. Unpack it, for example to `C:\php\8.5`.
 3. Copy `php.ini-production` to `php.ini` and turn on the extensions your application needs. Recommended: `opcache.enable_cli=1`, since workers run [without OPcache](https://hamsterwheel.konexforge.com/docs/php-workers/#opcache) otherwise.
 4. Check it: `C:\php\8.5\php.exe -v` should print the version and `NTS`.
