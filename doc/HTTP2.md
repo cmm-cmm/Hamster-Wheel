@@ -57,7 +57,9 @@ valid `Host`.
 | No progress on a response | connection dropped after one to two `write_progress_timeout` | A client can grant no flow-control window, so a response has nothing to write and the socket write deadline beneath never arms. A response body counts as waiting on the client until hyper asks it for a frame, and again after it hands one over, until hyper comes back; a body whose source is pending waits on the server side and does not count. If one waits and hyper asks no body for anything for the interval, the connection is dropped, as HTTP/1.1's write deadline drops one. Found by fuzzing (`doc/FUZZING.md`). |
 | Peer protocol errors | counted, not logged | An `h2` error the peer sent, or that h2 raised on the peer's protocol violation, is treated like an HTTP/1.1 parse error, so malformed traffic cannot become a stderr backpressure path. |
 | Shutdown | GOAWAY, then the same bounded drain as HTTP/1.1 (`header_read_timeout`) | Streams in flight finish; no new ones start. |
-| Reset floods, send buffer | hyper defaults | hyper bounds pending accept resets (20) and locally caused resets (1024), and buffers at most 400 KiB per stream. |
+| Response data held for a client | 32 KiB per stream, plus 1 MiB of file data that the connection's streams share | A client says how much it is ready to take, not how fast it reads. One stream reads a file 128 KiB at a time; the more streams are open, the smaller each one's reads, down to 16 KiB. |
+| Making room | an idle connection is closed when `max_connections` is reached and another waits | See doc/CONFIGURATION.md, `max_connections`. |
+| Reset floods | hyper defaults | hyper bounds pending accept resets (20) and locally caused resets (1024). |
 
 `body_read_timeout`, `write_progress_timeout` and lingering close keep working
 because they sit beneath TLS or in the handlers, not in the HTTP/1.1 engine.

@@ -22,6 +22,8 @@ use crate::{
     access_log::{AccessLog, MaybeObserved, event},
     admin::{AdminState, Settings as AdminSettings},
     config::{HttpLimits, PhpPoolsError, RuntimeConfig},
+    connection_room::{self, FullNotice, Room},
+    http2::{ActiveBody, ActiveGuard, Activity},
     lingering_close::{CloseSignals, LingeringClose},
     metrics::ServerMetrics,
     php_sizing::{MEMORY_LIMIT_ENV, OPCACHE_ENV, PhpSettings, WORKERS_ENV, ask_php},
@@ -97,6 +99,7 @@ impl From<PhpPoolsError> for ServerError {
 
 pub async fn run(config: Arc<RuntimeConfig>) -> Result<(), ServerError> {
     let open_files = crate::open_files::raise();
+    crate::memory_return::watch();
     // Before anything that can start a child process: an inherited descriptor
     // is inheritable until it is taken.
     let mut inherited = crate::listen_fds::Inherited::take();
@@ -674,6 +677,7 @@ impl Serving {
         &self,
         access_log: Option<Arc<AccessLog>>,
         metrics: Option<Arc<ServerMetrics>>,
+        room: Arc<Room>,
     ) -> ServeContext {
         match self {
             Self::Fixed(router, http_limits) => ServeContext {
@@ -684,6 +688,7 @@ impl Serving {
                 metrics,
                 request_id: None,
                 alt_svc: None,
+                room,
             },
             Self::Published(generations) => {
                 let serving = generations.current();
@@ -695,6 +700,7 @@ impl Serving {
                     metrics,
                     request_id: serving.request_id().cloned(),
                     alt_svc: None,
+                    room,
                 }
             }
         }
@@ -729,6 +735,8 @@ struct ServeContext {
     request_id: Option<Arc<crate::request_id::Settings>>,
     /// Set by a TLS listener that also serves HTTP/3.
     alt_svc: Option<hyper::header::HeaderValue>,
+    /// Asks this connection to end when the server is full and it is idle.
+    room: Arc<Room>,
 }
 
 /// Serves one cleartext listener. Kept as the entry point every existing
@@ -787,11 +795,30 @@ where
             .map(|endpoint| (endpoint.clone(), Arc::clone(tls)))
     });
     let endpoint = quic.as_ref().map(|(endpoint, _)| endpoint.clone());
+    // At `max_connections` one more is accepted and waits here for an idle
+    // one to end (`src/connection_room.rs`); the rest stay in the kernel's
+    // queue.
+    let room = Arc::new(Room::default());
+    let mut waiting: Option<(usize, TcpStream, SocketAddr)> = None;
+    let mut ask_at = Instant::now();
+    let mut full = FullNotice::default();
 
     loop {
+        let has_room = connections.len() < max_connections;
         tokio::select! {
-            accept_result = accept_any(&listeners, &mut next_listener), if resume_at.is_none() && connections.len() < max_connections => {
+            accept_result = async {
+                match waiting.take() {
+                    Some(accepted) => Ok(accepted),
+                    None => accept_any(&listeners, &mut next_listener).await,
+                }
+            }, if if waiting.is_some() { has_room } else { resume_at.is_none() } => {
                 let (index, stream, peer_addr) = match accept_result {
+                    Ok(accepted) if !has_room => {
+                        waiting = Some(accepted);
+                        ask_at = Instant::now();
+                        full.report(max_connections, &room);
+                        continue;
+                    }
                     Ok(accepted) => accepted,
                     // Either about that one connection or something that
                     // passes, so serving goes on.
@@ -820,7 +847,8 @@ where
                 let shutdown_rx = shutdown_rx.clone();
                 // Read here, so a connection is served by the generation that
                 // was published when it was accepted.
-                let context = serving.accept(access_log.clone(), metrics.clone());
+                let context =
+                    serving.accept(access_log.clone(), metrics.clone(), Arc::clone(&room));
 
                 connections.spawn(async move {
                     serve_connection(stream, transport, tls, accepted_at, context, shutdown_rx)
@@ -838,17 +866,25 @@ where
                     quic = None;
                     continue;
                 };
-                if connections.len() >= max_connections {
+                if !has_room {
+                    // A client that tries again finds a place.
+                    room.ask(connections.len());
+                    full.report(max_connections, &room);
                     incoming.refuse();
                     continue;
                 }
                 let accepted_at = Instant::now();
                 let tls = quic.as_ref().map(|(_, tls)| Arc::clone(tls)).expect("an endpoint that accepted");
                 let shutdown_rx = shutdown_rx.clone();
-                let context = serving.accept(access_log.clone(), metrics.clone());
+                let context =
+                    serving.accept(access_log.clone(), metrics.clone(), Arc::clone(&room));
                 connections.spawn(async move {
                     serve_quic(incoming, tls, accepted_at, context, shutdown_rx).await;
                 });
+            }
+            () = tokio::time::sleep_until(ask_at), if waiting.is_some() && !has_room => {
+                room.ask(connections.len());
+                ask_at = Instant::now() + connection_room::ASK_AGAIN;
             }
             () = tokio::time::sleep_until(resume_at.unwrap_or_else(Instant::now)), if resume_at.is_some() => {
                 resume_at = None;
@@ -862,6 +898,7 @@ where
         }
     }
 
+    drop(waiting);
     drop(listeners);
     // New QUIC connections are refused from here; established ones drain
     // with the TCP ones below.
@@ -927,8 +964,11 @@ async fn serve_quic(
 ) {
     let _connection = context.metrics.clone().map(ConnectionGuard::new);
     let deadline = accepted_at + tls.handshake_timeout();
+    let room = Arc::clone(&context.room);
+    let nothing = Activity::default();
     let accepted = tokio::select! {
         accepted = tls.quic_handshake(incoming, deadline) => accepted,
+        () = room.needed_by(&nothing) => None,
         _ = shutdown.wait_for(|stop| *stop) => None,
     };
     let Some((connection, scope)) = accepted else {
@@ -945,7 +985,7 @@ async fn serve_quic(
         ConnectionInfo::new(transport, Scheme::Https),
         Some(scope),
     );
-    crate::http3::serve(connection, requests, http_limits, deadline, shutdown).await;
+    crate::http3::serve(connection, requests, http_limits, deadline, room, shutdown).await;
 }
 
 async fn serve_connection(
@@ -1014,8 +1054,11 @@ async fn serve_tls(
     // shutdown cancels the handshake at once because there is no request to
     // drain. Either way the socket and rustls state drop with this future.
     let deadline = accepted_at + tls.handshake_timeout();
+    // Until the handshake is done there is nothing in flight.
+    let nothing = Activity::default();
     let accepted = tokio::select! {
         accepted = tls.handshake(stream, deadline) => accepted,
+        () = context.room.needed_by(&nothing) => None,
         _ = shutdown.wait_for(|stop| *stop) => None,
     };
     if let Some((stream, scope)) = accepted {
@@ -1052,6 +1095,7 @@ where
         metrics: None,
         request_id: config.request_id().cloned(),
         alt_svc: None,
+        room: Arc::default(),
     };
     let transport = TransportInfo::new(
         SocketAddr::from(([127, 0, 0, 1], 40_000)),
@@ -1111,6 +1155,7 @@ impl RequestService {
     pub(crate) fn call(
         &self,
         mut request: hyper::Request<RequestBody>,
+        in_flight: Option<ActiveGuard>,
     ) -> impl Future<Output = Result<hyper::Response<MaybeObserved>, std::convert::Infallible>>
     + Send
     + use<> {
@@ -1166,6 +1211,7 @@ impl RequestService {
                 start,
                 metrics.as_ref(),
                 response,
+                in_flight,
             ))
         }
     }
@@ -1189,6 +1235,7 @@ where
         metrics: None,
         request_id: config.request_id().cloned(),
         alt_svc: None,
+        room: Arc::default(),
     };
     let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
     let transport_info = TransportInfo::new(peer, SocketAddr::from(([127, 0, 0, 1], 8_443)));
@@ -1204,6 +1251,7 @@ where
         requests,
         http_limits,
         Instant::now() + std::time::Duration::from_secs(5),
+        Arc::default(),
         shutdown,
     )
     .await;
@@ -1230,7 +1278,11 @@ async fn serve_http<I>(
     // Only HTTP/1.1 can switch protocols on the connection itself.
     let tunnels = (!http2).then(crate::tunnel::TunnelSlot::default);
     let request_tunnels = tunnels.clone();
+    let room = Arc::clone(&context.room);
     let requests = RequestService::new(context, connection_info, scope);
+    let activity = Arc::new(Activity::default());
+    // HTTP/2 counts its streams below, where their bodies are wrapped anyway.
+    let requests_in_flight = (!http2).then(|| Arc::clone(&activity));
     let service =
         hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
             // Whether this request may leave body bytes unread when the
@@ -1246,10 +1298,12 @@ async fn serve_http<I>(
             }
             // Returned as is: wrapping it in another future would copy the
             // whole request state once more per request.
-            requests.call(request.map(RequestBody::Hyper))
+            requests.call(
+                request.map(RequestBody::Hyper),
+                requests_in_flight.as_ref().map(Activity::begin),
+            )
         });
     if http2 {
-        let activity = Arc::new(crate::http2::Activity::default());
         let streams = Arc::clone(&activity);
         let service =
             hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
@@ -1257,7 +1311,10 @@ async fn serve_http<I>(
                 let response = service.call(request);
                 async move {
                     response.await.map(|response| {
-                        response.map(|body| crate::http2::ActiveBody::new(body, guard))
+                        response.map(|mut body| {
+                            body.share_connection(guard.connection());
+                            ActiveBody::new(body, guard)
+                        })
                     })
                 }
             });
@@ -1282,6 +1339,10 @@ async fn serve_http<I>(
             // deadline beneath never arms. Drop the connection after the same
             // interval of zero progress, as HTTP/1.1's write deadline does.
             () = activity.stalled(http_limits.write_progress_timeout()) => {}
+            () = room.needed_by(&activity) => {
+                connection.as_mut().graceful_shutdown();
+                connection_room::leave(connection.as_mut()).await;
+            }
             close = async {
                 tokio::select! {
                     () = activity.idle(period) => true,
@@ -1332,6 +1393,10 @@ async fn serve_http<I>(
                     transport.local_addr()
                 );
             }
+        }
+        () = room.needed_by(&activity) => {
+            connection.as_mut().graceful_shutdown();
+            connection_room::leave(connection.as_mut()).await;
         }
         // `wait_for` also sees a stop signalled before this connection began
         // serving, for example while its TLS handshake was completing.
@@ -1580,7 +1645,11 @@ fn report_php_settings(config: &RuntimeConfig, php_settings: &BTreeMap<String, P
                     opcache.summary(),
                     sizing.opcache_source()
                 );
-                if let Some(warning) = opcache.warning(sizing.opcache, pool.shares_opcache()) {
+                for warning in opcache
+                    .security_warning()
+                    .into_iter()
+                    .chain(opcache.warning(sizing.opcache, pool.shares_opcache()))
+                {
                     log_warn!("PHP worker pool {label} {warning}");
                 }
             }
@@ -2876,8 +2945,9 @@ mod tests {
         let (listen_addr, shutdown_tx, server) =
             start_budget_server(limits, Arc::clone(&budget), None).await;
 
-        // A declared body charges the budget before a byte of it arrives, so
-        // sending slowly cannot be the cheap way past the ceiling.
+        // A body is charged by what arrived, so a client cannot shut others
+        // out by declaring a length and sending a byte.
+        const TRICKLE: usize = 8 * 1_024;
         let mut slow = connect(listen_addr).await;
         slow.write_all(
             format!("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {BODY}\r\n\r\n")
@@ -2886,7 +2956,7 @@ mod tests {
         .await
         .expect("write head only");
         slow.write_all(b"x").await.expect("write one body byte");
-        wait_for_reserved(&budget, BODY, "charging a declared body up front").await;
+        wait_for_reserved(&budget, TRICKLE, "charging what arrived").await;
 
         let head = tokio::time::timeout(Duration::from_secs(2), read_response_head(&mut slow))
             .await
@@ -2912,7 +2982,7 @@ mod tests {
             .write_all(b"x")
             .await
             .expect("write one body byte");
-        wait_for_reserved(&budget, BODY, "charging the vanishing client").await;
+        wait_for_reserved(&budget, TRICKLE, "charging the vanishing client").await;
         drop(vanishing);
         wait_for_reserved(&budget, 0, "a disconnected body").await;
 

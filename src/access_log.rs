@@ -45,7 +45,12 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{metrics::ServerMetrics, response_body::ResponseBody, transport::ConnectionInfo};
+use crate::{
+    http2::{ActiveGuard, Activity},
+    metrics::ServerMetrics,
+    response_body::ResponseBody,
+    transport::ConnectionInfo,
+};
 
 /// Queue depth when an operator does not choose one.
 pub const DEFAULT_QUEUE_CAPACITY: usize = 1_024;
@@ -562,7 +567,9 @@ pub(crate) struct ErrorReason(pub(crate) &'static str);
 /// `Plain` exists so that a server with neither consumer keeps the body it
 /// already had: the only cost is one enum branch per frame.
 pub(crate) enum MaybeObserved {
-    Plain(ResponseBody),
+    /// The guard counts the request as in flight on its connection until the
+    /// body is dropped (HTTP/1.1; the other versions keep their own).
+    Plain(ResponseBody, #[allow(dead_code)] Option<ActiveGuard>),
     Observed(ObservedBody),
 }
 
@@ -575,10 +582,11 @@ impl MaybeObserved {
         start: Option<RequestStart>,
         metrics: Option<&Arc<ServerMetrics>>,
         response: Response<ResponseBody>,
+        in_flight: Option<ActiveGuard>,
     ) -> Response<Self> {
         let logging = log.zip(start);
         if logging.is_none() && metrics.is_none() {
-            return response.map(Self::Plain);
+            return response.map(|body| Self::Plain(body, in_flight));
         }
         let head_micros = started.elapsed().as_micros() as u64;
         let status = response.status();
@@ -611,6 +619,7 @@ impl MaybeObserved {
                 })),
                 bytes: 0,
                 ended: false,
+                _in_flight: in_flight,
             })
         })
     }
@@ -628,6 +637,16 @@ fn default_error_reason(status: StatusCode) -> Option<&'static str> {
     }
 }
 
+impl MaybeObserved {
+    /// See [`ResponseBody::share_connection`].
+    pub(crate) fn share_connection(&mut self, connection: &Arc<Activity>) {
+        match self {
+            Self::Plain(body, _) => body.share_connection(connection),
+            Self::Observed(body) => body.inner.share_connection(connection),
+        }
+    }
+}
+
 impl Body for MaybeObserved {
     type Data = Bytes;
     type Error = io::Error;
@@ -637,21 +656,21 @@ impl Body for MaybeObserved {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         match self.get_mut() {
-            Self::Plain(body) => Pin::new(body).poll_frame(cx),
+            Self::Plain(body, _) => Pin::new(body).poll_frame(cx),
             Self::Observed(body) => Pin::new(body).poll_frame(cx),
         }
     }
 
     fn is_end_stream(&self) -> bool {
         match self {
-            Self::Plain(body) => body.is_end_stream(),
+            Self::Plain(body, _) => body.is_end_stream(),
             Self::Observed(body) => body.inner.is_end_stream(),
         }
     }
 
     fn size_hint(&self) -> SizeHint {
         match self {
-            Self::Plain(body) => body.size_hint(),
+            Self::Plain(body, _) => body.size_hint(),
             Self::Observed(body) => body.inner.size_hint(),
         }
     }
@@ -681,6 +700,7 @@ pub(crate) struct ObservedBody {
     pending: Option<Box<Pending>>,
     bytes: u64,
     ended: bool,
+    _in_flight: Option<ActiveGuard>,
 }
 
 impl ObservedBody {

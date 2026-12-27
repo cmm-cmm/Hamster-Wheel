@@ -49,7 +49,8 @@ off by default.
 | Client unidirectional streams | 8 | Control + two QPACK streams, with room for reserved (grease) types. Push is never enabled. |
 | Header section | `http1_max_buffer_size` | Same bound as HTTP/1.1 and HTTP/2 (SETTINGS_MAX_FIELD_SECTION_SIZE). |
 | Handshake | `server.tls.handshake_timeout`, total, from the first packet | Covers the QUIC/TLS handshake and the HTTP/3 SETTINGS exchange. |
-| Admission | `max_connections`, shared with TCP | A QUIC connection holds a slot from its first packet. At the bound a new one is refused at once with CONNECTION_REFUSED, instead of waiting in the endpoint's queue with its packets buffered (TCP waits in the kernel's backlog instead). |
+| Admission | `max_connections`, shared with TCP | A QUIC connection holds a slot from its first packet. At the bound a new one is refused at once with CONNECTION_REFUSED (an idle QUIC connection makes room for a waiting TCP one, as in doc/CONFIGURATION.md), instead of waiting in the endpoint's queue with its packets buffered (TCP waits in the kernel's backlog instead). |
+| Response data held for a client | 4 MiB of unacknowledged data per connection, plus 1 MiB of file data that its streams share | Enough for 300 Mbit/s to one client 100 ms away. |
 | Request head | `header_read_timeout` per stream | A stream that never sends HEADERS is dropped, like an HTTP/1.1 connection that never sends a request line. |
 | Idle connection | closed (GOAWAY) after one to two `header_read_timeout` with no request in flight | The same rule as HTTP/2 (`http2::Activity`). QUIC's own idle timeout is `header_read_timeout`, with a server PING every half of it so a request waiting on PHP is not cut. |
 | No progress on a response | stream reset (`H3_REQUEST_CANCELLED`) after `write_progress_timeout` | Each write (head, DATA, trailers, FIN) is bounded; a client that grants no flow-control credit cannot hold a stream and its response. The connection lives on. |

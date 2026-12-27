@@ -116,6 +116,25 @@ impl BodyBudget {
         })
     }
 
+    /// Whether `bytes` more would fit now. Counts a refusal when they do not;
+    /// charges nothing when they do.
+    ///
+    /// For a body that only announced its length: refusing it before it is
+    /// sent spares both sides the transfer, but holding room for it would let
+    /// a client reserve the budget without sending anything.
+    pub(crate) fn admits(&self, bytes: usize) -> bool {
+        let fits = !self.is_enabled()
+            || self
+                .reserved
+                .load(Ordering::Relaxed)
+                .checked_add(bytes)
+                .is_some_and(|total| total <= self.limit);
+        if !fits {
+            self.report_refusal();
+        }
+        fits
+    }
+
     fn acquire(&self, extra: usize) -> bool {
         if extra == 0 {
             return true;
