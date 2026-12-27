@@ -3,7 +3,7 @@
 //! graceful shutdown and the write deadline on a stalled stream.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     sync::Arc,
     time::Duration,
 };
@@ -36,15 +36,33 @@ struct Server {
     task: JoinHandle<std::io::Result<()>>,
 }
 
+/// Listens on a free TCP port whose number is free for UDP as well.
+///
+/// The system picks the number for TCP alone. Windows keeps separate ranges
+/// of UDP ports back for itself, 100 or more numbers in a row, so a number
+/// that TCP may have can be refused for UDP. The refused listeners stay open
+/// until one fits, so that the system has to move on to other numbers.
+async fn tcp_listener_with_free_udp_port() -> TcpListener {
+    let mut refused = Vec::new();
+    for _ in 0..2_000 {
+        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind TLS listener");
+        if UdpSocket::bind(socket.local_addr().expect("TLS address")).is_ok() {
+            return socket;
+        }
+        refused.push(socket);
+    }
+    panic!("no port number is free for both TCP and UDP");
+}
+
 impl Server {
     async fn start(
         router: HostRouter,
         limits: HttpLimits,
         tls: impl FnOnce(SocketAddr) -> Arc<TlsListener>,
     ) -> Self {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("bind TLS listener");
+        let socket = tcp_listener_with_free_udp_port().await;
         let tcp = socket.local_addr().expect("TLS address");
         let tls = tls(tcp);
         if tls.http3() {

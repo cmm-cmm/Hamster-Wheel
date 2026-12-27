@@ -114,7 +114,7 @@ hamster_ready($stdin, $stdout, static function () use ($kernel): void {
         }
     }
 });
-$process = new HamsterProcessState('symfony worker');
+$process = new HamsterProcessState('symfony worker', reportSessions: false);
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {

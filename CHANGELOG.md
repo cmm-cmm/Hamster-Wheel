@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **No log line about native sessions under Symfony**, which is built on them and sets their cookie itself.
+
 ## [1.2.2] - 2026-12-27
 
 Stability and security fixes. **Upgrade if Hamster serves HTTPS, or if Laravel or Symfony code uses PHP's own sessions.** A 1.2.1 configuration keeps working unchanged, no setting is new, and none is needed.

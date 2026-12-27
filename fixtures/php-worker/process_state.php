@@ -40,9 +40,12 @@ final class HamsterProcessState
 
     private bool $sessions;
 
-    private bool $reportedSession = false;
-
-    public function __construct(private readonly string $label)
+    /**
+     * @param bool $reportSessions whether to say that a native session was
+     *     left open. Symfony is built on native sessions and sets their cookie
+     *     itself, so there it means nothing.
+     */
+    public function __construct(private readonly string $label, private bool $reportSessions = true)
     {
         $this->executionTime = (string) ini_get('max_execution_time');
         $this->memoryLimit = (string) ini_get('memory_limit');
@@ -120,8 +123,8 @@ final class HamsterProcessState
     {
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
-            if (! $this->reportedSession) {
-                $this->reportedSession = true;
+            if ($this->reportSessions) {
+                $this->reportSessions = false;
                 fwrite(STDERR, "{$this->label}: the application started a native PHP session; it cannot set its cookie in a worker and was closed after the request (reported once per worker)\n");
             }
         }
