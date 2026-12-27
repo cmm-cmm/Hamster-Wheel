@@ -1325,51 +1325,52 @@ async fn serve_http<I>(
         // same interval to a connection with nothing in flight.
         let period = http_limits.header_read_timeout();
         tokio::select! {
-            result = &mut connection => {
-                if let Err(error) = result && should_report_connection_error(&error) {
-                    log_warn!(
-                        "failed to serve connection from {} to {}: {error}",
-                        transport.peer_addr(),
-                        transport.local_addr()
-                    );
-                }
-            }
-            // A client that grants no flow-control window, or stops reading,
-            // leaves a response with nothing to write, so the socket write
-            // deadline beneath never arms. Drop the connection after the same
-            // interval of zero progress, as HTTP/1.1's write deadline does.
-            () = activity.stalled(http_limits.write_progress_timeout()) => {}
-            () = room.needed_by(&activity) => {
-                connection.as_mut().graceful_shutdown();
-                connection_room::leave(connection.as_mut()).await;
-            }
-            close = async {
-                tokio::select! {
-                    () = activity.idle(period) => true,
-                    stopped = shutdown.wait_for(|stop| *stop) => {
-                        if stopped.is_ok() {
-                            close_signals.server_stopping();
+                    result = &mut connection => {
+                        if let Err(error) = result && should_report_connection_error(&error) {
+                            log_warn!(
+                                "failed to serve connection from {} to {}: {error}",
+                                transport.peer_addr(),
+                                transport.local_addr()
+                            );
                         }
-                        stopped.is_ok()
+                    }
+                    // A client that grants no flow-control window, or stops reading,
+                    // leaves a response with nothing to write, so the socket write
+                    // deadline beneath never arms. Drop the connection after the same
+                    // interval of zero progress, as HTTP/1.1's write deadline does.
+                    () = activity.stalled(http_limits.write_progress_timeout()) => {}
+                    () = room.needed_by(&activity) => {
+                        connection.as_mut().graceful_shutdown();
+                        connection_room::leave(connection.as_mut(), connection_room::LEAVE_AFTER_GOODBYE)
+        .await;
+                    }
+                    close = async {
+                        tokio::select! {
+                            () = activity.idle(period) => true,
+                            stopped = shutdown.wait_for(|stop| *stop) => {
+                                if stopped.is_ok() {
+                                    close_signals.server_stopping();
+                                }
+                                stopped.is_ok()
+                            }
+                        }
+                    } => {
+                        if close {
+                            // GOAWAY: no new streams; streams in flight finish within
+                            // the same bounded drain HTTP/1.1 uses.
+                            connection.as_mut().graceful_shutdown();
+                            if let Ok(Err(error)) = timeout(period, connection.as_mut()).await
+                                && should_report_connection_error(&error)
+                            {
+                                log_debug!(
+                                    "failed to gracefully close connection from {} to {}: {error}",
+                                    transport.peer_addr(),
+                                    transport.local_addr()
+                                );
+                            }
+                        }
                     }
                 }
-            } => {
-                if close {
-                    // GOAWAY: no new streams; streams in flight finish within
-                    // the same bounded drain HTTP/1.1 uses.
-                    connection.as_mut().graceful_shutdown();
-                    if let Ok(Err(error)) = timeout(period, connection.as_mut()).await
-                        && should_report_connection_error(&error)
-                    {
-                        log_debug!(
-                            "failed to gracefully close connection from {} to {}: {error}",
-                            transport.peer_addr(),
-                            transport.local_addr()
-                        );
-                    }
-                }
-            }
-        }
         return;
     }
     let mut builder = http1::Builder::new();
@@ -1385,50 +1386,51 @@ async fn serve_http<I>(
     tokio::pin!(connection);
 
     tokio::select! {
-        result = &mut connection => {
-            if let Err(error) = result && should_report_connection_error(&error) {
-                log_warn!(
-                    "failed to serve connection from {} to {}: {error}",
-                    transport.peer_addr(),
-                    transport.local_addr()
-                );
-            }
-        }
-        () = room.needed_by(&activity) => {
-            connection.as_mut().graceful_shutdown();
-            connection_room::leave(connection.as_mut()).await;
-        }
-        // `wait_for` also sees a stop signalled before this connection began
-        // serving, for example while its TLS handshake was completing.
-        stopped = async { shutdown.wait_for(|stop| *stop).await.is_ok() } => {
-            if stopped {
-                close_signals.server_stopping();
-                connection.as_mut().graceful_shutdown();
-                // Graceful shutdown stops accepting another request but a peer
-                // that no longer reads a streaming response can otherwise hold
-                // this connection task, its file handle, and process shutdown
-                // forever. The ordinary header deadline is the connection's
-                // existing maximum idle lifetime; use the same finite interval
-                // to drain, then drop the connection and response body. Dropping
-                // an HTTP future still cannot cancel or replay an owned worker
-                // transaction; the pool's cancellation contract remains the
-                // authority for application work.
-                if let Ok(Err(error)) = timeout(
-                    http_limits.header_read_timeout(),
-                    connection.as_mut(),
-                )
-                .await
-                    && should_report_connection_error(&error)
-                {
-                    log_debug!(
-                        "failed to gracefully close connection from {} to {}: {error}",
+            result = &mut connection => {
+                if let Err(error) = result && should_report_connection_error(&error) {
+                    log_warn!(
+                        "failed to serve connection from {} to {}: {error}",
                         transport.peer_addr(),
                         transport.local_addr()
                     );
                 }
             }
+            () = room.needed_by(&activity) => {
+                connection.as_mut().graceful_shutdown();
+                connection_room::leave(connection.as_mut(), connection_room::LEAVE_AFTER_WRITING)
+    .await;
+            }
+            // `wait_for` also sees a stop signalled before this connection began
+            // serving, for example while its TLS handshake was completing.
+            stopped = async { shutdown.wait_for(|stop| *stop).await.is_ok() } => {
+                if stopped {
+                    close_signals.server_stopping();
+                    connection.as_mut().graceful_shutdown();
+                    // Graceful shutdown stops accepting another request but a peer
+                    // that no longer reads a streaming response can otherwise hold
+                    // this connection task, its file handle, and process shutdown
+                    // forever. The ordinary header deadline is the connection's
+                    // existing maximum idle lifetime; use the same finite interval
+                    // to drain, then drop the connection and response body. Dropping
+                    // an HTTP future still cannot cancel or replay an owned worker
+                    // transaction; the pool's cancellation contract remains the
+                    // authority for application work.
+                    if let Ok(Err(error)) = timeout(
+                        http_limits.header_read_timeout(),
+                        connection.as_mut(),
+                    )
+                    .await
+                        && should_report_connection_error(&error)
+                    {
+                        log_debug!(
+                            "failed to gracefully close connection from {} to {}: {error}",
+                            transport.peer_addr(),
+                            transport.local_addr()
+                        );
+                    }
+                }
+            }
         }
-    }
     // A switched protocol carries on, on this task, so the socket stays
     // counted until it closes. A stop ends it at once: a tunnel has no
     // request boundary to drain to, and WebSocket clients reconnect.

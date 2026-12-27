@@ -35,9 +35,14 @@ const QUIET: Duration = Duration::from_secs(1);
 /// How often the accept loop asks again while a connection waits for room.
 pub(crate) const ASK_AGAIN: Duration = Duration::from_millis(250);
 
-/// What a connection that gave its place may take to write out the end of its
-/// last response.
-const LEAVE: Duration = Duration::from_secs(2);
+/// What an HTTP/1.1 connection that gave its place may take to end. One with
+/// nothing to write ends at once; a slow client's last response can be written
+/// by the application and still be on its way.
+pub(crate) const LEAVE_AFTER_WRITING: Duration = Duration::from_secs(10);
+
+/// The same for HTTP/2 and HTTP/3, where even an idle connection first says
+/// goodbye and waits for the client's answer.
+pub(crate) const LEAVE_AFTER_GOODBYE: Duration = Duration::from_secs(2);
 
 /// Between two log lines about a full server.
 const NOTICE_PERIOD: Duration = Duration::from_mins(1);
@@ -110,8 +115,8 @@ impl Room {
 }
 
 /// Lets a connection that gives its place finish what it still has to write.
-pub(crate) async fn leave<F: Future>(connection: F) {
-    let _ = timeout(LEAVE, connection).await;
+pub(crate) async fn leave<F: Future>(connection: F, limit: Duration) {
+    let _ = timeout(limit, connection).await;
 }
 
 /// Says that the server is full, at most once per [`NOTICE_PERIOD`].

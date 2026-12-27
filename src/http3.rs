@@ -34,7 +34,7 @@ use tokio::{
 
 use crate::{
     config::HttpLimits,
-    connection_room::Room,
+    connection_room::{LEAVE_AFTER_GOODBYE, Room, leave},
     http2::{ActiveGuard, Activity, MAX_CONCURRENT_STREAMS},
     request_body::{RequestBody, RequestBodyError},
     server::RequestService,
@@ -149,7 +149,7 @@ pub(crate) async fn serve_transport<C>(
             },
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
             () = &mut needed => {
-                crate::connection_room::leave(h3.shutdown(0)).await;
+                leave(h3.shutdown(0), LEAVE_AFTER_GOODBYE).await;
                 break;
             }
             () = activity.idle(period) => {
