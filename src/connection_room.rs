@@ -16,7 +16,7 @@
 
 use std::{
     pin::pin,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicIsize, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -47,8 +47,8 @@ pub(crate) struct Room {
     question: Notify,
     quiet: Duration,
     /// Connections that may still pass the current question on, so that one
-    /// question does not go round a busy server for ever.
-    passes: AtomicUsize,
+    /// question does not go round a busy server for ever. Below zero: none.
+    passes: AtomicIsize,
     gave_way: AtomicU64,
 }
 
@@ -63,14 +63,17 @@ impl Room {
         Self {
             question: Notify::new(),
             quiet,
-            passes: AtomicUsize::new(0),
+            passes: AtomicIsize::new(0),
             gave_way: AtomicU64::new(0),
         }
     }
 
     /// Asks the connections, `open` of them, whether one can end.
     pub(crate) fn ask(&self, open: usize) {
-        self.passes.store(open, Ordering::Relaxed);
+        self.passes.store(
+            isize::try_from(open).unwrap_or(isize::MAX),
+            Ordering::Relaxed,
+        );
         self.question.notify_one();
     }
 
@@ -94,13 +97,7 @@ impl Room {
             // next to hear it is another connection.
             question.set(self.question.notified());
             question.as_mut().enable();
-            if self
-                .passes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok()
-            {
+            if self.passes.fetch_sub(1, Ordering::Relaxed) > 0 {
                 self.question.notify_one();
             }
         }
