@@ -517,7 +517,7 @@ component of RSS, bound the connection component separately, and read
 
 ### The cost of charging a declared Content-Length
 
-(After 1.2.1 a body is charged by what arrives; see doc/CONFIGURATION.md,
+(Since 1.2.2 a body is charged by what arrives; see doc/CONFIGURATION.md,
 *What a request body holds while it arrives*. This section records how it was.)
 
 Charging the declared `Content-Length` before the first body byte is read is what

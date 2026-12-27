@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-27
+
+Stability and security fixes. **Upgrade if Hamster serves HTTPS, or if Laravel or Symfony code uses PHP's own sessions.** A 1.2.1 configuration keeps working unchanged, no setting is new, and none is needed.
+
 ### Added
 - **A warning about a PHP without the security fixes of December 17, 2026**: at start and in `--validate`, for a worker pool whose PHP was built before them. A distribution's older version with the fixes built in is not reported. The documentation now asks for PHP 8.5.14, 8.4.29, 8.3.38, 8.2.37 or 8.6.1.
 
@@ -216,6 +220,7 @@ First public multi-platform release on `main` (Windows x86_64 ZIP, Linux x86_64 
 
 - Initial Rust HTTP core, routing, static file serving, configuration compilation, and PHP worker prototype milestones (`v0.2.0`, `v0.3.0`, `v0.3.1`).
 
+[1.2.2]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cmm-cmm/Hamster-Wheel/compare/v1.1.0...v1.1.1
