@@ -9,8 +9,9 @@ declare(strict_types=1);
  * every service tagged `kernel.reset` (through `services_resetter`) before the
  * next request, and the session listener reads the session cookie from the
  * Request and writes it to the Response instead of relying on the SAPI. This
- * adapter therefore adds no reset of its own. It owns what a SAPI would: the
- * request superglobal work (adapter_support.php), the protocol pipe, upload
+ * adapter therefore adds no reset of the application's own state. It owns what a SAPI would: the
+ * request superglobal work (adapter_support.php), PHP's process state
+ * (process_state.php), the protocol pipe, upload
  * temporaries, and the commit point.
  *
  * Environment:
@@ -41,6 +42,7 @@ require __DIR__ . '/protocol.php';
 hamster_report_fatal_errors();
 require __DIR__ . '/adapter_support.php';
 require __DIR__ . '/httpfoundation.php';
+require __DIR__ . '/process_state.php';
 
 use Symfony\Component\Dotenv\Dotenv;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -112,6 +114,7 @@ hamster_ready($stdin, $stdout, static function () use ($kernel): void {
         }
     }
 });
+$process = new HamsterProcessState('symfony worker');
 
 while (($frame = hamster_read_frame($stdin)) !== null) {
     if (ord($frame[0]) === HAMSTER_SHUTDOWN) {
@@ -162,7 +165,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
     }
     $late = '';
     if ($failure === null) {
-        $late = hamster_guard_output(static function () use ($kernel, $request, $response, $streamed, &$body, &$failure): void {
+        $late = hamster_guard_output(static function () use ($kernel, $request, $response, $streamed, $process, &$body, &$failure): void {
             try {
                 if (! $streamed) {
                     $body = hamster_response_body($response);
@@ -171,6 +174,7 @@ while (($frame = hamster_read_frame($stdin)) !== null) {
                     $kernel->terminate($request, $response);
                 }
                 hamster_discard_uploads();
+                $process->restore();
             } catch (Throwable $error) {
                 $failure = $error;
             }

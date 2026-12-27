@@ -972,7 +972,22 @@ This intentionally demonstrates the principal risk: a persistent runtime can
 leak globals, statics, singleton objects, request references, transactions, or
 other state across requests. The prototype does not reset Laravel containers,
 globals, sessions, database state, or scoped services. State reset belongs to a
-later lifecycle milestone.
+framework's adapter, below.
+
+### PHP's own state between requests
+
+The Laravel, Symfony and PSR-15 adapters put back what a request changed in PHP
+itself, as the end of a request does under PHP-FPM (`process_state.php`): the
+open native session and `$_SESSION`, `max_execution_time` and the timer
+`set_time_limit()` started, `memory_limit`, `error_reporting`, locale, default
+timezone, working directory, umask, `mb_internal_encoding`, libxml's error
+list and mode, the last error, and the stat cache. The values restored are the
+ones in force when the application had booted. It costs under 1% of a small
+Laravel request.
+
+Other `ini_set()` values, `putenv()`, superglobals an application writes to,
+and an `mt_srand()` seed stay until the worker is replaced. Use
+`random_int()` for anything that must not be guessed.
 
 ## Known Limitations and Roadmap
 

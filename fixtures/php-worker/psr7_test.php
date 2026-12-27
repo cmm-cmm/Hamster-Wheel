@@ -121,14 +121,6 @@ check('response headers flattened in order', hamster_psr15_headers($response), [
     ['X-Kept', 'yes'],
 ]);
 
-ini_set('session.save_path', sys_get_temp_dir());
-session_start();
-$_SESSION['leak'] = 'from the previous client';
-fwrite(STDERR, '');
-hamster_psr15_end_native_session();
-check('native session closed', session_status(), PHP_SESSION_NONE);
-check('native session data forgotten', $_SESSION, []);
-
 if ($failures > 0) {
     fwrite(STDERR, "{$failures} of {$checks} checks failed\n");
     exit(1);

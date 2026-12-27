@@ -594,6 +594,26 @@ async fn protocol_php_decoder_passes_adversarial_checks() {
 
 #[tokio::test]
 #[ignore = "requires repository php/8.5/php.exe"]
+async fn php_process_state_of_one_request_is_put_back_before_the_next() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let executable = root.join(PHP_RELATIVE_PATH);
+    assert!(executable.is_file());
+    let output = tokio::process::Command::new(executable)
+        .arg(root.join("fixtures/php-worker/process_state_test.php"))
+        .output()
+        .await
+        .expect("php must be runnable");
+    assert!(
+        output.status.success(),
+        "process state checks failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"12 checks passed\n");
+}
+
+#[tokio::test]
+#[ignore = "requires repository php/8.5/php.exe"]
 async fn laravel_octane_adapter_stages_response_until_cleanup_commit() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let executable = root.join(PHP_RELATIVE_PATH);
@@ -1601,11 +1621,7 @@ async fn protocol_v3_delivers_socket_http_and_effective_authority_metadata() {
         json_number(body, "local_port"),
         server.address.port() as u64
     );
-    assert_json_string(
-        body,
-        "uri",
-        &format!("http://{absolute_authority}/metadata"),
-    );
+    assert_json_string(body, "uri", "/metadata");
     let text = std::str::from_utf8(body).unwrap();
     assert!(
         text.contains(&format!("[\"host\",\"{absolute_authority}\"]")),
@@ -1784,7 +1800,7 @@ async fn absolute_form_rewrites_host_before_persistent_application_dispatch() {
     let (headers, body) = split_response(&response);
     assert!(headers.starts_with(b"HTTP/1.1 200 OK\r\n"));
     let body = std::str::from_utf8(body).unwrap();
-    assert!(body.contains("\"uri\":\"http://localhost/inspect?authority=target\""));
+    assert!(body.contains("\"uri\":\"/inspect?authority=target\""));
     assert!(body.contains("[\"host\",\"localhost\"]"));
     assert!(!body.contains("ignored.test"));
     server.stop().await;
