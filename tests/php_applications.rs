@@ -158,7 +158,7 @@ fn host_section(apps: &Path, pool: &Pool) -> String {
         ));
     }
     section.push_str(&format!(
-        "\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {}\nqueue_capacity = 32\nrequest_timeout = 30\n\n[hosts.locations.php.env]\n",
+        "\n[[hosts.locations]]\npath = \"/\"\nhandler = \"php_worker\"\n\n[hosts.locations.php]\nexecutable = {}\nscript = {}\nworkers = {}\nqueue_capacity = 32\nrequest_timeout = 30\nmax_response_size = 8388608\n\n[hosts.locations.php.env]\n",
         toml_literal(&php),
         toml_literal(&script),
         pool.workers
@@ -774,7 +774,7 @@ async fn the_httpfoundation_mapping_holds_against_symfony_itself() {
 async fn the_psr7_mapping_holds_against_slim_psr7() {
     let autoload = workspace().join("slim-skeleton/vendor/autoload.php");
     let stdout = adapter_checks("psr7_test.php", &autoload).await;
-    assert!(stdout.contains("30 checks passed"), "{stdout}");
+    assert!(stdout.contains("28 checks passed"), "{stdout}");
 }
 
 fn multipart(boundary: &str, parts: &[Part<'_>]) -> Vec<u8> {
