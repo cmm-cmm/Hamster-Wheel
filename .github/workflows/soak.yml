@@ -31,9 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install PHP CLI and FPM, and oha
         run: |
@@ -71,21 +71,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install PHP 8.5 NTS and oha
         shell: pwsh
         run: |
-          # The newest 8.5 NTS x64 build from windows.php.net (8.5.12 or later:
+          # The newest 8.5 NTS x64 build from windows.php.net (8.5.14 or later:
           # AGENTS.md). Its SHA-256 is checked against the release listing.
           $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
           $build = $releases.'8.5'.'nts-vs17-x64'
           if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
-          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.14') { throw "PHP $($releases.'8.5'.version) is older than 8.5.14" }
           $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
           Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
@@ -127,9 +127,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install PHP, Laravel's extensions and oha
         run: |
@@ -168,9 +168,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install PHP 8.5 NTS and oha
         shell: pwsh
@@ -179,7 +179,7 @@ jobs:
           $releases = Invoke-RestMethod https://windows.php.net/downloads/releases/releases.json
           $build = $releases.'8.5'.'nts-vs17-x64'
           if (-not $build) { throw 'no PHP 8.5 NTS x64 build listed' }
-          if ([version]$releases.'8.5'.version -lt [version]'8.5.12') { throw "PHP $($releases.'8.5'.version) is older than 8.5.12" }
+          if ([version]$releases.'8.5'.version -lt [version]'8.5.14') { throw "PHP $($releases.'8.5'.version) is older than 8.5.14" }
           $zip = Join-Path $env:RUNNER_TEMP 'php.zip'
           Invoke-WebRequest "https://windows.php.net/downloads/releases/$($build.zip.path)" -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.zip.sha256.ToUpper()) { throw 'PHP zip checksum mismatch' }
