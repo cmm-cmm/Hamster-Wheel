@@ -128,7 +128,7 @@ X-Content-Type-Options = "nosniff"
 
 ### 3.2. Persistent PHP Worker với `prefork = true` (Laravel / Symfony / PSR-15)
 
-Cài đặt PHP 8.5.12+ CLI (hoặc bản được distro hỗ trợ có `pcntl` nếu dùng `prefork`):
+Cài đặt PHP 8.5.14+ CLI (hoặc bản được distro hỗ trợ và đã cập nhật, có `pcntl` nếu dùng `prefork`):
 
 ```toml
 [[hosts.locations]]

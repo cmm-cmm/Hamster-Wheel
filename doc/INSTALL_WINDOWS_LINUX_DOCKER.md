@@ -62,7 +62,7 @@ curl.exe http://127.0.0.1:9090/metrics
 
 ### 2.2. Chạy PHP / Laravel trên Windows
 
-1. Tải bản **PHP 8.5.13+ NTS x64 (VS17)** từ `windows.php.net` (tối thiểu `8.5.12-1` để vá 2 lỗ hổng RCE Core; không dùng bản cũ hơn) và giải nén, ví dụ tại `C:\php\8.5\`.
+1. Tải bản **PHP 8.5.14+ NTS x64 (VS17)** từ `windows.php.net` (không dùng bản cũ hơn: thiếu các bản vá bảo mật ngày 17/12/2026) và giải nén, ví dụ tại `C:\php\8.5\`.
 2. Bổ sung vào `hamster.toml`:
 
 ```toml

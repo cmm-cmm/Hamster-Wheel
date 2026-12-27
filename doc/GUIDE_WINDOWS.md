@@ -8,7 +8,7 @@ Tài liệu hướng dẫn từng bước từ lúc giải nén gói **Hamster W
 
 - **Hệ điều hành:** Windows 10/11 hoặc Windows Server 2019 / 2022 / 2025 (x64).
 - **Runtime C++:** **Không bắt buộc.** Binary phát hành trong ZIP được biên dịch với `+crt-static`, tự chạy độc lập mà không cần cài Microsoft Visual C++ Redistributable.
-- **PHP (chỉ cần khi chạy PHP):** Bản **PHP 8.5.13+ NTS x64 (VS17)** từ `windows.php.net` (tối thiểu `8.5.12-1` để tránh 2 lỗ hổng RCE Core; tuyệt đối không dùng bản Thread Safe / TS cho `php_worker`).
+- **PHP (chỉ cần khi chạy PHP):** Bản **PHP 8.5.14+ NTS x64 (VS17)** từ `windows.php.net` (bản cũ hơn thiếu các bản vá bảo mật ngày 17/12/2026; tuyệt đối không dùng bản Thread Safe / TS cho `php_worker`).
 
 Cấu trúc bên trong `hamster-wheel-1.2.1-windows-x86_64.zip`:
 
@@ -132,7 +132,7 @@ X-Content-Type-Options = "nosniff"
 
 ### 3.2. Persistent PHP Worker (Laravel Octane, Symfony, PSR-15, PHP thuần)
 
-1. Cài **PHP 8.5.13+ NTS x64** vào `C:\php\8.5\`, kiểm tra `C:\php\8.5\php.exe -v`.
+1. Cài **PHP 8.5.14+ NTS x64** vào `C:\php\8.5\`, kiểm tra `C:\php\8.5\php.exe -v`.
 2. Cấu hình pool worker trong `hamster.toml` (dùng dấu `/` hoặc `\\` trong chuỗi TOML):
 
 ```toml
