@@ -7,8 +7,8 @@
 //! checked to be free after a failed startup was found listening. Reproduced
 //! with four library test binaries at once: 3 such failures in 40 runs.
 //!
-//! Ports here come from below the dynamic range (49152-65535 on Windows, the
-//! range `bind(0)` and outgoing connections use), starting at a per-process
+//! Ports here come from below the dynamic range (32768-60999 on Linux and
+//! 49152-65535 on Windows, what `bind(0)` and outgoing connections use), starting at a per-process
 //! offset, and are checked to be free when chosen.
 
 use std::{
@@ -18,7 +18,7 @@ use std::{
 };
 
 const FIRST: u16 = 20_000;
-const COUNT: u16 = 20_000;
+const COUNT: u16 = 12_000;
 
 /// A loopback address outside the dynamic port range that is free right now.
 pub(crate) fn unused_outside_dynamic_range() -> SocketAddr {
