@@ -6173,3 +6173,49 @@ of 3 s (C32) and 2 s (C1), client and server sharing the four vCPUs.
   C32 cell stays at 1.43x with shared CPUs: 139,414 to 97,335.
 - INFERENCE: the client is what bounds that cell. Hamster spends 12 µs a request to
   RoadRunner's 26, and the client's own CPU is the same for both.
+
+## Bounded response memory and restored PHP state, against 1.2.1 and FrankenPHP 1.14.3 (Linux, 2026-12-27)
+
+4 vCPU VM, client and server sharing the CPUs, PHP 8.5.14 NTS from the official
+image, tracing JIT, four workers, small Laravel 12 application with
+`respond_before_cleanup`. Release builds, arms alternated, a fresh server per
+run, medians with the range of the runs.
+
+**Against 1.2.1.** Nothing here was meant to be faster; the question is what the
+changes cost.
+
+| Cell | Runs | 1.2.1 RPS | New RPS | New / 1.2.1 |
+|---|---:|---:|---:|---:|
+| static 22 B, HTTP/1.1 C32 | 5 | 153,260 | 155,705 | 1.02 |
+| worker `/hello` C16 | 5 | 50,923 | 50,702 | 1.00 |
+| Laravel `/login` C16 | 5 | 4,936 | 4,895 | 0.99 |
+| Laravel `/` C16 | 5 | 3,731 | 3,724 | 1.00 |
+| Laravel `/` C1 | 7 | 1,139 (1,109-1,195) | 1,138 (1,123-1,203) | 1.00 |
+| HTTP/2 22 B C32 | 4 | 88,028 | 87,054 | 0.99 |
+| HTTP/2 100 KB C16 | 4 | 20,291 (18,676-20,558) | 19,620 (18,960-20,233) | 0.97 |
+| HTTP/2 1 MiB C32 | 4 | 2,306 | 2,369 | 1.03 |
+| HTTP/3 22 B C16 | 4 | 48,438 | 49,432 | 1.02 |
+| HTTP/3 100 KB C16 | 4 | 9,721 | 9,657 | 0.99 |
+
+- FACT: the ranges of every pair overlap.
+- FACT: after 900 slow readers of a 20 MB file had left, 1.2.1 kept what they had
+  used; the new build went from 138 MB to 11 MB of resident memory within 18 s.
+
+**Against FrankenPHP 1.14.3** (its own PHP 8.5.14 ZTS, same `php.ini`, JIT on both
+sides).
+
+| Laravel | Runs | FrankenPHP RPS | Hamster RPS | H/F |
+|---|---:|---:|---:|---:|
+| `/` C1 | 8 | 726 (628-766) | 1,064 (1,009-1,173) | 1.46x |
+| `/login` C1 | 3 | 833 (808-916) | 1,355 (1,319-1,361) | 1.63x |
+| `/` C16 | 3 | 2,207 (2,179-2,286) | 3,462 (3,373-3,545) | 1.57x |
+| `/login` C16 | 3 | 2,887 (2,674-2,976) | 4,759 (4,694-4,989) | 1.65x |
+
+- FACT: `/` with one connection is the weakest cell and just under 1.5x here; the
+  same cell gave 1.55x and 1.60x on 2026-12-26 with FrankenPHP 1.14.1. 1.2.1 and
+  the new build are equal in it, so the change is in the runs or the other side.
+- FACT: of a `/` C1 request's 975 µs of CPU, 830 are PHP's. In the server 70% is
+  kernel time, nearly half of all of it waking the next process on an idle vCPU;
+  its own code is 21% of 145 µs.
+- INFERENCE: what is left to gain in that cell is in PHP and in Laravel, not in
+  the server.
